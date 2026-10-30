@@ -149,6 +149,9 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             # the model gets the parser's complaint instead of shipping a
             # file that cannot even import.
             "verify_python": True,
+            # Commit each approved edit to git so the change is reviewable
+            # and revertable. Local commits only — this never pushes.
+            "git_commit": True,
             # Eva-first approval: ask Eva (the peer node) before falling
             # back to the human modal. Set eva_approval_enabled=False to
             # always use the modal. The timeout is how long we wait for
@@ -447,6 +450,92 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             excerpt = excerpt[:1200] + "\n..."
         return {"line": lo + 1, "ratio": round(best_ratio, 2),
                 "excerpt": excerpt}
+
+    # ------------------------------------------------------------------ #
+    # Git
+    # ------------------------------------------------------------------ #
+
+    def _git_commit(self, path, rationale="", edit_id=""):
+        """Commit just this file, when it lives in a git work tree.
+
+        An approval already happened, so recording it in history is what
+        makes the change reviewable (git log/diff) and revertable (git
+        revert). Only the edited path is committed — `commit --only`
+        keeps whatever the user already had staged out of Adam's commit.
+
+        Never pushes, and never raises: no repo, no changes, or a failing
+        hook is reported back, but an otherwise good edit must not look
+        failed because of it.
+        """
+        if not self.config.get("git_commit", True):
+            return {"committed": False, "reason": "git_commit disabled"}
+        if shutil.which("git") is None:
+            return {"committed": False, "reason": "git not installed"}
+
+        path = Path(path)
+        env = dict(os.environ)
+        env["GIT_TERMINAL_PROMPT"] = "0"  # never hang on credentials
+
+        def _git(root, *argv, timeout=15):
+            return subprocess.run(
+                ["git", "-C", str(root)] + list(argv),
+                shell=False, capture_output=True, text=True,
+                timeout=timeout, env=env)
+
+        try:
+            top = _git(path.parent, "rev-parse", "--show-toplevel",
+                       timeout=10)
+        except Exception as e:
+            return {"committed": False, "reason": f"git probe failed: {e}"}
+        if top.returncode != 0:
+            return {"committed": False,
+                    "reason": "not inside a git work tree"}
+        root = Path((top.stdout or "").strip())
+        try:
+            rel = path.resolve().relative_to(root.resolve())
+        except Exception:
+            return {"committed": False,
+                    "reason": "file is outside the repo root"}
+
+        subject = " ".join((rationale or "").split())
+        if not subject:
+            subject = f"Edit {rel.name} via SelfDevPlugin"
+        if len(subject) > 72:
+            subject = subject[:69].rstrip() + "..."
+        body = (f"File: {rel}\n"
+                f"Edit: {edit_id or 'n/a'}\n"
+                "Approved and applied by Sepian SelfDevPlugin.")
+
+        try:
+            add = _git(root, "add", "--", str(rel))
+        except Exception as e:
+            return {"committed": False, "reason": f"git add failed: {e}"}
+        if add.returncode != 0:
+            return {"committed": False,
+                    "reason": ("git add failed: "
+                               + ((add.stderr or add.stdout) or "")
+                               .strip()[:300])}
+
+        try:
+            com = _git(root, "commit", "--only", "-m", subject,
+                       "-m", body, "--", str(rel), timeout=20)
+        except Exception as e:
+            return {"committed": False, "reason": f"git commit failed: {e}"}
+
+        output = ((com.stdout or "") + (com.stderr or "")).strip()
+        if com.returncode != 0:
+            if "nothing to commit" in output or "no changes added" in output:
+                return {"committed": False, "reason": "no changes to commit"}
+            return {"committed": False,
+                    "reason": "git commit failed: " + output[:300]}
+
+        sha = ""
+        try:
+            sha = (_git(root, "rev-parse", "--short", "HEAD").stdout or "")
+            sha = sha.strip()
+        except Exception:
+            pass
+        return {"committed": True, "commit": sha, "subject": subject}
 
     # ------------------------------------------------------------------ #
     # Snapshot helpers
@@ -1043,11 +1132,22 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             bytes=len(new_content.encode("utf-8")),
         )
 
+        # Put the approved change in version control (local commit only).
+        git_res = self._git_commit(
+            path,
+            payload.get("rationale") or payload.get("reason") or "",
+            edit_id)
+        self._audit("GIT_COMMIT" if git_res.get("committed") else "GIT_SKIP",
+                    edit_id=edit_id, path=str(path),
+                    commit=git_res.get("commit"),
+                    reason=git_res.get("reason"))
+
         out = {
             "ok": True, "edit_id": edit_id, "path": str(path),
             "applied": True, "is_new_file": is_new_file,
             "snapshot": str(snapshot_path) if snapshot_path else None,
             "python_syntax": "ok" if syntax_gated else "not_checked",
+            "git": git_res,
         }
         try:
             running = Path(__file__).resolve()
