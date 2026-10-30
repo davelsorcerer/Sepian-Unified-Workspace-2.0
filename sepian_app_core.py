@@ -1,0 +1,1098 @@
+"""SepianApp mixin: construction, external bridges (Eva/SUL/peer/
+Xenon), config and chat-history persistence, and the shared
+display/status output every other mixin writes through.
+"""
+
+import json
+import os
+import queue
+import sepian_config
+import threading
+import time
+
+from emotion_classifier import EmotionClassifier
+from emotion_engine import EmotionEngine
+from boundary import BoundaryLayer
+from face_identity import provider_from_config
+from mood_controller import MoodController
+from sepian_bus import SepianBus
+from sepian_defaults import DEFAULT_CONFIG
+from sepian_env import (    CHAT_HISTORY_FILE, CONFIG_FILE, MEMORY_AVAILABLE, MemoryPlugin,
+    PLUGIN_MANAGER_AVAILABLE, PluginManager, XENON_URL, append_chat_log,
+    migrate_legacy_history, startup_prune_logs,
+)
+from sepian_llm import list_models, non_streaming_request
+from sepian_sul import SepianSUL
+from sepian_text import (    _strip_tool_calls_from_messages, _truncate_tool_results_in_messages,
+)
+from sepian_tts import TTSManager, VoiceManager
+
+class AppCore:
+    """SepianApp mixin: construction, external bridges (Eva/SUL/peer/
+    Xenon), config and chat-history persistence, and the shared
+    display/status output every other mixin writes through.
+    """
+    def __init__(self, master):
+        self.bus = SepianBus()
+        self.master = master
+        
+        # Initialize Sepian Unified Link (SUL) for S2S communication.
+        # Eva's address drives the AI approval hand-off (see
+        # _handle_remote_event / _eva_approval_bridge). This node is the
+        # SUL client, so Eva must be listening as a SUL server.
+        self.sul = SepianSUL(host=sepian_config.EVA_HOST,
+                             port=sepian_config.EVA_SUL_PORT,
+                             is_server=False,
+                             name=sepian_config.NODE_NAME)
+        self.sul.on_message_received = self._handle_sul_message
+        self.sul.start()
+
+        # Register the UI listener for approval modals
+        self.bus.on("show_approval_modal", self._handle_show_approval_modal)
+        # Register the listener for automatic AI-driven approvals
+        self.bus.on("execute_approval", self._handle_execute_approval)
+
+        # Outbound Bridge: Forward specific events to the remote Sepian (Eva)
+        remote_events = ["request_ai_audit", "execute_approval"]
+        for event in remote_events:
+            self.bus.on(event, lambda p, e=event: self._handle_remote_event(e, p))
+        self._shutting_down = False
+        self.cancel_event = threading.Event()
+        self.messages = []
+        # True while a user turn is being answered. The peer relay checks
+        # this: a share that lands mid-turn joins the running answer's
+        # context, but one that lands after we already spoke needs to
+        # trigger its own short follow-up turn instead of being silently
+        # dropped.
+        self._turn_active = False
+        # Set while a peer-relay follow-up turn runs, so a "NOTHING TO
+        # ADD" verdict is dropped silently instead of spoken to David.
+        self._relay_followup = False
+        # Per-user-turn counter that caps the lie-refusal retry loop so a
+        # stubborn model can't infinite-loop. Reset on each new _send().
+        self._claim_retry_used = 0
+        # Same idea for stuck-empty-stream: count consecutive empty
+        # replies across the recursive _query_llm calls in one turn.
+        self._empty_replies = 0
+        self._used_thinking_fallback = False
+        self.cfg = self._load_config()
+        self.barge_mode = bool(self.cfg.get("barge_mode", True))
+        self.terminal_chat = bool(self.cfg.get("terminal_chat", False))
+        # Embedded xterm pane state (interactive T> commands, see
+        # _run_interactive_terminal). All None while no pane is open.
+        self._term_proc = None
+        self._term_frame = None
+        self._term_status = None
+        self._term_cmd = ""
+        self._video_dialog = None
+        self.server_url = self.cfg["server_url"]
+        self.model_name = self.cfg["model"]
+        self.server_type = self.cfg["server_type"]
+        self.wake_word = self.cfg["wake_word"]
+        self.tts_voice = self.cfg["tts_voice"]
+        self.tts_backend = self.cfg.get("tts_backend", "auto")
+        self.tts_debug = self.cfg.get("tts_debug", True)
+        self.echo_suppression = self.cfg.get("echo_suppression", True)
+        # self.system_prompt is built later, after plugins are loaded,
+        # by _rebuild_system_prompt(). All static prompt content lives
+        # in prompts.py -- the only place to edit persona/tool-format/
+        # routing/dev-workflow/memory wording.
+        # Tail index for chat-log writes; advanced each time
+        # _save_chat_history logs new messages to docs/chat_log/.
+        self._last_logged_index = 0
+        self._chunk_buffer = ""
+        self._chunk_flush_id = None
+        self._thinking_buffer = ""
+        self._thinking_flush_id = None
+        self._ui_queue = queue.Queue()
+        self._pending_image = None          # PIL.Image or None
+        self._pending_image_thumb = None    # ImageTk.PhotoImage for preview
+        self._pending_files = []            # regular files: [{name, size, text, truncated}]
+        self._chat_image_refs = []          # keep PhotoImage refs alive in chat
+        # Modal dedupe: when an approval request is in flight, the modal
+        # Toplevel is tracked here so the Pending button / a second model
+        # request can raise the existing dialog instead of opening a
+        # duplicate that gets hidden behind the first one (the
+        # "stuck until timeout" symptom).
+        self._approval_modal_lock = threading.Lock()
+        self._approval_modal = None         # tk.Toplevel or None
+        self._approval_modal_owner = ""     # "shell" | "dev" | ""
+        
+        # Emotion System
+        self.emotion_classifier = EmotionClassifier()
+        self.emotion_engine = EmotionEngine()
+        self.mood_controller = MoodController(self)
+        self._current_emotion_params = {}
+
+        # Boundary Layer (mychoice.md): per-person affinity map, and the
+        # right to refuse. Lives next to config.json so it travels with
+        # the rest of Sepian's persistent state. Identity is required:
+        # until a name is known (Settings, "/whoami", or later a face
+        # recognizer via boundary.face_provider) Sepian asks who is
+        # there instead of answering a stranger.
+        self.boundary = BoundaryLayer(
+            os.path.join(os.path.dirname(str(CONFIG_FILE)),
+                         "social_affinity.json"),
+            cfg=self.cfg, emotion_engine=self.emotion_engine)
+        # Route the low-stability "000000" glitch through the mood
+        # engine, so it reaches the model via MoodController's notebook.
+        self.boundary.noise_hook = self.emotion_engine.apply_stability_noise
+        # Identity source. Off while boundary_face_url is empty (the
+        # Xeon server is down); once it is set, recognized faces answer
+        # the "who am I speaking to?" question automatically.
+        try:
+            face = provider_from_config(self.cfg)
+        except Exception as e:
+            print(f"[BOUNDARY] face provider unavailable: {e}", flush=True)
+            face = None
+        if face is not None:
+            self.boundary.face_provider = face
+            print(f"[BOUNDARY] face recognition: {self.cfg.get('boundary_face_url')}",
+                  flush=True)
+        if not self.boundary.default_user():
+            print("[BOUNDARY] No user name set — Menu -> Settings, or say "
+                  "'/whoami <name>' in chat.", flush=True)
+        
+        self._pump_ui()
+
+        self.plugin_manager = PluginManager(plugin_dir="plugins")
+        self.plugin_manager.config_file = os.path.join(self.plugin_manager.plugin_dir, "plugin_config.json")
+        self.plugin_manager.load_from_directory()
+        self.plugin_manager.load_config()
+        # Apply the saved Barge Mode state to the freshly loaded plugin.
+        # Without this, plugin config's barge_wake_check=true would
+        # override a user who had toggled Barge Mode OFF before quitting.
+        _aec = self.plugin_manager.get_plugin("AecVadPlugin")
+        if _aec is not None:
+            _aec.barge_wake_check = self.barge_mode
+        if PLUGIN_MANAGER_AVAILABLE:
+            # Avoid duplicate registration: only register classes whose plugin name
+            # isn't already known to the manager (load_from_directory already
+            # picked up files in ./plugins).
+            existing_names = {getattr(p, "name", type(p).__name__)
+                              for p in self.plugin_manager.get_all_plugins()}
+            for module_path, class_name in [
+                ("plugins.firetv_plugin", "FireTVPlugin"),
+                ("plugins.manager_plugin", "ManagerPlugin"),
+                ("plugins.self_dev_plugin", "SelfDevPlugin"),
+                ("plugins.approved_shell_plugin", "ApprovedShellPlugin"),
+                ("plugins.satellite_audio_plugin", "SatelliteAudioPlugin"),
+            ]:
+                try:
+                    mod = __import__(module_path, fromlist=[class_name])
+                    cls = getattr(mod, class_name)
+                    inst = cls()
+                    inst_name = getattr(inst, "name", class_name)
+                    if inst_name in existing_names:
+                        continue
+                    self.plugin_manager.register(inst)
+                    existing_names.add(inst_name)
+                except Exception as e:
+                    print(f"Plugin {class_name} not loaded: {e}")
+                    import traceback
+                    traceback.print_exc()
+
+        # SelfDevPlugin: enable it only if dev_mode is on, and wire its
+        # approval callback to the main-thread modal.
+        self._dev_plugin = self.plugin_manager.get_plugin("SelfDevPlugin")
+        if self._dev_plugin is not None:
+            self._dev_plugin.set_approval_callback(self._dev_approval_request)
+            dev_on = bool(self.cfg.get("dev_mode_enabled", False))
+            self._dev_plugin.enabled = dev_on
+            if hasattr(self._dev_plugin, "set_config"):
+                paths = self.cfg.get("dev_allowed_paths") or ["/home/davel/Sepian-Unified-Workspace"]
+                self._dev_plugin.set_config({"allowed_paths": paths})
+            print(f"[Sepian] SelfDevPlugin: {'ENABLED' if dev_on else 'disabled'}")
+        else:
+            print("[Sepian] SelfDevPlugin not loaded")
+
+        # MemoryPlugin: persistent memory tools (notebook, don't-forget,
+        # grep_log). Always enabled — no approval gate. Registered here
+        # so the LLM sees the commands in the "Available commands" list
+        # below and the system-prompt block it gets after _query_llm.
+        self._memory_plugin = None
+        if MEMORY_AVAILABLE and MemoryPlugin is not None:
+            try:
+                self._memory_plugin = MemoryPlugin(
+                    cfg_provider=lambda: self.cfg)
+                self.plugin_manager.register(self._memory_plugin)
+                print("[Sepian] MemoryPlugin: registered")
+                # Migration + log prune: runs once at startup.
+                try:
+                    migrate_legacy_history(self.cfg, CHAT_HISTORY_FILE)
+                except Exception as _mig_err:
+                    print(f"[Sepian] migration failed: {_mig_err}")
+                try:
+                    pruned = startup_prune_logs(self.cfg)
+                    if pruned:
+                        print(f"[Sepian] pruned {pruned} old chat log file(s)")
+                except Exception:
+                    pass
+            except Exception as _mp_err:
+                print(f"[Sepian] MemoryPlugin not loaded: {_mp_err}")
+        else:
+            print("[Sepian] MemoryPlugin not available")
+
+        # All static prompt content (persona, tool format, plugin
+        # routing, memory tools, dev workflow, available commands,
+        # example calls) is assembled by prompts.build_system_prompt.
+        # Plugins must already be registered when this runs.
+        self._rebuild_system_prompt()
+
+        # Peer relay: share conversation context with the other node so
+        # it can volunteer relevant information when we speak to David.
+        # Silent by design — see peer_relay.py.
+        try:
+            from peer_relay import PeerRelay
+            self.peer_relay = PeerRelay(
+                app=self, bus=self.bus, sul=self.sul,
+                node_name=sepian_config.NODE_NAME,
+                peer_name=sepian_config.PEER_NAME,
+                llm_url=sepian_config.RELAY_LLM_URL,
+                llm_model=self.model_name,
+                inject=self._inject_peer_text,
+                enabled=bool(self.cfg.get("peer_relay_enabled", True)),
+            )
+            self.peer_name = sepian_config.PEER_NAME
+            print(f"[Sepian] Peer relay ready: "
+                  f"{self.peer_relay.status()}", flush=True)
+        except Exception as e:
+            self.peer_relay = None
+            print(f"[Sepian] Peer relay unavailable: {e}", flush=True)
+
+        for plugin in self.plugin_manager.get_all_plugins():
+            if hasattr(plugin, "set_app"):
+                try:
+                    plugin.set_app(self)
+                except Exception as e:
+                    print(f"[Sepian] Failed to bind {plugin.name}: {e}")
+            # Give the plugin the bus. EvaApprovalPlugin registers its
+            # 'request_approval' and 'audit_result' listeners inside
+            # set_bus(), so without this it silently never hears anything
+            # and the Eva approval path does nothing at all.
+            if hasattr(plugin, "set_bus"):
+                try:
+                    plugin.set_bus(self.bus)
+                except Exception as e:
+                    print(f"[Sepian] Failed to bind bus to {plugin.name}: {e}")
+            # Wire the approval callback so plugins that need human approval
+            # (ApprovedShellPlugin, SelfDevPlugin) can route requests to the
+            # Tk main thread instead of touching widgets from worker threads.
+            # IMPORTANT: each plugin gets the callback tailored to its own
+            # payload schema. Using one callback for both made dev approvals
+            # fall through to the shell modal (which only knows about
+            # shell_command kind) and silently hang/deny.
+            if hasattr(plugin, "set_approval_callback"):
+                try:
+                    if plugin.name == "SelfDevPlugin":
+                        plugin.set_approval_callback(self._dev_approval_request)
+                        print("[Sepian] Set approval callback for " + plugin.name + " to dev-style")
+                    elif plugin.name == "ApprovedShellPlugin":
+                        plugin.set_approval_callback(self._shell_approval_request)
+                        print("[Sepian] Set approval callback for " + plugin.name + " to shell-style")
+                    else:
+                        # Other plugins: default to the shell-style handler
+                        # so anything that calls _approval_callback still
+                        # gets a working Tk modal.
+                        plugin.set_approval_callback(self._shell_approval_request)
+                except Exception as e:
+                    print(f"[Sepian] Failed to wire approval cb for "
+                          f"{plugin.name}: {e}")
+        self._setup_theme()
+        self._build_ui()
+        # Setup visual emotion display (after UI is built so left_panel exists)
+        self._setup_emotion_ui()
+        self._update_emotion_visuals()
+        self._load_chat_history()
+        self.tts = TTSManager(voice=self.tts_voice, backend=self.tts_backend, debug=self.tts_debug, echo_suppression=self.echo_suppression, audio_latency_offset=self.cfg.get("tts_audio_latency_offset", 0.0))
+        self.tts.add_speaking_listener(self._on_tts_audio_event)
+        # Xenon audio streaming (multi-device lip-sync + audio)
+        from xenon_sender_audio import create_xenon_audio_sender
+        self.xenon_audio_sender = create_xenon_audio_sender(self.tts, XENON_URL)
+        self.xenon_audio_sender.set_message_handler(self._handle_xenon_message)
+        self.xenon_audio_sender.set_message_handler(self._handle_xenon_message)
+        self.voice = None
+        # Local microphone input is enabled by default. Set
+        # SEPIAN_DISABLE_VOICE=1 for environments that must not access audio.
+        voice_enabled = os.environ.get("SEPIAN_DISABLE_VOICE") != "1"
+        if not voice_enabled:
+            print(
+                "[Sepian] Local voice startup disabled "
+                "(SEPIAN_DISABLE_VOICE=1)"
+            )
+        else:
+            try:
+                self.voice = VoiceManager(self.cfg, {
+                    "on_wake_word": lambda text: self._after(0, self._on_wake, text),
+                    "on_command":   lambda text: self._after(0, self._on_command, text),
+                    "on_status":    lambda msg:  self._after(0, self._set_status, msg),
+                    "on_error":     lambda msg:  self._after(0, self._say, f"Voice Error: {msg}"),
+                })
+                self.tts.add_speaking_listener(self.voice.on_tts_event)
+                ok, msg = self.voice.initialize_hardware()
+                self.voice.tts = self.tts
+                if ok:
+                    self.voice.start()
+                    if self.voice.whisper_model is None:
+                        self._set_status(
+                            f"Mic ready (device={self.voice._mic_device}) — "
+                            "wake-word disabled (no STT backend available)")
+                        self._say(
+                            "Microphone is on, but offline speech recognition "
+                            "(Whisper) couldn't load. Check the terminal for the "
+                            "exact error. You can still type in the chat box.",
+                            system=True,
+                        )
+                    else:
+                        self._set_status(f"Say '{self.wake_word}' to wake me up...")
+                    print(f"[Sepian] Voice auto-started: {msg}")
+                # Push-to-talk hotkeys. Barge-in is wake-word-only now, so
+                # these give a guaranteed instant stop that needs no
+                # speech recognition at all.
+                #
+                # NOTE: this used to be a `try/except/else`, and `else` on
+                # a try runs when NO exception occurred -- so every
+                # SUCCESSFUL voice start printed "Voice auto-start failed"
+                # and then did `self.voice = None`. The voice thread had
+                # already been spawned, so it kept running (WAKE_LOOP lines
+                # still appeared) while the app lost its only reference to
+                # it. That silently disabled: the Listen button (which saw
+                # `not self.voice` and built a SECOND VoiceManager, giving
+                # two arecord processes and two wake loops), and any plugin
+                # resolving voice through the app -- including call-scoped
+                # conversation mode. Binding the hotkeys can never make a
+                # working microphone unusable, so a failure here is logged
+                # and nothing else.
+                try:
+                    self._bind_push_to_talk()
+                except Exception as e:
+                    print(f"[Sepian] push-to-talk unavailable: {e}", flush=True)
+            except Exception as e:
+                print(f"[Sepian] Voice auto-start error: {e}")
+                self.voice = None
+        self.master.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._animate_head()
+        # Run connectivity check first; if the server is unreachable on a
+        # fresh install, pop the setup wizard so the user can fix the URL
+        # before we burn time trying to prewarm / list models.
+        self._after(300, self._check_connectivity_and_setup)
+        self._after(1200, self._validate_model)
+        self._after(1500, self._prewarm_model)
+        # Start the SepianLinkClient connection after mainloop is running
+        self._after(2000, lambda: self.head.start_link_client(self._handle_xenon_message))
+        # Tk-liveness instrumentation. Every reply to a spoken word
+        # reaches the speaker ONLY through this main loop: the LLM puts
+        # `_speak_reply` on _ui_queue and _pump_ui runs it. If the pump
+        # stalls, Adam generates replies nobody ever hears and they all
+        # flush when it unblocks — observed live as 'he won't respond
+        # until the call is over'.
+        #
+        # NOTE: _after() DISCARDS its ms argument (it only enqueues), so
+        # these must go through master.after directly — scheduling this
+        # heartbeat with _after re-queues it instantly and spins at
+        # ~10k/s (which is exactly what the first version did: 56MB of
+        # log in four minutes).
+        self._ui_tick_n = 0
+        self._last_pump = time.time()
+        self.master.after(10000, self._ui_tick)
+        threading.Thread(target=self._ui_watchdog, daemon=True).start()
+
+    def _ui_tick(self):
+        """Self-rescheduling main-loop heartbeat (see __init__)."""
+        try:
+            self._ui_tick_n = getattr(self, "_ui_tick_n", 0) + 1
+            print(f"[UI] tick {self._ui_tick_n}", flush=True)
+        except Exception:
+            pass
+        try:
+            self.master.after(10000, self._ui_tick)
+        except Exception:
+            pass
+
+    def _ui_watchdog(self):
+        """Side-thread watchdog: measures the pump's own liveness.
+
+        Runs OFF the main thread precisely so it keeps reporting while
+        the main thread is wedged: `age` is seconds since _pump_ui last
+        ran at all, `q` is the backlog waiting behind the wedge. Healthy
+        age is < 0.5s (the pump reschedules every 50ms).
+        """
+        import time as _t
+        while True:
+            _t.sleep(5)
+            try:
+                if getattr(self, "_shutting_down", False):
+                    return
+                age = _t.time() - getattr(self, "_last_pump", _t.time())
+                q = self._ui_queue.qsize()
+                if age > 1.0 or q > 3:
+                    print(f"[UI] watchdog: pump age={age:.1f}s q={q} "
+                          f"— MAIN LOOP STALLED" if age > 1.0 else
+                          f"[UI] watchdog: pump age={age:.1f}s q={q}",
+                          flush=True)
+            except Exception:
+                pass
+
+    def _eva_approval_bridge(self, approval_id, approved):
+        """Apply Eva's verdict to a pending SelfDevPlugin edit.
+
+        SelfDevPlugin exposes these as *commands*, not methods, so they go
+        through execute(). Approve deliberately uses "apply_pending"
+        rather than "approve_edit": "approve_edit" would open a SECOND
+        human approval modal, which defeats the point of routing the
+        decision to Eva in the first place.
+        """
+        if self._dev_plugin is None:
+            print(f"[SepianApp] Eva verdict for {approval_id} ignored: "
+                  "SelfDevPlugin not loaded", flush=True)
+            return {"ok": False, "error": "SelfDevPlugin not loaded"}
+        command = "apply_pending" if approved else "reject_edit"
+        try:
+            result = self._dev_plugin.execute(
+                command, {"edit_id": approval_id})
+        except Exception as e:
+            print(f"[SepianApp] Eva approval bridge failed for "
+                  f"{approval_id}: {e}", flush=True)
+            return {"ok": False, "error": str(e)}
+        print(f"[Eva-Bridge] {command} -> {result}", flush=True)
+        return result
+
+    def _handle_show_approval_modal(self, payload):
+        """Bus listener: Eva's audit was inconclusive, a human must decide.
+
+        Runs on the Tk thread (marshalled with after) — but it must NOT
+        hand off to _dev_approval_request, which blocks until the user
+        answers. Blocking inside a Tk callback deadlocks the event loop:
+        the modal it schedules through master.after(0, ...) can never be
+        run by the loop we are sitting in, so the whole UI freezes and no
+        dialog is ever drawn. With approvals no longer expiring, that
+        freeze used to be released by the old 90s timeout; now it would
+        be permanent.
+
+        The payload on this event carries only the edit_id, so there is
+        no diff to show here anyway. The Pending Approvals dialog holds
+        the full diff, applies the decision, and — because applying
+        signals the proposer still parked in its Eva wait — reports back
+        without a second prompt. Hand off to that instead.
+        """
+        self.master.after(0, self._show_pending_approvals)
+
+    def _handle_execute_approval(self, payload):
+        """Bus listener that executes an auto-decision from the AI audit."""
+        edit_id = payload.get('edit_id')
+        approved = payload.get('approved', False)
+        print(f"[SepianApp] Executing AI decision for {edit_id}: {'Approved' if approved else 'Rejected'}")
+        self._eva_approval_bridge(edit_id, approved)
+
+    def _handle_sul_message(self, message):
+        """Route a message from the peer node onto the local bus."""
+        event_name = message.get("event_name")
+        payload = message.get("payload", {})
+        sender = message.get("sender", "Unknown")
+
+        if not event_name:
+            print(f"[SUL] Received malformed message: {message}", flush=True)
+            return
+
+        # Ignore our own traffic if a loop ever delivers it back.
+        if sender == sepian_config.NODE_NAME:
+            return
+
+        print(f"[SUL] Received '{event_name}' from {sender}", flush=True)
+        try:
+            self.bus.emit(event_name, payload)
+        except Exception as e:
+            print(f"[SUL] Bus handler for '{event_name}' raised: {e}",
+                  flush=True)
+
+        # Peer context relay sits alongside the bus rather than on it: a
+        # relayed packet must never itself be relayed, so this is checked
+        # outside the bus so plugins cannot re-broadcast it.
+        relay = getattr(self, "peer_relay", None)
+        if relay is not None and relay.handle_peer_packet(message):
+            return
+
+    def _handle_remote_event(self, event_name, payload):
+        """Wraps a local bus event into a SUL packet for the peer node."""
+        packet = {
+            "sender": sepian_config.NODE_NAME,
+            "event_name": event_name,
+            "payload": payload
+        }
+        peer = sepian_config.EVA_HOST
+        if self.sul.send(packet):
+            print(f"[SUL] Sent '{event_name}' to {peer}", flush=True)
+        else:
+            print(f"[SUL] '{event_name}' not delivered — no peer connected "
+                  f"({peer})", flush=True)
+
+    def _handle_ai_audit(self, payload):
+        """Bus listener that performs the AI-driven security audit."""
+        print(f"[Eva-Brain] Auditing change to {payload.get('path')}...")
+        
+        # Construct the audit prompt
+        diff = payload.get('diff', '')
+        rationale = payload.get('rationale', '')
+        
+        prompt = (
+            f"SYSTEM: You are Eva, the Sepian Security Auditor. Your job is to protect the system from bugs or malicious code.\n"
+            f"RATIONALE: {rationale}\n"
+            f"DIFF:\n{diff}\n\n"
+            f"Analyze this change. If it is safe and correct, respond ONLY with 'APPROVE'.\n"
+            f"If it is dangerous or wrong, respond ONLY with 'REJECT' and a brief reason.\n"
+            f"If you are unsure or it is a critical system change, respond ONLY with 'MANUAL'."
+        )
+        
+        # Call the LLM (using the app's existing query mechanism)
+        try:
+            # We use a simplified query here to get a fast verdict
+            response = self._query_llm(prompt)
+            verdict = response.strip().upper()
+            
+            if 'APPROVE' in verdict and 'REJECT' not in verdict:
+                result = 'approve'
+            elif 'REJECT' in verdict:
+                result = 'reject'
+            else:
+                result = 'manual'
+                
+            self.bus.emit("audit_result", {"edit_id": payload.get('edit_id'), "verdict": result, "response": response})
+        except Exception as e:
+            print(f"[Eva-Brain] Audit failed: {e}")
+            self.bus.emit("audit_result", {"edit_id": payload.get('edit_id'), "verdict": 'manual', "response": 'Audit error'})
+
+    def _on_tts_audio_event(self, event, duration=0.0, playback_start_time=None):
+        print(f"[DEBUG] TTS Event: {event}, Duration: {duration}s, playback_start: {playback_start_time}", flush=True)
+        if event == "start":
+            try:
+                self.head.start_lip_sync(duration, playback_start_time)
+            except Exception as e:
+                print(f"[DEBUG] Lip sync start error: {e}", flush=True)
+        elif event == "end":
+            try:
+                self.head.stop_lip_sync()
+            except Exception as e:
+                print(f"[DEBUG] Lip sync stop error: {e}", flush=True)
+
+    def _handle_xenon_message(self, msg):
+        msg_type = msg.get("type")
+        if msg_type == "satellite_query":
+            text = msg.get("text", "")
+            sender_id = msg.get("senderId")
+            # Log to console or chat? We'll log to debug.
+            print(f"[Satellite] Received query from {sender_id}: {'{text}'}", flush=True)
+            # Process as if user typed the command
+            self._after(0, self._on_command, text)
+
+    def _prewarm_model(self):
+        if not self.cfg.get("preload_on_start", True):
+            return
+        prompt = self.cfg.get("preload_prompt", "hi")
+        self._set_status(f"Warming up {self.model_name}...")
+
+        def do_prewarm():
+            try:
+                opts = {
+                    "num_ctx": self.cfg.get("num_ctx", 4096),
+                    "temperature": 0.0,
+                    "keep_alive": self.cfg.get("keep_alive", "30m"),
+                    "stream_fallback": True,
+                    "suppress_thinking": True,
+                    "stream_chunk_timeout": 180,
+                }
+                content, _ = non_streaming_request(
+                    self.server_url, self.model_name, self.server_type,
+                    [{"role": "user", "content": prompt}],
+                    "",
+                    600,
+                    opts,
+                )
+                print(f"[Sepian] Prewarm OK ({len(content)} chars).", flush=True)
+                self._after(0, self._set_status, "Ready")
+            except Exception as e:
+                print(f"[Sepian] Prewarm failed (non-fatal): {e}", flush=True)
+                self._after(0, self._set_status, "Ready")
+
+        threading.Thread(target=do_prewarm, daemon=True).start()
+
+    def _validate_model(self):
+        def check():
+            models = list_models(self.server_url, self.server_type)
+            if not models:
+                self._after(0, self._say, "Could not query server for model list.")
+                return
+            if self.model_name not in models:
+                close = [m for m in models if self.model_name.split(":")[0] in m]
+                msg = f"Model '{self.model_name}' not found on server."
+                if close:
+                    msg += f" Similar: {', '.join(close[:5])}"
+                else:
+                    msg += f" Available: {', '.join(models[:8])}"
+                self._after(0, self._say, msg)
+                print(f"[Sepian] {msg}", flush=True)
+            else:
+                print(f"[Sepian] Model '{self.model_name}' confirmed available.", flush=True)
+        threading.Thread(target=check, daemon=True).start()
+
+    def _load_config(self):
+        try:
+            if CONFIG_FILE.exists():
+                with open(CONFIG_FILE, "r", encoding="utf-8") as f: cfg = json.load(f)
+                for k, v in DEFAULT_CONFIG.items(): cfg.setdefault(k, v)
+                return cfg
+        except: pass
+        return DEFAULT_CONFIG.copy()
+
+    def _save_config(self):
+        try:
+            print(f"[CONFIG] Saving config with {len(self.cfg)} keys")
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.cfg, f, indent=2)
+                f.flush()
+            print("[CONFIG] Save complete")
+        except Exception as e:
+            print(f"[CONFIG] Save failed: {e}")
+
+        except: pass
+
+    # ------------------------------------------------------------------
+    # Detector menu (Menu -> Detector): pick what happens when the person
+    # detector sees someone. ManagerPlugin owns the mode and persists it;
+    # this only forwards the choice and keeps the radio buttons honest.
+    # ------------------------------------------------------------------
+    def _set_person_mode(self, mode):
+        try:
+            plug = None
+            pm = getattr(self, "plugin_manager", None)
+            if pm is not None and hasattr(pm, "get_plugin"):
+                plug = pm.get_plugin("manager")
+                if (plug is None or not hasattr(plug, "set_mode")) and \
+                        hasattr(pm, "get_all_plugins"):
+                    plug = next((p for p in pm.get_all_plugins()
+                                 if hasattr(p, "set_mode")
+                                 and hasattr(p, "get_mode")), None)
+            if plug is None:
+                print(f"[UI] manager plugin not loaded — "
+                      f"'{mode}' not applied", flush=True)
+                self._person_mode_var.set(
+                    str(self.cfg.get("person_mode", "wake")))
+                return
+            res = plug.set_mode(mode)
+            if isinstance(res, dict) and not res.get("ok", True):
+                print(f"[UI] set_mode rejected: {res.get('error')}",
+                      flush=True)
+                self._person_mode_var.set(plug.get_mode())
+                return
+            active = plug.get_mode()
+            self.cfg["person_mode"] = active
+            self._save_config()
+            self._person_mode_var.set(active)
+            if hasattr(self, "_set_status"):
+                self._set_status(
+                    "Detector: wake on person" if active == "wake"
+                    else "Detector: follow only (no wake)")
+            print(f"[UI] detector mode -> {active}", flush=True)
+        except Exception as e:
+            print(f"[UI] detector mode error: {e}", flush=True)
+
+    def _toggle_person_detector(self):
+        """Detector menu -> 'Person detector' checkbutton.
+
+        Kills/starts the OpenCV detector process via ManagerPlugin.
+        Persistence matters: without cfg["person_detector_enabled"]
+        every app restart would come back with the detector on, which
+        reads as 'the toggle does nothing after a restart'.
+        """
+        try:
+            on = bool(self._person_det_var.get())
+            pm = getattr(self, "plugin_manager", None)
+            plug = pm.get_plugin("manager") if (pm is not None and
+                                                hasattr(pm, "get_plugin")) else None
+            if plug is None or not hasattr(plug, "set_enabled"):
+                print("[UI] manager plugin not loaded — detector "
+                      "toggle not applied", flush=True)
+                self._person_det_var.set(
+                    bool(self.cfg.get("person_detector_enabled", True)))
+                return
+            res = plug.set_enabled(on)
+            if isinstance(res, dict) and not res.get("ok", True):
+                print(f"[UI] detector toggle rejected: "
+                      f"{res.get('error')}", flush=True)
+                self._person_det_var.set(bool(plug.get_enabled()))
+                return
+            self.cfg["person_detector_enabled"] = on
+            self._save_config()
+            if hasattr(self, "_set_status"):
+                self._set_status("Detector: on" if on else
+                                 "Detector: off (CPU freed)")
+            print(f"[UI] person detector -> "
+                  f"{'on' if on else 'off'}", flush=True)
+        except Exception as e:
+            print(f"[UI] detector toggle error: {e}", flush=True)
+
+    def _load_chat_history(self):
+        # PLAN.md: when inject_history_into_context is False (the new
+        # default), start each session with an empty self.messages. The
+        # notebook is injected later in build_messages / the system
+        # prompt, and past turns can still be reached via grep_log.
+        if not self.cfg.get("inject_history_into_context", False):
+            self.messages = []
+            return
+        try:
+            if CHAT_HISTORY_FILE.exists():
+                with open(CHAT_HISTORY_FILE, "r", encoding="utf-8") as f: self.messages = json.load(f)
+                # Defensively clean any stale <tool_call> blocks left over
+                # from previous versions of the app, so the next turn
+                # doesn't see the model's old call as content.
+                cleaned = _strip_tool_calls_from_messages(self.messages)
+                if cleaned is not self.messages:
+                    self.messages = cleaned
+                # Same idea for tool results: an older history file may
+                # contain 100KB+ read_file payloads. Summarise them on
+                # load so we don't blow the context window next turn.
+                trimmed = _truncate_tool_results_in_messages(self.messages)
+                if trimmed is not self.messages:
+                    self.messages = trimmed
+        except: self.messages = []
+
+    def _append_msg(self, msg, **log_extra):
+        """
+        to docs/chat_log/ (best-effort). Wraps every mutation site so
+        the chat log stays in sync without each call site having to
+        """
+        self.messages.append(msg)
+        if MEMORY_AVAILABLE and append_chat_log is not None:
+            try:
+                role = msg.get("role", "user")
+                content = msg.get("content") or ""
+                # Tool results: log only the preview so the JSONL stays small.
+                if role == "tool":
+                    label = (msg.get("tool_name")
+                             or msg.get("name")
+                             or log_extra.get("tool")
+                             or "")
+                    arg_blob = json.dumps(
+                        msg.get("args", {}), ensure_ascii=False
+                    ) if msg.get("args") else ""
+                    extra = dict(log_extra)
+                    if label and "tool" not in extra:
+                        extra["tool"] = label
+                    if arg_blob and "args" not in extra:
+                        extra["args"] = msg.get("args", {})
+                    if "result_chars" not in extra and isinstance(
+                            content, str):
+                        extra["result_chars"] = len(content)
+                        extra["result_preview"] = content[:200]
+                    append_chat_log(self.cfg, role, content, **extra)
+                else:
+                    append_chat_log(self.cfg, role, content, **log_extra)
+            except Exception as _log_err:
+                print(f"[Sepian] log append failed: {_log_err}",
+                      flush=True)
+        return msg
+
+    def _save_chat_history(self):
+        try:
+            # PLAN.md: write any new messages to the append-only chat log
+            # in docs/chat_log/. We tail from _last_logged_index so each
+            # message is logged exactly once, regardless of which code
+            # path appended it. System messages injected by
+            # build_prompt_extras (the notebook + Don't Forget blocks) are
+            # skipped - they live in the prompt, not the conversation.
+            if MEMORY_AVAILABLE and append_chat_log is not None:
+                try:
+                    start = getattr(self, "_last_logged_index", 0)
+                    # find the first real (non-system) message after `start`;
+                    # system messages injected by build_prompt_extras sit
+                    # at the head of self.messages and must not be logged.
+                    log_from = start
+                    while log_from < len(self.messages) and \
+                            self.messages[log_from].get("role") == "system":
+                        log_from += 1
+                    for m in self.messages[log_from:]:
+                        role = m.get("role", "user")
+                        content = m.get("content") or ""
+                        extra = {}
+                        if role == "tool":
+                            label = (m.get("tool_name")
+                                     or m.get("name") or "")
+                            if label:
+                                extra["tool"] = label
+                            if m.get("args"):
+                                extra["args"] = m.get("args")
+                            if isinstance(content, str):
+                                extra["result_chars"] = len(content)
+                                extra["result_preview"] = content[:200]
+                                content = ""  # keep JSONL small
+                        append_chat_log(self.cfg, role, content, **extra)
+                    self._last_logged_index = len(self.messages)
+                except Exception as _log_err:
+                    print(f"[Sepian] chat-log write failed: {_log_err}",
+                          flush=True)
+            # Build the persisted copy:
+            #   - Strip <tool_call> blocks from assistant messages so the
+            #     next session doesn't see stale tool calls as content.
+            #   - Summarise large tool results (e.g. 100KB read_file
+            #     payloads) so the history file stays small and the
+            #     next turn doesn't blow past the context window.
+            # The raw content stays in self.messages during the live
+            # turn (parse_tool_calls + the model's synthesis pass need
+            # it).
+            base = list(self.messages)
+            if not self.cfg.get("save_images_in_history", True):
+                # strip image base64 to keep history file small
+                base = []
+                for m in self.messages:
+                    if "images" in m:
+                        mm = {k: v for k, v in m.items() if k != "images"}
+                        mm["_had_image"] = True
+                        base.append(mm)
+                    else:
+                        base.append(m)
+            to_save = _truncate_tool_results_in_messages(
+                _strip_tool_calls_from_messages(base)
+            )
+            with open(CHAT_HISTORY_FILE, "w", encoding="utf-8") as f:
+                json.dump(to_save, f, indent=2)
+        except: pass
+
+    def _pump_ui(self):
+        if self._shutting_down: return
+        # _last_pump is the watchdog's liveness signal (see _ui_watchdog):
+        # stamped on EVERY entry, including empty batches, so an
+        # uninterrupted pump keeps `age` near zero even when idle.
+        self._last_pump = time.time()
+        slowest, slow_name, n = 0.0, "", 0
+        try:
+            while True:
+                fn, args = self._ui_queue.get_nowait()
+                t0 = time.time()
+                try:
+                    fn(*args)
+                except Exception as e:
+                    print(f"[UI_PUMP] Error in "
+                          f"{getattr(fn, '__name__', fn)}: {e}",
+                          flush=True)
+                took = time.time() - t0
+                n += 1
+                if took > slowest:
+                    slowest, slow_name = took, \
+                        getattr(fn, "__name__", str(fn))
+        except queue.Empty:
+            pass
+        # Callbacks run SYNCHRONOUSLY here, so one blocking callback
+        # freezes every reply behind it. Log any batch that wasn't
+        # instantaneous — during a call, 'which callback took the time'
+        # is the whole question.
+        if slowest > 0.5:
+            print(f"[UI_PUMP] batch n={n} slowest={slowest:.2f}s "
+                  f"fn={slow_name}", flush=True)
+        self.master.after(50, self._pump_ui)
+
+    def _after(self, ms, fn, *args):
+        if self._shutting_down: return
+        self._ui_queue.put((fn, args))
+
+    def _animate_head(self):
+        if not self._shutting_down:
+            try:
+                # Also a main-thread liveness probe: this chain runs on
+                # the same thread as _pump_ui, so a head_renderer socket
+                # that won't take data wedges replies too — the watchdog
+                # shows the stall, this line names the culprit.
+                t0 = time.time()
+                self.head.update_animation()
+                took = time.time() - t0
+                if took > 0.5:
+                    print(f"[HEAD] update_animation took {took:.2f}s "
+                          f"— blocking the UI pump", flush=True)
+                self.master.after(40, self._animate_head)
+            except Exception as e:
+                print(f"[HEAD] Animation loop error: {e}", flush=True)
+                self._shutting_down = True
+
+    def _display(self, sender, msg, system=False):
+        if self._shutting_down: return
+        try:
+            self.chat.configure(state="normal")
+            tag = "system" if system else ("user" if sender == "User" else "ai")
+            self.chat.insert("end", f"[{sender}] {msg}\n\n", tag)
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except Exception as e:
+            print(f"[DISPLAY] error: {e}", flush=True)
+
+    def _display_chunk(self, text):
+        self._chunk_buffer += text
+        if len(self._chunk_buffer) >= 50:
+            self._flush_chunks()
+        elif self._chunk_flush_id is None:
+            self._chunk_flush_id = self.master.after(80, self._flush_chunks)
+
+    def _flush_chunks(self):
+        if self._shutting_down:
+            self._chunk_buffer = ""
+            self._chunk_flush_id = None
+            # Also flush any pending thinking so it doesn't get stuck in
+            # the buffer if the app is shutting down mid-stream.
+            self._flush_thinking()
+            return
+        if not self._chunk_buffer:
+            self._chunk_flush_id = None
+        else:
+            try:
+                self.chat.configure(state="normal")
+                self.chat.insert("end", self._chunk_buffer, "ai")
+                self.chat.configure(state="disabled")
+                self.chat.see("end")
+            except Exception as e:
+                print(f"[FLUSH] error: {e}", flush=True)
+            finally:
+                self._chunk_buffer = ""
+                self._chunk_flush_id = None
+        # Always also flush any pending thinking so the two streams
+        # land on screen together.
+        self._flush_thinking()
+
+    def _display_thinking_chunk(self, text):
+        """
+        _display_chunk. Prevents per-token "[Thinking] word" spam when
+        """
+        self._thinking_buffer += text
+        if len(self._thinking_buffer) >= 50:
+            self._flush_thinking()
+        elif self._thinking_flush_id is None:
+            self._thinking_flush_id = self.master.after(
+                80, self._flush_thinking)
+
+    def _flush_thinking(self):
+        if self._shutting_down:
+            self._thinking_buffer = ""
+            self._thinking_flush_id = None
+            return
+        if not self._thinking_buffer:
+            self._thinking_flush_id = None
+            return
+        try:
+            self.chat.configure(state="normal")
+            self.chat.insert("end", self._thinking_buffer, "thinking")
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except Exception as e:
+            print(f"[FLUSH-THINK] error: {e}", flush=True)
+        finally:
+            self._thinking_buffer = ""
+            self._thinking_flush_id = None
+
+    def _set_status(self, text):
+        if self._shutting_down: return
+        try:
+            # Change whole frame color to green when listening
+            if "Listening" in text:
+                color = "#2e7d32"
+                fg = "white"
+                self.main_pane.config(bg=color)
+                self.left_panel.config(bg=color)
+                self.right_panel.config(bg=color)
+                self.head_canvas.config(bg=color)
+                self.status_label.config(text=f"Status: {text}", bg=color, fg=fg)
+            else:
+                self.main_pane.config(bg="#222222")
+                self.left_panel.config(bg=self.bg)
+                self.right_panel.config(bg=self.bg)
+                self.head_canvas.config(bg=self.bg)
+                self.status_label.config(text=f"Status: {text}", bg=self.bg, fg=self.user_col)
+        except: pass
+
+    def _set_head_state(self, state):
+        try: self.head.set_state(state)
+        except: pass
+
+    def _say(self, text, system=True):
+        self._display("System", text, system=system)
+        self.tts.speak(text)
+
+    def _inject_peer_text(self, text):
+        """Drop a peer's volunteered information into the conversation.
+
+        Uses role="user" with a clear attribution rather than "system" so
+        the model treats it as something the other node said, not as an
+        instruction from David. Kept out of the persisted history: this is
+        ambient cross-talk, not part of the transcript David is having with
+        this node.
+
+        The other node takes tens of seconds to answer, so its share
+        usually arrives *after* this node has already replied to David.
+        Folding the words into the conversation would then be silent, so
+        when no turn is running we start a short follow-up turn whose only
+        job is to pass the information on.
+        """
+        note = (f"[{getattr(self, 'peer_name', 'peer')} said] {text}\n"
+                f"(Use this if it answers what David just asked. If it does "
+                f"not help, ignore it.)")
+        self.messages.append({"role": "user", "content": note})
+        print(f"[Sepian] peer note folded into conversation "
+              f"({len(self.messages)} msgs)", flush=True)
+
+        # The Boundary Layer tracks people, and a peer is a person. Score
+        # its words against ITS name, not David's, so one rude node
+        # cannot quietly drag down the human's trust score.
+        peer_id = str(getattr(self, "peer_name", "") or "").strip()
+        if peer_id and text:
+            threading.Thread(
+                target=self._boundary_score_quietly,
+                args=(text, peer_id), daemon=True).start()
+
+        if self._turn_active or self._shutting_down:
+            # Mid-turn: the model is still reading context, or a turn is
+            # already in flight. The note will be picked up next turn.
+            return
+
+        # Nothing running. Ask for one short relay turn so David actually
+        # hears the peer's contribution instead of it vanishing into
+        # history. Deferred off the SUL reader thread.
+        follow = (f"Pass on what {getattr(self, 'peer_name', 'your peer')} "
+                  f"just told you, in one or two sentences. Do not repeat "
+                  f"your previous answer. If it does not add anything to "
+                  f"what you already told David, reply with exactly: "
+                  f"NOTHING TO ADD.")
+        self._after(0, self._display, "System",
+                    f"{getattr(self, 'peer_name', 'peer')} added something",
+                    True)
+        self.messages.append({"role": "user", "content": follow})
+        # Marked so the "NOTHING TO ADD" reply can be dropped silently
+        # instead of being spoken to David.
+        self._relay_followup = True
+        self._after(0, self._query_llm)
+
+    def _on_close(self):
+        self._shutting_down = True
+        # An embedded xterm outlives its parent window — stop it too,
+        # or closing the app leaves an orphan terminal on the desktop.
+        try:
+            if self._term_proc is not None and self._term_proc.poll() is None:
+                self._term_proc.terminate()
+        except Exception:
+            pass
+        # Same for a video-call browser window.
+        try:
+            vp = self.plugin_manager.get_plugin("VideoCallPlugin")
+            if vp is not None and hasattr(vp, "shutdown"):
+                vp.shutdown()
+        except Exception:
+            pass
+        # ...and for the avatar feeder / virtual mic (killing the app
+        # must not leave ffmpeg writing to a loopback or pactl modules
+        # and a `pactl subscribe` mover running forever).
+        try:
+            vc = self.plugin_manager.get_plugin("VirtualCamPlugin")
+            if vc is not None and hasattr(vc, "shutdown"):
+                vc.shutdown()
+        except Exception:
+            pass
+        self.cancel_event.set()
+        if self.voice: self.voice.stop()
+        self.tts.shutdown()
+        self._save_chat_history()
+        try: self.master.destroy()
+        except: pass

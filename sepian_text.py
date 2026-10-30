@@ -1,0 +1,492 @@
+"""Text and message shaping: tool-call parsing, reasoning-wrapper
+stripping, tool-result truncation, vision checks, and the
+wire-format conversion of a message list for the LLM server.
+"""
+
+import base64
+import io
+import json
+import re
+
+from llm_utils import _looks_like_tool_call_obj, _obj_to_call
+from llm_utils import _trim_leading_non_user, _truncate_messages_for_persistence, convert_messages_for_server, parse_tool_calls
+from sepian_env import Image
+
+# Use ASCII angle brackets with no zero-width characters
+TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+
+# Special-token wrappers that some cloud models (minimax-m3, Nemotron,
+# Qwen, etc.) emit either as Ollama `message.thinking` chunks or as
+# literal text inside `message.content`. They look like
+# `<|channel|>thought\n...body...\n</|channel|>`. We strip them so
+# they don't pollute chat history or get TTS-read aloud. The stripping
+# happens AFTER any tool_call scan, so a model that legitimately puts
+# a tool_call inside a `thought` block still has its call honored.
+_REASONING_WRAPPER_RES = (
+    # `<|channel|>thought ... </|channel|>`  (some models)
+    re.compile(r"<\|channel\|>\s*(?:thought|analysis|reasoning|commentary)"
+               r".*?</\|channel\|>", re.DOTALL),
+    # `<|constrain|>...</|constrain|>`  (Nemotron safety wrappers)
+    re.compile(r"<\|constrain\|>[^<]*?</\|constrain\|>", re.DOTALL),
+    # Bare `<|...|>` special tokens that should never be visible to the
+    # user (begin/end of sentence, endoftext, etc.). We strip them but
+    # keep their inner text.
+    re.compile(r"<\|(?:begin▁of▁sentence|end▁of▁sentence|endoftext|"
+               r"eot_id|im_start|im_end|start▁of▁turn|end▁of▁turn)[^|]*?\|>",
+               re.IGNORECASE),
+)
+
+def _strip_reasoning_wrappers(text):
+    """
+    Removes reasoning/special-token wrappers from `text`. Used by
+    parse_tool_calls() and by the per-message chat-history cleaner so
+    persisted history doesn't leak model reasoning into the next turn
+    (which is what made the cloud model hallucinate that it had
+    already called a tool).
+    """
+    if not text:
+        return text
+    out = text
+    for rx in _REASONING_WRAPPER_RES:
+        out = rx.sub("", out)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
+    return out
+
+# Fenced JSON in ```json ... ``` or ``` ... ``` (very common with
+# instruction-tuned models). We accept anything that looks like a tool
+# call object inside a fence.
+TOOL_CALL_RE_FENCED = re.compile(
+    r"```(?:json)?\s*\n?(.*?)\n?```", re.DOTALL)
+
+def _find_balanced_json_objects(text):
+    """
+    Finds every top-level {...} JSON object found. Brace counting respects
+    nested objects and arrays, and ignores braces inside JSON string
+    literals (handles \" and \\ escapes). This is used as the
+    'bare-object' tool-call detector — much more robust than a regex
+    """
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        # Find next opening brace at top level
+        if text[i] != "{":
+            i += 1
+            continue
+        depth = 0
+        j = i
+        in_string = False
+        escape = False
+        while j < n:
+            ch = text[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        out.append((i, j + 1, text[i:j + 1]))
+                        i = j  # advance past this object
+                        break
+            j += 1
+        i += 1
+    return out
+
+
+
+
+
+
+
+
+
+
+    def parse_tool_calls(text):
+        """
+        Returns a tuple (clean_text, calls) where:
+          - clean_text: the original text with all detected call blocks removed
+          - calls: list of {"plugin", "command", "args"} dicts (empty if none)
+        Always returns a tuple; never returns None.
+        """
+        if not text:
+            return "", []
+
+    # IMPORTANT: scan the ORIGINAL text for `<tool_call>` blocks
+    # FIRST. Some cloud models (minimax-m3) emit their tool calls
+    # inside `<|channel|>thought...</|channel|>` wrappers. If we
+    # strip the wrappers first we delete the call blocks along with
+    # the wrappers, and the call never runs. Scan, then strip.
+    calls = []
+    seen_keys = set()  # de-dupe identical raw payloads
+
+    def _try_add(raw_text):
+        raw = raw_text.strip()
+        if not raw or raw in seen_keys:
+            return False
+        obj = None
+        for candidate in (raw, raw.strip("`").strip()):
+            try:
+                obj = json.loads(candidate)
+                break
+            except Exception:
+                continue
+        if not _looks_like_tool_call_obj(obj):
+            return False
+        calls.append(_obj_to_call(obj))
+        seen_keys.add(raw)
+        return True
+
+    # 1. Canonical (most specific — try first)
+    canonical_spans = []
+    for m in TOOL_CALL_RE.finditer(text):
+        if _try_add(m.group(1)):
+            canonical_spans.append((m.start(), m.end()))
+
+    # 2. Fenced JSON (only if we still have nothing)
+    fenced_spans = []
+    if not calls:
+        for m in TOOL_CALL_RE_FENCED.finditer(text):
+            inner = m.group(1).strip()
+            has_canonical = ("\"tool\"" in inner or "\"plugin\"" in inner) and "\"command\"" in inner
+            has_native = "\"name\"" in inner and "." in inner and "\"args\"" in inner
+            if not (has_canonical or has_native):
+                continue
+            if _try_add(m.group(1)):
+                fenced_spans.append((m.start(), m.end()))
+
+    # 3. Bare JSON object anywhere in the text
+    bare_spans = []
+
+# Phrases that strongly indicate the model is claiming it took a write/exec
+# action (saved a file, ran a command, etc.) — used to detect when the
+# model lies about doing something without emitting a real tool_call.
+# Keep these tight; "done." alone is too noisy and fires on greetings.
+_CLAIM_PHRASES = (
+    "i've saved", "i have saved", "i saved", "i've created",
+    "i have created", "i created", "i've written", "i have written",
+    "i wrote", "i've edited", "i have edited", "i edited",
+    "i modified", "i've updated", "i have updated", "i updated",
+    "i've deleted", "i have deleted", "i deleted", "i've moved",
+    "i ran", "i executed", "i've applied", "i have applied", "i applied",
+    "the file is saved", "the file is created", "the file has been",
+    "file has been saved", "file has been written", "file has been created",
+    "saved as", "written to", "created at", "stored at", "stored in",
+    "saved the file", "wrote the file", "wrote it to", "saved it to",
+    "saved to your workspace", "saved to the workspace",
+    "i'll save", "i will save", "let me save", "let me write",
+    "let me create", "let me edit",
+)
+
+def _reply_claims_action_without_call(text):
+    """
+    Returns True if the model claims to have taken an action,
+    but `parse_tool_calls(text)` returned no calls.
+
+    The caller is expected to call parse_tool_calls first and only call
+    this when calls is empty. We re-parse here to keep this helper
+    """
+    if not text or not text.strip():
+        return False
+    _, calls = parse_tool_calls(text)
+    if calls:
+        return False
+    lower = text.lower()
+    return any(p in lower for p in _CLAIM_PHRASES)
+
+VISION_MODEL_PATTERNS = (
+    "vision", "llava", "minicpm", "moondream", "bakllava",
+    "pixtral", "qwen-vl", "qwen2-vl", "gemma3", "gemma-3",
+    "gpt-4o", "gpt-4-vision", "claude-3", "sonnet", "opus", "haiku",
+    "llama3.2-vision", "llama-3.2-vision", "llama4",
+)
+
+def is_vision_model(model_name):
+    if not model_name:
+        return False
+    name = model_name.lower()
+    return any(p in name for p in VISION_MODEL_PATTERNS)
+
+def image_to_base64(img, max_size=1024, quality=85):
+    if img is None:
+        return None
+    try:
+        w, h = img.size
+        if max(w, h) > max_size:
+            scale = max_size / float(max(w, h))
+            new_w = max(1, int(w * scale))
+            new_h = max(1, int(h * scale))
+            img = img.resize((new_w, new_h), Image.LANCZOS)
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
+        buf = io.BytesIO()
+        if img.mode == "RGBA":
+            img.save(buf, format="PNG")
+        else:
+            img.save(buf, format="JPEG", quality=quality)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    except Exception as e:
+        print(f"[Vision] image_to_base64 error: {e}")
+        return None
+
+# Matches <tool_call>{...}</tool_call> (canonical form).
+# Uses DOTALL so the JSON inside can span newlines. We deliberately do
+# NOT touch fenced JSON or bare-object formats here — those are
+# legitimate prose the model might produce ("here's the JSON: {...}")
+# and stripping them would lose content. Only the explicit
+# <tool_call>...</tool_call> blocks are pure tool-call syntax.
+_TOOL_CALL_STRIP_RE = re.compile(
+    r"<\s*tool_call\s*>\s*\{.*?\}\s*<\s*/\s*tool_call\s*>",
+    re.DOTALL,
+)
+
+def _strip_tool_calls_from_message(content):
+    if not isinstance(content, str):
+        return content, 0
+    # Strip cloud-model reasoning wrappers like
+    # `<|channel|>thought...</|channel|>`. Without this, a
+    # previous turn that saved the model's reasoning as the
+    # assistant reply gets fed back into the model
+    # on the next turn, and the model then hallucinates that it
+    # already called a tool.
+    content = _strip_reasoning_wrappers(content)
+    # Also drop the
+    # `"[No content stream; using thinking field (Nc)]\n\n..."`
+    # preamble that older (pre-fix) turns saved. We replace it
+    # with a short marker so the conversation keeps continuity
+    # but the 4KB of model reasoning does not re-enter the
+    # context window.
+    content = re.sub(
+        r"\[No content stream; using thinking field \(\d+c\)\]\n\n.*",
+        "[model returned reasoning only; suppressed for history]",
+        content, flags=re.DOTALL,
+    )
+    matches = list(_TOOL_CALL_STRIP_RE.finditer(content))
+    if not matches:
+        return content, 0
+    clean = _TOOL_CALL_STRIP_RE.sub("", content)
+    # Tidy up the double blank lines left behind
+    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
+    return clean, len(matches)
+
+def _strip_tool_calls_from_messages(messages):
+    if not messages:
+        return messages
+    out = []
+    total_removed = 0
+    for m in messages:
+        if m.get("role") == "assistant":
+            new_m = dict(m)
+            clean, n = _strip_tool_calls_from_message(new_m.get("content", ""))
+            if n:
+                new_m["content"] = clean
+                total_removed += n
+            out.append(new_m)
+        else:
+            out.append(m)
+    if total_removed:
+        print(
+            f"[LLM] Stripped {total_removed} stale <tool_call> block(s) "
+            f"from assistant history.",
+            flush=True,
+        )
+    return out
+
+# ---------------------------------------------------------------------------
+# Tool-result truncation
+# ---------------------------------------------------------------------------
+#
+# Some SelfDevPlugin commands (read_file, search_code) can return results
+# tens or hundreds of KB long. Persisting the full result to disk and
+# re-sending it on every subsequent turn burns through the context window
+# and grows the history file without bound.
+#
+# We summarise large results when SAVING to disk. The raw result stays in
+# self.messages during the active turn (the model needs it to synthesise
+# its answer), but the persisted copy is compact. Next session loads the
+# compact version.
+#
+# Thresholds:
+#   - Under _TOOL_RESULT_SOFT_LIMIT chars: passthrough.
+#   - Over _TOOL_RESULT_HARD_LIMIT chars: aggressive truncation.
+#   - In between: light truncation.
+_TOOL_RESULT_SOFT_LIMIT = 5_000_000    # ~2 KB of typical content — keep whole
+
+_TOOL_RESULT_HARD_LIMIT = 5_000_000   # ~10 KB — definitely trim
+
+# For content fields we keep head + tail around these line counts:
+_READ_FILE_HEAD_LINES = 80
+
+_READ_FILE_TAIL_LINES = 20
+
+def _summarise_read_file(obj):
+    if not isinstance(obj, dict):
+        return None
+    if "content" not in obj or "path" not in obj:
+        return None
+    content = obj.get("content") or ""
+    if not isinstance(content, str):
+        return None
+    lines = content.splitlines()
+    if len(lines) <= _READ_FILE_HEAD_LINES + _READ_FILE_TAIL_LINES + 5:
+        # Already small enough; just leave it.
+        return None
+    head = lines[:_READ_FILE_HEAD_LINES]
+    tail = lines[-_READ_FILE_TAIL_LINES:] if _READ_FILE_TAIL_LINES else []
+    omitted = len(lines) - len(head) - len(tail)
+    snippet = "\n".join(head)
+    if tail:
+        snippet += (
+            f"\n\n... [truncated: {omitted} more lines omitted; "
+            f"showing last {_READ_FILE_TAIL_LINES} below] ...\n\n"
+            + "\n".join(tail)
+        )
+    new_obj = dict(obj)
+    new_obj["content"] = snippet
+    new_obj["_truncated"] = {
+        "reason": "read_file too large to persist",
+        "original_lines": len(lines),
+        "kept_head_lines": len(head),
+        "kept_tail_lines": len(tail),
+        "omitted_lines": omitted,
+    }
+    return new_obj
+
+def _truncate_tool_result_content(content, name=""):
+    try:
+        if not isinstance(content, str) or not content:
+            return content, False
+        if len(content) <= _TOOL_RESULT_SOFT_LIMIT:
+            return content, False
+
+        # Try to parse as JSON object and apply field-aware truncation
+        try:
+            obj = json.loads(content)
+        except Exception:
+            obj = None
+
+        if isinstance(obj, dict):
+            # Special-case read_file-style payloads
+            new_obj = _summarise_read_file(obj)
+            if new_obj is not None:
+                return json.dumps(new_obj), True
+            # For dict-shaped results, drop very large string fields by
+            # head/tail truncation but keep structure.
+            changed = False
+            for k, v in list(obj.items()):
+                if isinstance(v, str) and len(v) > _TOOL_RESULT_SOFT_LIMIT:
+                    obj[k] = _head_tail(v, max_head=4000, max_tail=2000)
+                    obj[f"_{k}_truncated"] = {
+                        "reason": "tool result field too large",
+                        "original_chars": len(v),
+                    }
+                    changed = True
+            if changed:
+                return json.dumps(obj), True
+            # Dict but nothing oversized — fall through to generic.
+            return content, False
+
+        # Not a dict (e.g. list, scalar). Generic head/tail on the text.
+        return _head_tail(content, max_head=6000, max_tail=2000), True
+    except Exception as e:
+        print(f"[LLM] _truncate_tool_result_content failed: {e}", flush=True)
+        return content, False
+
+def _head_tail(text, max_head, max_tail):
+    if len(text) <= max_head + max_tail + 200:
+        return text
+    omitted = len(text) - max_head - max_tail
+    return (
+        text[:max_head]
+        + f"\n\n... [truncated: {omitted} more characters omitted] ...\n\n"
+        + text[-max_tail:]
+    )
+
+def _truncate_tool_results_in_messages(messages):
+    """
+    Truncates oversized tool results within the `messages` list.
+    Returns a NEW list (does not mutate input). Logs once
+    """
+    if not messages:
+        return messages
+    out = []
+    total_orig = 0
+    total_new = 0
+    truncated_count = 0
+    for m in messages:
+        if m.get("role") != "tool":
+            out.append(m)
+            continue
+        new_m = dict(m)
+        orig_content = new_m.get("content", "")
+        total_orig += len(orig_content) if isinstance(orig_content, str) else 0
+        new_content, did = _truncate_tool_result_content(
+            orig_content, new_m.get("name", "")
+        )
+        if did:
+            new_m["content"] = new_content
+            truncated_count += 1
+            total_new += len(new_content) if isinstance(new_content, str) else 0
+        else:
+            total_new += len(orig_content) if isinstance(orig_content, str) else 0
+        out.append(new_m)
+    if truncated_count:
+        print(
+            f"[LLM] Truncated {truncated_count} tool result(s) for persistence: "
+            f"{total_orig} -> {total_new} chars "
+            f"({100.0 * (1 - total_new / max(total_orig, 1)):.0f}% smaller).",
+            flush=True,
+        )
+    return out
+
+def convert_messages_for_server(messages, server_type, cap_config=None):
+    """
+    Converts a list of messages for a specific server type.
+
+    `cap_config` is an optional dict with keys:
+      - enable_context_capping (bool): default True
+      - max_history_messages (int):   keep at most this many recent entries
+      - max_history_chars (int):      walk back further if total chars exceed this
+    When enable_context_capping is True (default) and cap_config is None,
+    sensible defaults are used (24 messages / 50,000 chars).
+    """
+    # Some cloud models return done=load (no content) if the conversation
+    # starts with assistant/tool instead of user/system. Trim those off
+    # before any per-server conversion so both streaming and non-streaming
+    # paths benefit.
+    messages = _trim_leading_non_user(messages)
+
+    # Bound the slice we send to the LLM so long histories don't overflow
+    # the context window. The full history stays in self.messages and on
+    # disk; we only shrink what's sent over the wire.
+
+
+    if server_type == "ollama":
+        # Ollama accepts 'images' field directly in user messages
+        return messages
+    out = []
+    for msg in messages:
+        new_msg = dict(msg)
+        images = msg.get("images")
+        if msg.get("role") == "user" and images:
+            content = msg.get("content", "")
+            new_content = []
+            if content:
+                new_content.append({"type": "text", "text": content})
+            for img_b64 in images:
+                new_content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+                })
+            new_msg["content"] = new_content
+            new_msg.pop("images", None)
+        out.append(new_msg)
+    return out

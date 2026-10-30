@@ -1,0 +1,21 @@
+# --- secrets: never commit ---
+tls/
+certs/
+*.pem
+*.key
+plugin_config.json
+
+# --- environment / build artifacts ---
+venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# --- runtime output ---
+*.log
+*.tmp
+*.sepian.tmp
+
+# --- local tooling state ---
+.freebuff/
+.cloud-attachments/

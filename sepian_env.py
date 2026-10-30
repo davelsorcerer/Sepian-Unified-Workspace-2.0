@@ -1,0 +1,167 @@
+"""Bootstrap: import-time side effects, optional dependency
+detection, and the paths the app resolves everything else from.
+
+Importing this module runs the same side effects the old monolithic
+sepianai.py ran (faulthandler, ALSA silencing, config dir creation),
+exactly once, because sepianai.py imports it first.
+"""
+
+import contextlib
+import faulthandler
+import io
+import os
+import sepian_config
+import sepian_utils
+import sys
+import warnings
+
+from pathlib import Path
+
+faulthandler.enable(all_threads=True)
+
+warnings.filterwarnings("ignore")
+
+# Initialize System Utilities
+_alsa_silenced = sepian_utils.install_alsa_silencer()
+
+if _alsa_silenced:
+    print("[Sepian] ALSA error handler installed")
+
+sepian_utils.ensure_local_xenon()
+
+# Alias config for backward compatibility if needed
+XENON_URL = sepian_config.XENON_URL
+
+try:
+    from neural_vad import NeuralVAD
+    NEURAL_VAD_AVAILABLE = True
+except Exception as _vad_err:
+    NeuralVAD = None
+    NEURAL_VAD_AVAILABLE = False
+    print(f"[Sepian] neural_vad module not loaded: {_vad_err}")
+
+try:
+    from memory import MemoryPlugin, append_chat_log, build_prompt_extras
+    from memory import startup_prune_logs, migrate_legacy_history
+    MEMORY_AVAILABLE = True
+except Exception as _mem_err:
+    MemoryPlugin = None
+    append_chat_log = None
+    build_prompt_extras = None
+    startup_prune_logs = None
+    migrate_legacy_history = None
+    MEMORY_AVAILABLE = False
+    print(f"[Sepian] memory module not loaded: {_mem_err}")
+
+try:
+    import prompts as _prompts
+    PROMPTS_AVAILABLE = True
+except Exception as _prompts_err:
+    _prompts = None
+    PROMPTS_AVAILABLE = False
+    print(f"[Sepian] prompts module not loaded: {_prompts_err}")
+
+# Resolve paths relative to this script's location so the app works regardless
+# of the current working directory (e.g. when launched from a .desktop file).
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+PIL_AVAILABLE = False
+
+SR_AVAILABLE = False
+
+WHISPER_AVAILABLE = False
+
+PYGAME_AVAILABLE = False
+
+EDGE_TTS_AVAILABLE = False
+
+REQUESTS_AVAILABLE = False
+
+try:
+    from PIL import Image, ImageTk, ImageGrab
+    PIL_AVAILABLE = True
+except ImportError:
+    pass
+
+try:
+    import speech_recognition as sr
+    SR_AVAILABLE = True
+except ImportError:
+    pass
+
+try:
+    import whisper as _whisper_check
+    if not hasattr(_whisper_check, "load_model"):
+        # A different package named `whisper` (commonly CMU's time-series DB,
+        # file: site-packages/whisper.py) is shadowing openai-whisper.
+        # Surface a clear error so the user knows what to fix.
+        print(
+            "[Sepian] WARNING: a 'whisper' module was found at "
+            f"{getattr(_whisper_check, '__file__', '?')}, but it has no "
+            "'load_model' attribute. This is NOT openai-whisper. "
+            "Install the real package with:\n"
+            "    pip install -U openai-whisper\n"
+            "or, if the conflict persists, rename/remove the conflicting "
+            "site-packages/whisper.py and reinstall openai-whisper.",
+            flush=True,
+        )
+        whisper = None  # type: ignore
+        WHISPER_AVAILABLE = False
+    else:
+        whisper = _whisper_check
+        WHISPER_AVAILABLE = True
+except ImportError:
+    whisper = None  # type: ignore
+    WHISPER_AVAILABLE = False
+
+try:
+    import pygame
+    PYGAME_AVAILABLE = True
+except ImportError:
+    pass
+
+try:
+    import edge_tts
+except ImportError:
+    pass
+
+EDGE_TTS_AVAILABLE = False  # disabled: Microsoft edge-tts returns 403 on this machine; use local espeak-ng fallback instead
+
+try:
+    import requests
+    REQUESTS_AVAILABLE = True
+except ImportError:
+    pass
+
+@contextlib.contextmanager
+def _silence_stderr():
+    old = sys.stderr
+    try:
+        sys.stderr = io.StringIO()
+        yield
+    finally:
+        sys.stderr = old
+
+CONFIG_DIR = Path.home() / "sepian_server_mount"
+
+CONFIG_FILE = CONFIG_DIR / "config.json"
+
+CHAT_HISTORY_FILE = CONFIG_DIR / "chat_history.json"
+
+CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+try:
+    from plugin_manager import PluginManager as _RealPluginManager
+    PLUGIN_MANAGER_AVAILABLE = True
+except ImportError:
+    PLUGIN_MANAGER_AVAILABLE = False
+    class _RealPluginManager:
+        def __init__(self, *a, **k): self.commands = []
+        def register(self, p): pass
+        def load_from_directory(self): pass
+        def get_all_commands(self): return []
+        def get_all_plugins(self): return []
+        def try_voice_command(self, text): return None
+        def execute_command(self, *a, **k): return {"error": "plugins not installed"}
+
+PluginManager = _RealPluginManager

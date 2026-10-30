@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sepian — web interface</title>
+<meta name="color-scheme" content="dark light">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<a class="skip-link" href="#msg">Skip to the message box</a>
+
+<header class="app-header">
+  <div class="brand">
+    <h1>Sepian</h1>
+    <p class="subtitle">Unified Workspace 2.0 — web interface</p>
+  </div>
+  <p id="status" class="status" role="status" aria-live="polite">Status: connecting…</p>
+
+  <nav class="toolbar" aria-label="Sepian controls">
+    <button type="button" id="btn-menu" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
+    <button type="button" id="btn-qs" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
+    <button type="button" id="btn-detector" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
+    <button type="button" id="btn-video" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
+    <button type="button" id="btn-mood" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
+    <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
+  </nav>
+
+  <div id="menu-main" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
+    <button role="menuitem" type="button" data-action="test_connection">Test Connection</button>
+    <button role="menuitem" type="button" data-action="test_model">Test Model</button>
+    <button role="menuitem" type="button" data-action="test_tts">Test TTS (blocking)</button>
+    <button role="menuitem" type="button" data-action="test_mic">Test Mic (3s)</button>
+    <hr>
+    <button role="menuitem" type="button" data-open="settings">Settings…</button>
+    <button role="menuitem" type="button" data-action="boundary">Identity &amp; Boundary</button>
+    <button role="menuitem" type="button" data-action="clear_chat">Clear Chat</button>
+    <button role="menuitem" type="button" data-action="reset_turn">Reset stuck turn</button>
+    <hr>
+    <button role="menuitemcheckbox" type="button" id="mi-terminal" aria-checked="false" data-toggle="terminal_chat">Terminal Chat (T&gt; runs a command)</button>
+    <hr>
+    <button role="menuitem" type="button" data-action="launch_eva">Launch Eva</button>
+    <button role="menuitem" type="button" data-action="restart">Restart Sepian (/restart)</button>
+    <button role="menuitem" type="button" data-action="quit">Exit</button>
+  </div>
+
+  <div id="menu-qs" class="menu" role="menu" aria-labelledby="btn-qs" hidden>
+    <button role="menuitemcheckbox" type="button" id="mi-dev" aria-checked="false" data-toggle="dev_mode">Dev Mode</button>
+    <hr>
+    <button role="menuitem" type="button" data-action="save_settings">Save All Settings</button>
+  </div>
+
+  <div id="menu-detector" class="menu" role="menu" aria-labelledby="btn-detector" hidden>
+    <button role="menuitemcheckbox" type="button" id="mi-detector" aria-checked="true" data-toggle="person_detector">Person detector</button>
+    <hr>
+    <button role="menuitemradio" type="button" name="person-mode" data-mode="wake" aria-checked="true">Wake when person detected</button>
+    <button role="menuitemradio" type="button" name="person-mode" data-mode="follow" aria-checked="false">Just follow (eyes + head)</button>
+  </div>
+
+  <div id="menu-video" class="menu" role="menu" aria-labelledby="btn-video" hidden>
+    <button role="menuitemcheckbox" type="button" id="mi-video-auto" aria-checked="false" data-toggle="video_auto">Auto-answer calls</button>
+    <hr>
+    <button role="menuitem" type="button" data-action="video_listen">Listen for calls</button>
+    <button role="menuitem" type="button" data-action="video_stop">Stop watching</button>
+    <hr>
+    <button role="menuitem" type="button" data-action="video_answer">Answer call now</button>
+    <button role="menuitem" type="button" data-action="video_decline">Decline call now</button>
+    <hr>
+    <button role="menuitem" type="button" data-action="video_sync">Sync contacts from Messenger</button>
+    <button role="menuitem" type="button" data-action="video_call_contact">Call a contact…</button>
+  </div>
+
+  <div id="menu-mood" class="menu mood-menu" role="menu" aria-labelledby="btn-mood" hidden>
+    <div class="mood-row" role="none">
+      <span>Stability (Zen)</span>
+      <progress id="mood-stability" max="1" value="0" aria-label="Stability"></progress>
+      <output id="mood-stability-v">0.00</output>
+    </div>
+    <div class="mood-row" role="none">
+      <span>Valence (Warmth)</span>
+      <progress id="mood-valence" max="1" value="0" aria-label="Valence"></progress>
+      <output id="mood-valence-v">0.00</output>
+    </div>
+    <div class="mood-row" role="none">
+      <span>Arousal (Energy)</span>
+      <progress id="mood-arousal" max="1" value="0" aria-label="Arousal"></progress>
+      <output id="mood-arousal-v">0.00</output>
+    </div>
+    <div class="mood-row" role="none">
+      <span>Curiosity (Explore)</span>
+      <progress id="mood-curiosity" max="1" value="0" aria-label="Curiosity"></progress>
+      <output id="mood-curiosity-v">0.00</output>
+    </div>
+    <div class="mood-row" role="none">
+      <span>Trust (Openness)</span>
+      <progress id="mood-trust" max="1" value="0" aria-label="Trust"></progress>
+      <output id="mood-trust-v">0.00</output>
+    </div>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="stage" aria-labelledby="stage-h">
+    <h2 id="stage-h" class="sr-only">Sepian's face and appearance</h2>
+    <h3 id="face-title" class="sr-only">Sepian's face</h3>
+    <p id="face-desc" class="sr-only">Sepian is idle and looking straight ahead.</p>
+    <div class="face-wrap">
+      <div id="face-stack" class="face-stack" role="img" aria-labelledby="face-title face-desc" hidden>
+        <img id="face-base" class="face-layer" alt="">
+        <img id="face-blink" class="face-layer" alt="">
+        <img id="face-viseme" class="face-layer" alt="">
+        <img id="face-turn" class="face-layer" alt="">
+        <img id="face-mood" class="face-layer" alt="">
+        <img id="face-anim" class="face-layer" alt="">
+      </div>
+      <p id="face-missing" class="face-missing" hidden>No head art found in <code>FireSepianHead/</code>, so there is nothing to draw. The text below still reports what Sepian is doing.</p>
+    </div>
+    <div id="attachments" class="attachments" hidden>
+      <h3 class="attach-h">Attached to the next message</h3>
+      <ul id="attach-list"></ul>
+      <button type="button" id="attach-clear" class="btn small">Remove all attachments</button>
+    </div>
+
+    <form id="composer" class="composer" autocomplete="off">
+      <label for="msg" class="composer-label">Message to Sepian</label>
+      <textarea id="msg" name="msg" rows="2" spellcheck="true"
+                aria-describedby="composer-help"></textarea>
+      <p id="composer-help" class="hint">Type <code>/whoami &lt;name&gt;</code>, <code>/boundary</code> or <code>/pardon</code> for identity commands. With Terminal Chat on, a line beginning <code>T&gt;</code> runs as a shell command. <strong>Talk</strong> records from this device's microphone and sends it as a spoken turn. <strong>Computer mic</strong> switches the listening loop on the computer that runs Sepian; on a phone that button hears nothing from the phone.</p>
+      <div class="composer-buttons">
+        <button type="button" class="btn" id="btn-attach">Attach</button>
+        <input type="file" id="file-input" multiple hidden>
+        <button type="button" class="btn" id="btn-talk" aria-pressed="false" aria-describedby="rec-status" title="Record a spoken turn with the microphone of THIS device — the phone or laptop you are using now">Talk</button>
+        <span id="rec-status" class="rec-status" role="status" aria-live="assertive"></span>
+        <button type="button" class="btn" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
+        <button type="button" class="btn" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
+        <button type="button" class="btn" id="btn-barge" aria-pressed="true">Barge: On</button>
+        <button type="submit" class="btn primary" id="btn-send">Send</button>
+        <button type="button" class="btn danger" id="btn-stop">Stop</button>
+        <span id="conn" class="conn" role="status" aria-live="polite">Connecting…</span>
+      </div>
+    </form>
+
+    <p id="face-state" class="face-state">Idle · looking centre</p>
+    <dl class="head-facts">
+      <div><dt>State</dt><dd id="fact-state">IDLE</dd></div>
+      <div><dt>Gaze</dt><dd id="fact-gaze">center</dd></div>
+      <div><dt>Expression</dt><dd id="fact-mood">none</dd></div>
+    </dl>
+    <fieldset class="prefs">
+      <legend>Display</legend>
+      <label><input type="checkbox" id="opt-speak" checked> Play replies aloud on this device</label>
+      <label><input type="checkbox" id="opt-large"> Larger text</label>
+      <label><input type="checkbox" id="opt-contrast"> High contrast</label>
+      <label><input type="checkbox" id="opt-motion" checked> Animate the face</label>
+    </fieldset>
+    <p class="hint">Tip: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, <kbd>Esc</kbd> stops listening or closes a dialog, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> holds to talk.</p>
+  </section>
+
+  <section class="conversation" aria-labelledby="conv-h">
+    <h2 id="conv-h" class="sr-only">Conversation</h2>
+    <div id="log" class="log" role="log" aria-live="polite" aria-relevant="additions text" aria-atomic="false" tabindex="0">
+      <ol id="messages" class="messages"></ol>
+    </div>
+
+    <section id="terminal-panel" class="terminal" aria-labelledby="term-h" hidden>
+      <div class="terminal-bar">
+        <h3 id="term-h"><code id="term-cmd">terminal</code></h3>
+        <button type="button" class="btn small" id="term-close">Close terminal</button>
+      </div>
+      <pre id="term-out" class="term-out" tabindex="0" aria-label="Terminal output" aria-live="polite" aria-atomic="false"></pre>
+      <form id="term-form" class="term-form">
+        <label for="term-in" class="sr-only">Terminal input</label>
+        <input id="term-in" type="text" placeholder="Type input and press Enter" autocomplete="off">
+      </form>
+    </section>
+  </section>
+</main>
+
+<div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
+
+<!-- ============ Settings ============ -->
+<dialog id="dlg-settings" class="dialog wide" aria-labelledby="settings-h">
+  <form method="dialog" class="dialog-body">
+    <h2 id="settings-h">Settings</h2>
+    <p class="hint">Fields are grouped the way the Tk settings dialog groups them. Nothing is saved until you press Save.</p>
+    <div id="settings-fields"></div>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="settings-save">Save</button>
+      <button type="submit" class="btn" value="cancel" formnovalidate>Cancel</button>
+    </menu>
+  </form>
+</dialog>
+
+<!-- ============ Setup wizard ============ -->
+<dialog id="dlg-setup" class="dialog" aria-labelledby="setup-h">
+  <form method="dialog" class="dialog-body" id="setup-form">
+    <h2 id="setup-h">Sepian setup</h2>
+    <p id="setup-reason" class="warn">Sepian couldn't reach the LLM server.</p>
+
+    <fieldset>
+      <legend>LLM server</legend>
+      <label for="setup-url">Server URL</label>
+      <input id="setup-url" name="url" type="url" required>
+      <label for="setup-type">Server type</label>
+      <select id="setup-type" name="type">
+        <option value="ollama">ollama</option>
+        <option value="openai">openai</option>
+      </select>
+      <div class="inline">
+        <button type="button" class="btn" id="setup-test">Test connection</button>
+        <button type="button" class="btn" id="setup-scan">Scan network</button>
+      </div>
+      <p id="setup-result" class="hint" role="status" aria-live="polite"></p>
+    </fieldset>
+
+    <fieldset>
+      <legend>Microphone (optional)</legend>
+      <label for="setup-mic">Device</label>
+      <select id="setup-mic" name="mic"></select>
+      <button type="button" class="btn" id="setup-test-mic">Test mic</button>
+    </fieldset>
+
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="setup-save">Save &amp; continue</button>
+      <button type="button" class="btn" id="setup-skip">Skip (offline mode)</button>
+      <button type="button" class="btn" id="setup-open-settings">Open full settings</button>
+    </menu>
+  </form>
+</dialog>
+
+<!-- ============ Approval request ============ -->
+<dialog id="dlg-approval" class="dialog wide" aria-labelledby="approval-h">
+  <div class="dialog-body">
+    <h2 id="approval-h">Approval needed</h2>
+    <p id="approval-kind" class="warn"></p>
+    <p id="approval-meta" class="meta"></p>
+    <pre id="approval-body" class="code" tabindex="0" aria-label="Details to review"></pre>
+    <p id="approval-note" class="hint"></p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="approval-approve">Approve</button>
+      <button type="button" class="btn" id="approval-sticky" hidden>Approve + sticky</button>
+      <button type="button" class="btn danger" id="approval-deny">Deny</button>
+    </menu>
+  </div>
+</dialog>
+
+<!-- ============ Pending approvals ============ -->
+<dialog id="dlg-pending" class="dialog wide" aria-labelledby="pending-h">
+  <div class="dialog-body">
+    <h2 id="pending-h">Pending approvals</h2>
+    <p class="hint">Approvals never expire: an edit you approve here is applied exactly once, and a sticky shell approval can be revoked.</p>
+    <h3>Dev edits</h3>
+    <div id="pending-dev"></div>
+    <h3>Shell sticky approvals</h3>
+    <div id="pending-shell"></div>
+    <menu class="dialog-actions">
+      <button type="button" class="btn" id="pending-close">Close</button>
+    </menu>
+  </div>
+</dialog>
+
+<!-- ============ Contacts picker ============ -->
+<dialog id="dlg-contacts" class="dialog" aria-labelledby="contacts-h">
+  <div class="dialog-body">
+    <h2 id="contacts-h">Pick a contact to video call</h2>
+    <label for="contacts-select">Contact</label>
+    <select id="contacts-select" size="8"></select>
+    <p id="contacts-empty" class="hint" hidden>No contacts yet. Add them to video_contacts.json or run the sync tool while a Messenger conversation is open.</p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="contacts-call">Call</button>
+      <button type="button" class="btn" id="contacts-cancel">Cancel</button>
+    </menu>
+  </div>
+</dialog>
+
+<!-- ============ Confirm call ============ -->
+<dialog id="dlg-confirm" class="dialog" aria-labelledby="confirm-h">
+  <div class="dialog-body">
+    <h2 id="confirm-h">Start video call</h2>
+    <p id="confirm-text" class="warn">Camera and microphone will turn on.</p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="confirm-go">Call</button>
+      <button type="button" class="btn" id="confirm-cancel">Cancel</button>
+    </menu>
+  </div>
+</dialog>
+
+<!-- ============ Boundary ============ -->
+<dialog id="dlg-boundary" class="dialog wide" aria-labelledby="boundary-h">
+  <div class="dialog-body">
+    <h2 id="boundary-h">Identity &amp; Boundary</h2>
+    <pre id="boundary-text" class="code" tabindex="0"></pre>
+    <form id="boundary-form" class="inline">
+      <label for="boundary-name">Claim an identity</label>
+      <input id="boundary-name" type="text" required>
+      <button type="submit" class="btn primary">Become this name</button>
+      <button type="button" class="btn" id="boundary-pardon">Pardon everyone</button>
+    </form>
+    <menu class="dialog-actions">
+      <button type="button" class="btn" id="boundary-close">Close</button>
+    </menu>
+  </div>
+</dialog>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
