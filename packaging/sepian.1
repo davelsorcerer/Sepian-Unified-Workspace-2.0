@@ -1,0 +1,46 @@
+.TH SEPIAN 1 "2026-10-30" "sepian 2.0.0" "User Commands"
+.SH NAME
+sepian \- local AI assistant with a face, a voice and plugins
+.SH SYNOPSIS
+.B sepian
+.RI [ options ]
+.SH DESCRIPTION
+.B sepian
+starts the Tk interface: it talks to a local language model, speaks the
+replies, animates a face, and exposes the bundled tools as plugins.
+The application code lives in
+.I /usr/share/sepian
+and is read-only; all state (configuration, chat history, plugin
+settings, snapshots) is kept under
+.IR ~/sepian_server_mount .
+.SH OPTIONS
+The launcher passes its arguments through to the application; see
+.I /usr/share/doc/sepian/README.md
+for the full list.
+.SH ENVIRONMENT
+.TP
+.B SEPIAN_PYTHON
+Interpreter used to run the application. When unset, the launcher tries
+.IR ~/.local/share/sepian/venv/bin/python ,
+then
+.IR /opt/sepian/venv/bin/python ,
+then the system
+.IR python3 .
+.TP
+.B XENON_URL
+WebSocket address of the Xenon relay. Defaults to
+.IR wss://127.0.0.1:8085 .
+.TP
+.B EVA_HOST
+Address of the peer node that receives approval hand-offs. Defaults to
+loopback, which means no peer is configured.
+.SH FILES
+.TP
+.I ~/sepian_server_mount/config.json
+Application configuration and chat history.
+.TP
+.I ~/sepian_server_mount/plugin_config.json
+Per-user plugin settings, seeded on first run from the packaged
+.IR plugin_config.example.json .
+.SH SEE ALSO
+.BR sepian-web (1)

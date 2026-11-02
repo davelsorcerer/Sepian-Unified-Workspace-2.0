@@ -14,6 +14,7 @@ from emotion_classifier import EmotionClassifier
 from emotion_engine import EmotionEngine
 from boundary import BoundaryLayer
 from face_identity import provider_from_config
+from supervisor import Supervisor
 from mood_controller import MoodController
 from sepian_bus import SepianBus
 from sepian_defaults import DEFAULT_CONFIG
@@ -152,11 +153,50 @@ class AppCore:
         if not self.boundary.default_user():
             print("[BOUNDARY] No user name set — Menu -> Settings, or say "
                   "'/whoami <name>' in chat.", flush=True)
+
+        # Supervisor (Actonmyown.md): the meta-cognitive layer. A
+        # background strategist that may decide Adam should speak first.
+        # It never talks to the user itself -- it leaves a whisper in the
+        # conversation and Adam turns that into words. Off the reply path
+        # by construction: own thread, own timeout, and silence on every
+        # failure (a dead cloud model must not touch the chat at all).
+        self.supervisor = Supervisor(
+            cfg=self.cfg,
+            state_provider=lambda: getattr(self.emotion_engine, "state", {}),
+            notebook_provider=self._supervisor_notebook,
+            inject=self._supervisor_inject,
+            notify=self._supervisor_notify,
+            speak=self._supervisor_speak)
+        self.supervisor.start()
         
         self._pump_ui()
 
         self.plugin_manager = PluginManager(plugin_dir="plugins")
-        self.plugin_manager.config_file = os.path.join(self.plugin_manager.plugin_dir, "plugin_config.json")
+        # Plugin state has to be writable. A source checkout keeps the in-tree
+        # file, so existing setups are untouched; an installed package lives in
+        # a read-only tree, so state goes to the user's config dir instead and
+        # is seeded once from the template the package ships.
+        _cfg_local = os.path.join(self.plugin_manager.plugin_dir,
+                                  "plugin_config.json")
+        _cfg_user = os.path.join(os.path.expanduser("~/sepian_server_mount"),
+                                 "plugin_config.json")
+        if os.path.exists(_cfg_local) and os.access(_cfg_local, os.W_OK):
+            self.plugin_manager.config_file = _cfg_local
+        else:
+            _template = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                     "plugin_config.example.json")
+            if not os.path.exists(_cfg_user) and os.path.exists(_template):
+                try:
+                    import shutil as _shutil
+                    os.makedirs(os.path.dirname(_cfg_user), exist_ok=True)
+                    _shutil.copyfile(_template, _cfg_user)
+                    os.chmod(_cfg_user, 0o600)
+                    print(f"[Plugin Manager] seeded {_cfg_user} "
+                          "from the packaged template", flush=True)
+                except OSError as _exc:
+                    print(f"[Plugin Manager] could not seed {_cfg_user}: {_exc}",
+                          flush=True)
+            self.plugin_manager.config_file = _cfg_user
         self.plugin_manager.load_from_directory()
         self.plugin_manager.load_config()
         # Apply the saved Barge Mode state to the freshly loaded plugin.
@@ -305,6 +345,12 @@ class AppCore:
         self._update_emotion_visuals()
         self._load_chat_history()
         self.tts = TTSManager(voice=self.tts_voice, backend=self.tts_backend, debug=self.tts_debug, echo_suppression=self.echo_suppression, audio_latency_offset=self.cfg.get("tts_audio_latency_offset", 0.0))
+        # Mood-driven prosody: the emotion engine's arousal/valence/stability
+        # tip the voice's pace, pitch and volume, so how he sounds follows
+        # the state the face is already showing.
+        self.tts.mood_prosody = bool(self.cfg.get("tts_mood_prosody", True))
+        self.tts.set_mood_provider(self.emotion_engine.get_current_state)
+        print(f"[TTS] Mood prosody: {'on' if self.tts.mood_prosody else 'off'}", flush=True)
         self.tts.add_speaking_listener(self._on_tts_audio_event)
         # Xenon audio streaming (multi-device lip-sync + audio)
         from xenon_sender_audio import create_xenon_audio_sender

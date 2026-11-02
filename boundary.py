@@ -413,23 +413,20 @@ class BoundaryLayer:
         Returns (status, message). ``user_id`` defaults to whoever the
         identity layer currently recognizes (face provider, then the
         name claimed with "/whoami" or set in Settings).
-        """
-        # Gate temporarily disabled: always allow the turn. The sentinel
-        # must be "PROCEED" — AppLLM._boundary_gate treats every other
-        # status as a refusal, so returning "PASS" here refused every
-        # message with an empty reason: the line was echoed, two blank
-        # system lines followed, TTS spoke nothing, and Sepian looked
-        # dead while the model was answering perfectly well.
-        return "PROCEED", None
 
-        # Original logic preserved below for reference
-        # if user_id is None:
-        #     user_id = self.resolve_speaker()
-        # stability = self._current_stability()
-        # status, message = self.pre_flight_boundary_check(user_id, stability)
-        # if status == "REJECTION_TRIGGERED":
-        #     self.apply_interaction_cost(user_id, stability)
-        # return status, message
+        Off/on is decided by ``boundary_enabled`` in config (currently
+        False, so every turn proceeds) — NOT by bypassing this method.
+        A hardcoded "PROCEED" here made the setting a lie and broke
+        tests/test_boundary.py, which exercises the real logic with its
+        own config.
+        """
+        if user_id is None:
+            user_id = self.resolve_speaker()
+        stability = self._current_stability()
+        status, message = self.pre_flight_boundary_check(user_id, stability)
+        if status == "REJECTION_TRIGGERED":
+            self.apply_interaction_cost(user_id, stability)
+        return status, message
 
     def _current_stability(self):
         if self.emotion_engine is None:

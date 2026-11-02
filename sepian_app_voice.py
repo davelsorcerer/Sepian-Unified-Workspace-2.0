@@ -7,6 +7,12 @@ import time
 
 from sepian_tts import VoiceManager
 
+
+def _wake_mode_of(cfg):
+    """The configured wake mode, normalized; 'command' when unset/unknown."""
+    mode = str(cfg.get("wake_mode", "command") or "").strip().lower()
+    return mode if mode in VoiceManager.WAKE_MODES else "command"
+
 class AppVoice:
     """SepianApp mixin: voice input -- wake word, push-to-talk,
     barge-in/interrupt, and speaking replies aloud.
@@ -29,13 +35,26 @@ class AppVoice:
                 return
         if not self.voice.running:
             self.voice.start()
-        # Set to conversation mode
-        self.voice.set_mode(self.voice.ACTIVE_LISTEN)
-        self.voice._active_idle_start = time.time()
-        self._set_status("Listening...")
+        # Where the listener starts is the wake mode's call. 'conversation'
+        # listens continuously (the old behaviour); anything else waits for
+        # the wake word, so he does not open a conversation by himself.
+        if _wake_mode_of(self.cfg) == "conversation":
+            self.voice.set_mode(self.voice.ACTIVE_LISTEN)
+            self.voice._active_idle_start = time.time()
+            self._set_status("Listening...")
+        else:
+            self.voice.set_mode(self.voice.WAKE_LOOP)
+            self._set_status(f"Say '{self.wake_word}' to wake me up...")
 
     def _on_wake(self, text):
         self._display("System", f"Wake word heard: '{text}'", system=True)
+        if _wake_mode_of(self.cfg) == "acknowledge":
+            # The chime is the whole acknowledgement -- nothing is being
+            # recorded, so the status must not promise a command.
+            self._set_status(f"Heard you. Say '{self.wake_word}' when you "
+                             f"want to talk.")
+            self._set_head_state("IDLE")
+            return
         self._set_status("Listening for command...")
         self._set_head_state("LISTENING")
 

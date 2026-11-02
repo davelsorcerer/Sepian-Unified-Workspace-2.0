@@ -59,20 +59,20 @@ check("no bare 'stop' keyword barge list remains", not loose, str(loose))
 
 # ---- 2. the strict matcher -----------------------------------------------
 # Exercise VoiceManager._barge_is_wake without constructing the whole app.
+# The extraction window starts at _contains_wake (not at _barge_is_wake)
+# because the corrected barge matcher now delegates to _wake_close /
+# _wake_ratio_min / _one_edit_apart, and a FakeVM that stubbed only the
+# old _fuzzy_match died with AttributeError the moment they appeared.
 ns = {}
 src_vm = src[src.index("class VoiceManager"):]
-start = src_vm.index("    def _barge_is_wake(self, text):")
+start = src_vm.index("    def _contains_wake(self, text):")
 end = src_vm.index("    def _frames_to_wav(self, frames):", start)
 body = src_vm[start:end]
 
 import difflib
-exec("import re\nimport difflib\n"
+exec("import re\nimport difflib\nfrom difflib import SequenceMatcher\n"
      "class FakeVM:\n"
      "    WAKE_VARIANTS = {}\n"
-     "    def _fuzzy_match(self, a, b):\n"
-     "        if not a or not b: return False\n"
-     "        if abs(len(a) - len(b)) > 2: return False\n"
-     "        return difflib.SequenceMatcher(None, a, b).ratio() >= 0.775\n"
      + body, ns)
 FakeVM = ns["FakeVM"]
 vm = FakeVM()

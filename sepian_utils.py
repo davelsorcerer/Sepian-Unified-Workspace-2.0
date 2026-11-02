@@ -32,19 +32,35 @@ def ensure_local_xenon():
             return
 
     workspace = os.path.dirname(os.path.abspath(__file__))
-    log_path = os.path.join(workspace, "xenon_server_user.log")
-    log = open(log_path, "a", encoding="utf-8")
+    # The relay is optional and is not shipped by every install (a packaged
+    # tree has no xenon_server/), so a missing relay must not be fatal.
+    server = os.path.join(workspace, "xenon_server", "server.py")
+    if not os.path.exists(server):
+        print("[Sepian] no local Xenon relay bundled; set XENON_URL to a "
+              "reachable relay if voice needs one", flush=True)
+        return
+
+    # Never write beside the code: an installed tree is read-only.
+    log_dir = os.path.expanduser("~/sepian_server_mount")
+    try:
+        os.makedirs(log_dir, exist_ok=True)
+        log = open(os.path.join(log_dir, "xenon_server_user.log"), "a",
+                   encoding="utf-8")
+    except OSError:
+        log = open(os.devnull, "a")
     try:
         subprocess.Popen(
-            [sys.executable, "xenon_server/server.py"],
+            [sys.executable, server],
             cwd=workspace,
             stdout=log,
             stderr=log,
             start_new_session=True,
         )
-    except Exception:
+    except Exception as exc:
         log.close()
-        raise
+        print(f"[Sepian] could not start the local Xenon relay: {exc}",
+              flush=True)
+        return
     for _ in range(20):
         time.sleep(0.1)
         with socket.socket() as probe:

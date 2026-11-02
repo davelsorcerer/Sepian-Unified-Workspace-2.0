@@ -25,6 +25,9 @@ class MoodController:
             args={
                 "section": "Current Mood",
                 "content": f"- {noisy_mood}",
-                "tags": ["mood", "preference"]
+                "tags": ["mood", "preference"],
+                # One line, rewritten each turn. Appending here turned the
+                # section into a ticker tape of every mood the app ever had.
+                "mode": "replace"
             }
         )

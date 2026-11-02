@@ -294,14 +294,14 @@ def main(argv=None):
     p.add_argument("--mode", choices=("auto", "approve", "reject"), default="auto",
                    help="auto = ask the local model; approve/reject = force "
                         "that verdict (staging)")
-    # Eva's own Ollama only holds :cloud models, which return 401 without
-    # an API key. Point at the peer node's Ollama, which proxies them, and
-    # fall back to localhost if that ever goes away.
+    # A node's own Ollama may only hold :cloud models, which return 401
+    # without an API key. Point SUL_LLM_URL / OLLAMA_URL at an Ollama that
+    # can serve them; the default is loopback so no peer address is baked in.
     p.add_argument("--llm-url",
                    default=os.environ.get(
                        "SUL_LLM_URL",
                        os.environ.get("OLLAMA_URL",
-                                      "http://10.0.0.137:11434/api/generate")))
+                                      "http://127.0.0.1:11434/api/generate")))
     p.add_argument("--llm-model",
                    default=os.environ.get("OLLAMA_MODEL", "gpt-oss:120b-cloud"))
     p.add_argument("--llm-timeout", type=int, default=90)

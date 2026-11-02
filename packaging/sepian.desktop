@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Sepian
+GenericName=AI Assistant
+Comment=Local AI assistant with a face, a voice and plugins
+Exec=sepian
+Icon=sepian
+Terminal=false
+Categories=Utility;AudioVideo;
+Keywords=assistant;ai;chat;voice;
+StartupNotify=false

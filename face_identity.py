@@ -38,7 +38,7 @@ class FaceIdentityProvider:
     Parameters
     ----------
     url : str
-        Base URL of the recognizer, e.g. "http://10.0.0.131:8080".
+        Base URL of the recognizer, e.g. "http://127.0.0.1:8080".
         Empty/None disables the provider entirely.
     camera : int
         Camera index to ask about.

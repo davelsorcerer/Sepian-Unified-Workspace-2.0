@@ -513,10 +513,21 @@ _root_cfg = json.load(open(os.path.join(BASE, "plugin_config.json")))
 # reasons that have nothing to do with call arming.
 check("root plugin_config.json arms VideoCallPlugin the same way",
       _root_cfg.get("VideoCallPlugin") == _cfg.get("VideoCallPlugin"))
+# The config_file assignment is deliberately wrapped across lines (it now
+# picks the in-tree file when present and writable, else the user's copy),
+# so match the two fragments that carry the contract rather than one
+# exact line of source.
+_src = "".join(open(os.path.join(BASE, _n), encoding="utf-8").read()
+               for _n in ("sepian_text.py", "sepian_llm.py", "sepian_env.py",
+                          "sepian_defaults.py", "sepian_audio.py",
+                          "sepian_tts.py", "sepian_head.py", "sepian_cli.py",
+                          "sepian_app_ui.py", "sepian_app_llm.py",
+                          "sepian_app_console.py", "sepian_app_core.py",
+                          "sepian_app_approval.py", "sepian_app_voice.py",
+                          "sepianai.py"))
 check("app reads the plugins/ config file",
-      'config_file = os.path.join(self.plugin_manager.plugin_dir, '
-      '"plugin_config.json")' in "".join(open(_p, encoding="utf-8").read()
-              for _p in [os.path.join(BASE, _n) for _n in ("sepian_text.py", "sepian_llm.py", "sepian_env.py", "sepian_defaults.py", "sepian_audio.py", "sepian_tts.py", "sepian_head.py", "sepian_cli.py", "sepian_app_ui.py", "sepian_app_llm.py", "sepian_app_console.py", "sepian_app_core.py", "sepian_app_approval.py", "sepian_app_voice.py", "sepianai.py")]))
+      '_cfg_local = os.path.join(self.plugin_manager.plugin_dir,' in _src
+      and "self.plugin_manager.config_file = _cfg_local" in _src)
 
 # Auto-arm: with auto_answer configured, the watcher + devices must come
 # up on our own after a restart — the first live call went unanswered

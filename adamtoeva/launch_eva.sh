@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ------------------------------------------------------------
 # launch_eva.sh
-#   Launches the Eva instance on node 10.0.0.131
+#   Launches the Eva instance on the peer node named by EVA_HOST
 # ------------------------------------------------------------
 set -euo pipefail
 
@@ -49,7 +49,7 @@ cat <<BANNER
 =============================================================
 💖  EVA NODE is up and running
 -------------------------------------------------------------
-🔗  EvaLink (WSS)    → wss://10.0.0.131:8085
+🔗  EvaLink (WSS)    → ${XENON_URL:-wss://127.0.0.1:8085}
 🤖  Eva App          → GUI window opened
 🗒️  Logs:
    EvaLink → ${SEPIANLINK_LOG}

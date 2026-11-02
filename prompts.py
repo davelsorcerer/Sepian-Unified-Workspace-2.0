@@ -458,7 +458,7 @@ def available_commands_prompt(plugins, max_cmds=200):
 # they short-circuit to "no grounded answer" upstream.
 #
 # Trust boundary (per real_boy.md):
-#   * The model on Ollama at 10.0.0.137:11434. llama3.1:8b.
+#   * The model on the configured Ollama host. llama3.1:8b.
 #   * The synthesis prompt must not instruct the model to call out to a hosted service or
 #     invent file paths / entity IDs.
 #   * If the model's response is empty / too short / looks like an

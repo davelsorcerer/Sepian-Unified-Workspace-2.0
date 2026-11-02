@@ -1,0 +1,22 @@
+Package: sepian
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Davel Sorcerer <270237626+davelsorcerer@users.noreply.github.com>
+Section: utils
+Priority: optional
+Depends: python3 (>= 3.9), python3-tk, espeak-ng, ffmpeg, pulseaudio-utils
+Recommends: xvfb, v4l2loopback-dkms
+Suggests: python3-venv, adb
+Homepage: https://github.com/davelsorcerer/Sepian-Unified-Workspace-2.0
+Description: local AI assistant with a face, voice and plugins
+ Sepian talks to a local language model, speaks its replies, animates a
+ face, and exposes its tools through bundled plugins. It ships a Tk GUI
+ (sepian) and a browser interface (sepian-web).
+ .
+ Its Python libraries are not all packaged for Debian, so install them
+ into a virtualenv at ~/.local/share/sepian/venv, then:
+ .
+   pip install -r /usr/share/sepian/requirements.txt
+ .
+ Both launchers prefer that interpreter automatically, or one named by
+ SEPIAN_PYTHON. Nothing is installed into the system Python.

@@ -47,6 +47,17 @@ class AppUI:
         m.add_command(label="Test Mic (3s)", command=self._test_mic)
         m.add_command(label="Settings", command=self._show_settings)
         m.add_command(label="Identity & Boundary", command=self._show_boundary)
+        # Supervisor settings live in their own menu: they are all the
+        # same kind of thing (how often, and how readily, Adam speaks
+        # first) and the Menu above is already long.
+        self.supervisor_menu = tk.Menu(self.menubar, tearoff=0)
+        self.menubar.add_cascade(label="Supervisor", menu=self.supervisor_menu)
+        self.supervisor_menu.add_command(
+            label="Silence before speaking…",
+            command=self._prompt_supervisor_silence)
+        self.supervisor_menu.add_command(
+            label="Chance of speaking first…",
+            command=self._prompt_supervisor_speak_chance)
         m.add_command(label="Clear Chat", command=self._clear_chat)
 
         # Quick Settings Menu
@@ -597,11 +608,11 @@ class AppUI:
         self._say("Settings saved.")
 
     def _launch_eva(self):
-        """Triggers the launch script for the Eva instance on node 10.0.0.131."""
+        """Triggers the launch script for the configured Eva (peer) node."""
         try:
             script_path = os.path.join(BASE_DIR, "adamtoeva", "launch_eva.sh")
             subprocess.Popen(["bash", script_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            self._say("Launching Eva on node 10.0.0.131...")
+            self._say("Launching Eva on the configured peer node...")
         except Exception as e:
             self._say(f"Failed to launch Eva: {e}")
 
@@ -755,6 +766,7 @@ class AppUI:
         keys = ["server_url", "model", "server_type", "wake_word", "tts_voice", "tts_backend",
                 "whisper_model", "energy_threshold", "pause_threshold", "wake_sensitivity",
                 "wake_check_interval", "phrase_time_limit_cmd", "mic_device", "sample_rate",
+                "wake_mode", "wake_ack_tone", "wake_ack_volume",
                 "channels", "tts_debug", "echo_suppression", "echo_buffer_seconds",
                 "barge_in_enabled",
                 "tts_audio_latency_offset",
@@ -789,6 +801,7 @@ class AppUI:
             for key in keys:
                 v = getattr(self, f"_var_{key}").get().strip()
                 if key in ("energy_threshold", "sample_rate", "channels", "phrase_time_limit_cmd",
+                           "wake_ack_volume",
                            "num_ctx", "request_timeout", "stream_chunk_timeout", "max_retries",
                            "image_max_size", "image_jpeg_quality"):
                     try: self.cfg[key] = int(v)
@@ -857,6 +870,187 @@ class AppUI:
             if source == "face":
                 who += " (recognized)"
             self._say(f"{who}. Trust map written to social_affinity.json.")
+
+    def _prompt_supervisor_silence(self):
+        """Menu -> Supervisor: how long a silence there must be before
+        Adam may speak first.
+
+        The supervisor re-reads ``supervisor_silence_s`` from cfg on every
+        tick, so a value saved here applies on the next 60-second loop --
+        no restart, and no hand-editing config.json. Minutes are asked for
+        because 1800 is not a number anyone reasons about.
+        """
+        if getattr(self, "_shutting_down", False):
+            return
+        sup = getattr(self, "supervisor", None)
+        if sup is None:
+            self._say("The supervisor is not running, so there is no "
+                      "silence to change.")
+            return
+
+        def describe(seconds):
+            if seconds % 60 == 0:
+                return "%d min" % (seconds // 60)
+            return "%.1f min" % (seconds / 60.0)
+
+        current_s = max(0.0, float(sup.silence_s))
+        win = tk.Toplevel(self.master)
+        win.title("Supervisor — silence")
+        win.configure(bg=self.bg)
+        win.transient(self.master)
+        win.grab_set()
+
+        ttk.Label(
+            win,
+            text="How long a silence before the supervisor may\n"
+                 "decide Adam should speak first?",
+            justify="center",
+        ).pack(padx=18, pady=(14, 8))
+
+        row = ttk.Frame(win)
+        row.pack(padx=18)
+        var = tk.StringVar(value="%g" % (current_s / 60.0))
+        entry = ttk.Entry(row, textvariable=var, width=8)
+        entry.pack(side="left")
+        ttk.Label(row, text="minutes").pack(side="left", padx=(6, 0))
+        entry.focus_set()
+        entry.select_range(0, "end")
+
+        ttk.Label(
+            win,
+            text="5 is talkative, 30 is the default, 120 is rare.",
+            foreground="#666666",
+        ).pack(padx=18, pady=(6, 10))
+
+        def apply():
+            raw = var.get().strip().replace(",", ".")
+            try:
+                minutes = float(raw)
+            except ValueError:
+                messagebox.showerror("Supervisor",
+                                     "Not a number: %r" % raw, parent=win)
+                return
+            if not 0.1 <= minutes <= 1440:
+                messagebox.showerror(
+                    "Supervisor",
+                    "Choose between 0.1 and 1440 minutes (24 hours).",
+                    parent=win)
+                return
+            seconds = int(round(minutes * 60))
+            self.cfg["supervisor_silence_s"] = seconds
+            self._save_config()
+            win.destroy()
+            note = "I may speak first after %s of silence." % describe(seconds)
+            self._display("System", "[supervisor] " + note, system=True)
+            self._say(note)
+
+        buttons = ttk.Frame(win)
+        buttons.pack(padx=18, pady=(0, 14))
+        ttk.Button(buttons, text="Save", command=apply).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Cancel",
+                   command=win.destroy).pack(side="left", padx=4)
+        entry.bind("<Return>", lambda _e: apply())
+        win.bind("<Escape>", lambda _e: win.destroy())
+
+    def _prompt_supervisor_speak_chance(self):
+        """Menu -> Supervisor: how often an accepted whisper is spoken.
+
+        Two bounds rather than one number, because the odds are drawn
+        inside the range for every whisper: sometimes he is certain,
+        sometimes as reluctant as one in four. Asked in percent because
+        "0.25" is not how anyone thinks about "one time in four".
+        """
+        if getattr(self, "_shutting_down", False):
+            return
+        sup = getattr(self, "supervisor", None)
+        if sup is None:
+            self._say("The supervisor is not running, so there are no "
+                      "odds to change.")
+            return
+
+        win = tk.Toplevel(self.master)
+        win.title("Supervisor — speaking first")
+        win.configure(bg=self.bg)
+        win.transient(self.master)
+        win.grab_set()
+
+        ttk.Label(
+            win,
+            text="When the supervisor decides there is something worth\n"
+                 "saying, how often should Adam actually say it?",
+            justify="center",
+        ).pack(padx=18, pady=(14, 8))
+
+        grid = ttk.Frame(win)
+        grid.pack(padx=18)
+        lo_var = tk.StringVar(value="%d" % round(sup.speak_chance_min * 100))
+        hi_var = tk.StringVar(value="%d" % round(sup.speak_chance_max * 100))
+        ttk.Label(grid, text="at least").grid(row=0, column=0, sticky="e", pady=3)
+        lo_entry = ttk.Entry(grid, textvariable=lo_var, width=6)
+        lo_entry.grid(row=0, column=1, padx=6, pady=3)
+        ttk.Label(grid, text="% of the time").grid(row=0, column=2, sticky="w")
+        ttk.Label(grid, text="at most").grid(row=1, column=0, sticky="e", pady=3)
+        hi_entry = ttk.Entry(grid, textvariable=hi_var, width=6)
+        hi_entry.grid(row=1, column=1, padx=6, pady=3)
+        ttk.Label(grid, text="% of the time").grid(row=1, column=2, sticky="w")
+
+        ttk.Label(
+            win,
+            text="25–100 is the default: sometimes certain, sometimes one\n"
+                 "in four. Both at 100 speaks every accepted whisper; both\n"
+                 "at 0 only ever leaves a note.",
+            foreground="#666666",
+            justify="center",
+        ).pack(padx=18, pady=(8, 10))
+
+        def apply():
+            vals = []
+            for label, var in (("at least", lo_var), ("at most", hi_var)):
+                raw = var.get().strip().replace(",", ".")
+                try:
+                    pct = float(raw)
+                except ValueError:
+                    messagebox.showerror(
+                        "Supervisor",
+                        "Not a number for %s: %r" % (label, raw), parent=win)
+                    return
+                if not 0 <= pct <= 100:
+                    messagebox.showerror(
+                        "Supervisor",
+                        "Percentages run from 0 to 100, not %s." % raw,
+                        parent=win)
+                    return
+                vals.append(pct)
+            lo, hi = vals
+            if lo > hi:
+                messagebox.showerror(
+                    "Supervisor",
+                    "'At least' cannot be above 'at most'.", parent=win)
+                return
+            self.cfg["supervisor_speak_chance_min"] = round(lo / 100.0, 4)
+            self.cfg["supervisor_speak_chance_max"] = round(hi / 100.0, 4)
+            self._save_config()
+            win.destroy()
+            if lo >= 100:
+                note = ("When I decide to speak, I will actually say it "
+                        "every time.")
+            else:
+                note = ("When I decide to speak, I will actually say it "
+                        "between %d%% and %d%% of the time."
+                        % (round(lo), round(hi)))
+            self._display("System", "[supervisor] " + note, system=True)
+            self._say(note)
+
+        buttons = ttk.Frame(win)
+        buttons.pack(padx=18, pady=(0, 14))
+        ttk.Button(buttons, text="Save", command=apply).pack(side="left", padx=4)
+        ttk.Button(buttons, text="Cancel",
+                   command=win.destroy).pack(side="left", padx=4)
+        lo_entry.bind("<Return>", lambda _e: apply())
+        hi_entry.bind("<Return>", lambda _e: apply())
+        win.bind("<Escape>", lambda _e: win.destroy())
+        lo_entry.focus_set()
+        lo_entry.select_range(0, "end")
 
     def _toggle_video_auto_answer(self):
         """Messenger -> Auto-answer calls: the standing consent switch.

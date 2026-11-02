@@ -63,7 +63,7 @@ Browsers only allow microphone access in a secure context, so **Talk** is
 refused on any origin except `localhost` unless the page is served over
 HTTPS. For a phone or another machine on the LAN, bind `--host 0.0.0.0`
 *and* pass `--tls-cert`/`--tls-key`; the certificate's SAN must include the
-address you browse to (for example `IP:10.0.0.184`), and a self-signed one
+address you browse to (for example `IP:192.0.2.10`), and a self-signed one
 has to be accepted once per device. Token auth stays on — `--no-auth` is
 refused on a non-loopback address.
 
@@ -258,7 +258,7 @@ friendship, it does not erase it. Peer-relayed words are scored against
 the **peer's own** name, so one bad node cannot drag down David's score.
 
 **Face recognition, when the Xeon is back.** Set `boundary_face_url` in
-config (e.g. `"http://10.0.0.131:8080"`) and a recognized face outranks
+config (e.g. `"http://127.0.0.1:8080"`) and a recognized face outranks
 the typed name. The provider expects `GET {url}/identify?camera=0` →
 `{"name": "david", "conf": 0.91}`. A recognizer that is down, slow or
 lying returns `None` and falls back to the typed name — an offline Xeon
@@ -270,6 +270,90 @@ Store: `~/sepian_server_mount/social_affinity.json`, written atomically
 (temp file + rename) because a torn affinity map is worse than none.
 `tests/test_boundary.py` covers all of it — identity, refusal odds,
 the cost, sentiment drift, corrupt/concurrent writes, and the face hook.
+
+## The Supervisor (the meta-cognitive layer)
+
+From `Actonmyown.md`: Adam stops being purely reactive. A background
+strategist watches the silence, the notebook and the machine, and decides
+whether Adam should speak first — then leaves a **whisper** in the
+conversation for Adam to act on.
+
+```
+supervisor.py      Supervisor — the dossier, the decision, the whisper
+tests/test_supervisor.py   the decision path, with a fake clock and no network
+```
+
+**It never talks to the user itself, but it can make Adam do it.** A
+whisper is appended to the conversation as a `[supervisor]` system
+message, and `/supervisor` in chat shows the state and the last decision.
+On some accepted whispers Adam also takes the floor and speaks (below);
+the rest wait quietly in context for his next reply.
+
+```
+/supervisor        state: silence clock, cooldown, whispers this session
+/supervisor now    force one evaluation, ignoring silence and cooldown
+```
+
+Both are editable from the window, in the **Supervisor** menu: *Silence
+before speaking…* asks for minutes and writes `supervisor_silence_s`,
+while *Chance of speaking first…* asks for the two percentages and
+writes the odds. Changes apply on the next tick — no restart, because
+the loop re-reads the config every time it wakes.
+
+**What it knows.** Four things, assembled per tick and passed to the
+model as a JSON dossier: the silence (`minutes_since_user` and the last
+thing said), the **open loops** scraped from the notebook — lines marked
+`- [ ]` or containing *pending / blocked / still need / waiting on* — the
+emotion engine's `stability`/`valence` with a trend, and machine health
+from `/proc/meminfo`, `getloadavg()` and `df`-equivalent disk usage, all
+without a subprocess. Nothing else leaves the app.
+
+**The model is a cloud tag served by the box that already serves the
+embeddings.** `supervisor_model` defaults to `gemma4:cloud` — the same tag
+`peer_relay.py` uses for its "should I speak up?" judgement — and
+`supervisor_url` resolves to **`embeddings_url` first**, then
+`server_url`. That host is the one this install already reaches over HTTP
+and the one where the cloud tag is signed in, so neither the address nor
+the account depends on the machine drawing the UI. Set `supervisor_url`
+when a third box should do the judging. It is a 32B cloud tag, so a round-trip
+was measured at **0.5 s and also at 6 s** for the same prompt; the
+supervisor therefore runs on its own daemon thread with a 90 s budget and
+is never on the reply path.
+
+On a machine with no spare local compute the cloud tag is the only option,
+and it is the right one: the supervisor performs **no local inference** —
+its thread only assembles a few hundred bytes of JSON — and the sole model
+this feature loads locally is the 137 MB `nomic-embed-text` that notebook
+recall already uses. A local tag such as `gemma3:27b` would keep the
+dossier on the machine, but only on a box with the memory to hold it. If
+the cloud call fails (an unsigned tag, a 401, no quota), the supervisor
+logs it and stays silent; it never blocks a turn.
+
+**Silence is the default, in code as well as in policy.** No LLM, a 401
+from an unsigned cloud tag, a fence-wrapped non-JSON reply, a missing
+`act` key, `act: true` with an empty whisper, a repeated whisper, or one
+that violates the cooldown all produce *nothing*. `act: false` is the
+documented fallback, and `parse_reply()` was written after observing that
+`gemma4:cloud` ignores `format` schemas and wraps JSON in markdown fences.
+
+**It does not nag.** A whisper needs 30 minutes of silence
+(`supervisor_silence_s`), two are never closer than 15 minutes
+(`supervisor_cooldown_s`), the same words are never repeated within six
+hours (`supervisor_repeat_s`), and a session gets four at most
+(`supervisor_max_per_session`) — re-armed by the next real user turn,
+because someone who is talking to Adam has not left the room.
+
+**Sometimes he says it, sometimes he only notes it.** An `act: true` is
+not automatically a spoken turn: for each accepted whisper the odds are
+drawn fresh, uniformly between `supervisor_speak_chance_min` (0.25 — one
+time in four) and `supervisor_speak_chance_max` (1.0 — every time), and
+a second draw decides. When it lands, Adam generates the turn himself —
+the whisper is in context as `[supervisor] …`, plus one line saying that
+nobody asked — and the reply is streamed and spoken like any other. A
+reply already in flight wins, so an unprompted whisper never barges into
+an answer someone is waiting for. Set both bounds to `1.0` to make every
+accepted whisper a turn, or to `0.25` for a steady one-in-four; the
+silence, cooldown and per-session cap still apply on top.
 
 ## Expressions speak their own sentence
 
@@ -401,7 +485,7 @@ after Ollama's 5-minute default and make the next recall pay a cold load. The
 durable fix still needs root on the embedding box:
 
 ```bash
-# on the embedding machine (10.0.0.131)
+# on the machine serving embeddings
 sudo mkdir -p /etc/systemd/system/ollama.service.d
 sudo tee /etc/systemd/system/ollama.service.d/keep-alive.conf <<'EOF'
 [Service]

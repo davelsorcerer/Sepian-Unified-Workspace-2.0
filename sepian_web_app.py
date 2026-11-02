@@ -444,8 +444,12 @@ class FaceAssets:
         "right": "lookright.png",
     }
 
-    def __init__(self, base_dir, cfg=None):
+    def __init__(self, base_dir, cfg=None, generation=0):
         self.cfg = cfg or {}
+        # Bumped on every re-scan. The browser caches frames by URL and the
+        # key counter restarts at a1, so without this a reload would hand
+        # out a link that still resolves to the previous picture.
+        self.generation = int(generation or 0)
         self.dir = os.path.join(base_dir, "FireSepianHead")
         if not os.path.isdir(self.dir):
             self.dir = os.path.join(base_dir, "AdamLegionApple")
@@ -467,7 +471,7 @@ class FaceAssets:
             key = f"a{self._counter}"
             self._files[key] = path
             self._by_path[path] = key
-        return "/api/face/asset?k=" + key + "&w=880"
+        return (f"/api/face/asset?k={key}&w=880&v={self.generation}")
 
     @staticmethod
     def _images(folder):
@@ -787,6 +791,7 @@ SETTINGS_GROUPS = [
     {
         "title": "Voice input",
         "keys": ["wake_word", "wake_sensitivity", "wake_check_interval",
+                 "wake_mode", "wake_ack_tone", "wake_ack_volume",
                  "mic_device", "mic_gain", "energy_threshold",
                  "pause_threshold", "phrase_time_limit_cmd", "sample_rate",
                  "channels", "whisper_model", "whisper_device",
@@ -855,6 +860,8 @@ SETTINGS_SELECTS = {
                     "pico2wave"],
     "whisper_device": ["cpu", "cuda", "cuda:0"],
     "person_mode": ["wake", "follow"],
+    "wake_mode": ["acknowledge", "command", "conversation"],
+    "wake_ack_tone": ["off", "chime", "soft", "bright"],
     "auto_recall_mode": ["hybrid", "tag"],
 }
 
@@ -1081,6 +1088,33 @@ class WebBridge:
             self.face_assets = None
         self._refresh_pending_badge()
         self.publish({"type": "flags", "flags": self._web_flags()})
+
+    def reload_face_assets(self):
+        """Re-scan the face art folders without a restart.
+
+        The manifest is built once at boot, so a picture or animation folder
+        copied in afterwards stays invisible. Rebuilding it is only a
+        listdir plus an attribute swap (no image is read here — frames are
+        still scaled lazily), so this runs inline and reports what it found.
+        """
+        old = getattr(self, "face_assets", None)
+        generation = getattr(old, "generation", 0) + 1
+        try:
+            assets = FaceAssets(BASE_DIR, self.cfg, generation=generation)
+        except Exception as e:
+            print(f"[WEB] face art reload failed: {e}", flush=True)
+            return {"ok": False, "error": str(e)}
+        self.face_assets = assets
+        manifest = assets.manifest
+        moods = len(manifest.get("moods") or {})
+        anims = manifest.get("anims") or {}
+        frames = sum(len(v) for v in anims.values())
+        message = (f"Face art reloaded: {moods} pictures, {len(anims)} "
+                   f"animations ({frames} frames).")
+        print(f"[WEB] {message}", flush=True)
+        self.publish({"type": "face", "face": manifest})
+        return {"ok": True, "message": message, "moods": moods,
+                "anims": len(anims), "frames": frames}
 
     def _setup_emotion_ui(self):
         return None

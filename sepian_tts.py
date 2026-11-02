@@ -97,6 +97,12 @@ class TTSManager:
         self._tools = _audio_tools
         self._active_backend = self._select_backend()
         print(f"[TTS] Backend: {self._active_backend}, audio_latency_offset: {self.audio_latency_offset:.3f}s", flush=True)
+        # Mood-driven prosody. mood_provider returns the emotion engine's
+        # dict ({stability, valence, arousal, ...}); the app does the wiring
+        # so this module keeps no hard dependency on the mood stack.
+        self.mood_provider = None
+        self.mood_prosody = True
+        self._last_prosody = None
         self.current_text = ""
         self.current_text_lock = threading.Lock()
         self._speaking_listeners = []
@@ -121,6 +127,41 @@ class TTSManager:
         for tool in ["paplay", "mpg123", "ffplay", "aplay", "play", "cvlc"]:
             if tool in self._tools: return tool
         return "fallback"
+
+    def set_mood_provider(self, provider):
+        """Wire the emotion engine in. `provider` returns the mood dict
+        ({stability, valence, arousal, ...}), read once per utterance, so
+        a mood that shifts mid-sentence only shapes the next reply."""
+        self.mood_provider = provider
+
+    def _mood_prosody(self):
+        """edge-tts prosody for the current mood, or None for plain speech.
+
+        Arousal sets the pace (bored -> slow, hectic -> fast) and valence
+        sets the pitch (cold -> lower, warm -> higher). Low stability pulls
+        both back toward neutral and drops the volume a little: a
+        destabilising mood should sound less fluent and less forthright,
+        not merely faster.
+        """
+        if not self.mood_prosody or not self.mood_provider:
+            return None
+        try:
+            state = self.mood_provider() or {}
+            arousal = max(0.0, min(1.0, float(state.get("arousal", 0.5))))
+            valence = max(0.0, min(1.0, float(state.get("valence", 0.5))))
+            calm = max(0.0, min(1.0, float(state.get("stability", 1.0))))
+        except Exception as e:
+            print(f"[TTS] mood prosody skipped: {e}", flush=True)
+            return None
+        swing = 0.5 + 0.5 * calm        # an unstable mood uses half the range
+        rate = (arousal - 0.5) * 60.0 * swing     # -30% .. +30%
+        pitch = (valence - 0.5) * 24.0 * swing    # -12Hz .. +12Hz
+        volume = -10.0 * (1.0 - calm)             # 0% .. -10%
+        prosody = {"rate": f"{rate:+.0f}%",
+                   "pitch": f"{pitch:+.0f}Hz",
+                   "volume": f"{volume:+.0f}%"}
+        self._last_prosody = prosody
+        return prosody
 
     def speak(self, text, on_start=None, on_end=None, blocking=False):
         if not text: return
@@ -210,7 +251,10 @@ class TTSManager:
         if not mp3_file:
             return None, 0.0
         dur = get_audio_duration(mp3_file) or 0.0
-        if backend == "aplay":
+        # edge-tts hands back MP3, which paplay and aplay cannot decode.
+        # Convert for those players so playback works whichever one
+        # _select_backend happened to pick.
+        if backend in ("aplay", "paplay", "pico2wave"):
             wav_file = self._mp3_to_wav(mp3_file)
             if wav_file:
                 try: os.unlink(mp3_file)
@@ -237,9 +281,9 @@ class TTSManager:
         audio_file, duration = self._generate_audio(text)
         if not audio_file:
             # Silent return: the reply is dropped with nothing in any
-            # log. With edge-tts dead (WSS 403) a generation failure is
-            # a real possibility, and 'he didn't say anything' is the
-            # only symptom it leaves behind.
+            # log. With a backend that can fail quietly -- edge-tts did
+            # exactly that while it was 403ing -- 'he didn't say
+            # anything' is the only symptom it leaves behind.
             print(f"[TTS] NO AUDIO GENERATED (backend="
                   f"{self._active_backend}) for len={len(text)} — "
                   f"not speaking", flush=True)
@@ -285,8 +329,13 @@ class TTSManager:
     def _generate_mp3(self, text):
         if EDGE_TTS_AVAILABLE:
             try:
+                prosody = self._mood_prosody() or {}
+                if prosody and self.debug:
+                    print(f"[TTS] Mood prosody: {prosody}", flush=True)
+
                 async def _generate():
-                    communicate = edge_tts.Communicate(text[:3000], self.voice)
+                    communicate = edge_tts.Communicate(text[:3000], self.voice,
+                                                      **prosody)
                     with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
                         return tf.name, communicate
                 loop = asyncio.new_event_loop()
@@ -300,7 +349,8 @@ class TTSManager:
                     except: pass
             except Exception as e:
                 print(f"[TTS] edge-tts error: {e}")
-        # Fallback: local espeak-ng (Microsoft edge-tts is disabled on this machine)
+        # Fallback: local espeak-ng, for when edge-tts is missing or the
+        # handshake fails again.
         return self._generate_wav_espeak(text)
 
     def _generate_wav_espeak(self, text):
@@ -312,9 +362,10 @@ class TTSManager:
             # espeak-ng reads a UTF-8 text file with -f and has no
             # practical input-size limit that way. The old code passed the
             # text as a command-line *argument*, which forced a
-            # text[:1000] cap: on this machine edge-tts is blocked
-            # (WSS handshake 403), so espeak is the real backend, and any
-            # reply longer than a few sentences was cut off mid-thought.
+            # text[:1000] cap. edge-tts spent a while 403ing here (fixed
+            # by upgrading to 7.3.1, but a future handshake change would
+            # put espeak back in charge), and any reply longer than a few
+            # sentences was cut off mid-thought.
             with tempfile.NamedTemporaryFile(
                     mode="w", suffix=".txt", delete=False,
                     encoding="utf-8") as tf:
@@ -354,6 +405,99 @@ class TTSManager:
             if result.returncode == 0 and os.path.exists(wav_file): return wav_file
         except Exception: return None
 
+# ---------------------------------------------------------------------------
+# Wake-word cue
+# ---------------------------------------------------------------------------
+# Notes are (frequency_hz, duration_ms). Written by hand instead of going
+# through the TTS backend: the cue has to be ready in milliseconds and must
+# not depend on a network call that can be slow or blocked.
+_WAKE_TONES = {
+    "chime": [(880, 80), (1318, 110)],
+    "soft": [(660, 70), (988, 90)],
+    "bright": [(1047, 70), (1568, 70), (2093, 95)],
+}
+
+
+def _wake_tone_seconds(style):
+    notes = _WAKE_TONES.get(style) or _WAKE_TONES["chime"]
+    return (sum(ms for _f, ms in notes) + 15 * len(notes)) / 1000.0
+
+
+def wake_tone_wav(style="chime", volume=60):
+    """Build (once, then cached) the WAV played when the name is heard."""
+    style = str(style or "chime").strip().lower()
+    if style not in _WAKE_TONES:
+        style = "chime"
+    try:
+        vol = max(0, min(100, int(float(volume))))
+    except (TypeError, ValueError):
+        vol = 60
+    path = os.path.join(tempfile.gettempdir(), f"sepian_wake_{style}_{vol}.wav")
+    if os.path.exists(path) and os.path.getsize(path) > 1000:
+        return path
+    rate = 44100
+    amp = (vol / 100.0) * 0.35
+    pcm = bytearray()
+    for freq, ms in _WAKE_TONES[style]:
+        n = int(rate * ms / 1000.0)
+        fade = max(1, int(rate * 0.008))
+        for i in range(n):
+            env = 1.0
+            if i < fade:
+                env = i / fade
+            elif i > n - fade:
+                env = max(0.0, (n - i) / fade)
+            pcm += struct.pack("<h", int(32767 * amp * env *
+                                         math.sin(2 * math.pi * freq * i / rate)))
+        pcm += b"\x00\x00" * int(rate * 0.015)
+    try:
+        import wave
+        with wave.open(path, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(rate)
+            wf.writeframes(bytes(pcm))
+        return path
+    except Exception as e:
+        print(f"[VOICE] wake tone build failed: {e}", flush=True)
+        return None
+
+
+def play_wake_tone(style="chime", volume=60):
+    """Play the wake cue and return its length in seconds (0 on failure).
+
+    Blocking on purpose: the cue has to be finished before COMMAND_RECORD
+    starts, otherwise the microphone records the chime and Whisper hands it
+    back as the user's command.
+
+    paplay/aplay/play are preferred over ffplay because ffplay needs the
+    better part of a second just to open the file -- long enough that the
+    first word of the command is lost while it is still starting up. The
+    volume is baked into the WAV, so no player gets a volume flag.
+    """
+    path = wake_tone_wav(style, volume)
+    if not path:
+        return 0.0
+    candidates = []
+    if "paplay" in _audio_tools:
+        candidates.append(["paplay", path])
+    if "aplay" in _audio_tools:
+        candidates.append(["aplay", "-q", path])
+    if "play" in _audio_tools:
+        candidates.append(["play", "-q", path])
+    if "ffplay" in _audio_tools:
+        candidates.append(["ffplay", "-nodisp", "-autoexit", "-loglevel",
+                           "quiet", path])
+    for cmd in candidates:
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=5)
+            return _wake_tone_seconds(style)
+        except Exception:
+            continue
+    return 0.0
+
+
 class VoiceManager:
     WAKE_VARIANTS = {
         "adam": ["atom", "atam", "addam", "adams", "aiden", "admin", "atm"],
@@ -365,6 +509,12 @@ class VoiceManager:
     COMMAND_RECORD = "COMMAND_RECORD"
     ACTIVE_LISTEN = "ACTIVE_LISTEN"
     MUTED = "MUTED"
+
+    # What a detected wake word is allowed to mean:
+    #   acknowledge  - chime and stay idle; no command is recorded
+    #   command      - chime, take one command, then wait for the name again
+    #   conversation - chime and listen continuously (the old behaviour)
+    WAKE_MODES = ("acknowledge", "command", "conversation")
 
     def __init__(self, config, callbacks):
         self.config = config
@@ -458,8 +608,19 @@ class VoiceManager:
                 time.time() + safety_margin,
             )
             with self._frames_lock: self._current_frames = []
-            self.set_mode(self.ACTIVE_LISTEN)
-            self._active_idle_start = time.time()
+            if self._in_call or self._wake_mode() == "conversation":
+                # Conversation mode (and live calls) keep the 300s window:
+                # every turn resets the idle timer, so follow-ups need no name.
+                self.set_mode(self.ACTIVE_LISTEN)
+                self._active_idle_start = time.time()
+            else:
+                # Command/acknowledge are one turn only. Parking in
+                # ACTIVE_LISTEN after each reply transcribed the room for
+                # five minutes no matter what wake_mode said.
+                self.set_mode(self.WAKE_LOOP)
+                self._active_idle_start = None
+                self._call("on_status",
+                           f"Say '{self.config.get('wake_word', 'adam')}'...")
     def initialize_hardware(self):
         # Two independent subsystems: microphone capture (arecord) and
         # offline speech recognition (Whisper). They used to be coupled,
@@ -521,7 +682,15 @@ class VoiceManager:
 
         self.vad = NeuralVAD(sample_rate=self._sample_rate, threshold=0.3)
         self.initialized = True
-        msg = f"Microphone ready (device={self._mic_device}; whisper {whisper_msg}; VAD active)"
+        # Report the VAD's REAL state. It used to claim "VAD active"
+        # unconditionally, which sent diagnosis down the wrong path:
+        # without onnxruntime the model is never loaded and is_speech()
+        # answers False to everything.
+        vad_msg = ("VAD active"
+                   if getattr(self.vad, "model", None) is not None
+                   else "VAD off (no onnxruntime; RMS gate)")
+        msg = (f"Microphone ready (device={self._mic_device}; "
+               f"whisper {whisper_msg}; {vad_msg})")
         return True, msg
 
     def _ensure_mic_gain(self):
@@ -654,15 +823,121 @@ class VoiceManager:
         return SequenceMatcher(None, a, b).ratio() >= threshold
 
     def _contains_wake(self, text):
-        if not text: return False
-        wake = self.config.get("wake_word", "adam").lower().strip()
-        text_lower = text.lower()
-        if wake in text_lower: return True
-        words = re.findall(r"[a-z']+", text_lower)
+        """Is the wake word anywhere in this transcript?
+
+        Three measured defects in the old version, on a 22-line corpus it
+        scored precision 0.69:
+          * substring test -> "madam"/"adamant" contain "adam", so those
+            sentences woke him;
+          * per-word ratio -> "dam" scores 0.857 against "adam", so
+            "a dam" woke him;
+          * while "adum" (Whisper's usual one-letter rendering) scored
+            0.75 against the 0.775 floor and was REJECTED.
+        Matching is now word-boundary based, tokens of 4+ letters may be
+        one edit out, shorter tokens must be exact or a listed variant,
+        and a multi-word wake word ("hey adam") is matched as n-grams.
+        """
+        if not text:
+            return False
+        wake = str(self.config.get("wake_word", "adam") or "").strip().lower()
+        if not wake:
+            return False
+        lowered = text.lower()
+        # \b keeps "madam"/"adamant" out (no boundary before the "adam"
+        # inside them) while still matching "Adam," and "'adam'".
+        if re.search(r"\b%s\b" % re.escape(wake), lowered):
+            return True
+        words = re.findall(r"[a-z']+", lowered)
+        if not words:
+            return False
         variants = self.WAKE_VARIANTS.get(wake, [])
-        for w in words:
-            if w == wake or w in variants or self._fuzzy_match(w, wake): return True
+        # A phrase variant ("a dam", if ever listed) matches on the raw
+        # text; single-word variants match per token below.
+        for v in variants:
+            if " " in v and re.search(r"\b%s\b" % re.escape(v), lowered):
+                return True
+        span = max(1, len(wake.split()))
+        target = wake.replace(" ", "")
+        for i in range(0, len(words) - span + 1):
+            gram = " ".join(words[i:i + span])
+            compact = gram.replace(" ", "")
+            if gram in variants or compact == target:
+                return True
+            if self._wake_close(compact, target):
+                return True
         return False
+
+    def _wake_close(self, a, b):
+        """Is candidate token `a` close enough to wake word `b`?
+
+        The historical ratio test alone cannot judge short wake words: at
+        the default sensitivity the floor is 0.775 and "adum"/"adam" is
+        0.75, so the commonest mis-hearing was missed. One edit is
+        therefore allowed for 4+ letter tokens that keep the first letter,
+        3-letter tokens are rejected outright instead of matching at 0.857
+        ("dam"), and "madam" is rejected because its edit is a leading
+        insertion (see the rule below).
+        """
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        if abs(len(a) - len(b)) > 2:
+            return False
+        if b in a:
+            # A longer word with the wake word merely BURIED in it is a
+            # different word: "madam" scores 0.889 against "adam" purely
+            # because it contains it, and "adamant" would too. The \b rule
+            # in _contains_wake says the same thing for whole phrases.
+            # Plurals/possessives that should wake him ("adams") are
+            # listed in WAKE_VARIANTS, which is checked first.
+            return False
+        if len(b) < 4:
+            # A wake word this short cannot be judged by edits; keep the
+            # historical behaviour of ratio-only matching for it.
+            return SequenceMatcher(None, a, b).ratio() >= self._wake_ratio_min()
+        if len(a) < 4:
+            return False
+        # One edit is only allowed when the opening sound survives:
+        # Whisper's renderings keep it ("adum", "atam", "addam", and every
+        # listed variant start with "a"), whereas "madam" is literally one
+        # inserted letter away from "adam" and must not wake him. Changes
+        # to the initial phoneme belong in WAKE_VARIANTS, where they can
+        # be listed deliberately.
+        if a[0] == b[0] and self._one_edit_apart(a, b):
+            return True
+        return SequenceMatcher(None, a, b).ratio() >= self._wake_ratio_min()
+
+    def _wake_ratio_min(self):
+        try:
+            sens = float(self.config.get("wake_sensitivity", 0.5))
+        except Exception:
+            sens = 0.5
+        sens = max(0.0, min(1.0, sens))
+        return 0.65 + 0.25 * sens
+
+    def _one_edit_apart(self, a, b):
+        """Levenshtein distance <= 1 (substitution or one insertion)."""
+        if a == b:
+            return True
+        la, lb = len(a), len(b)
+        if abs(la - lb) > 1:
+            return False
+        if la == lb:
+            return sum(1 for x, y in zip(a, b) if x != y) <= 1
+        if la > lb:
+            a, b, la, lb = b, a, lb, la
+        i = j = edits = 0
+        while i < la and j < lb:
+            if a[i] == b[j]:
+                i += 1
+                j += 1
+            else:
+                edits += 1
+                j += 1
+                if edits > 1:
+                    return False
+        return True
 
     def _barge_is_wake(self, text):
         """Strict wake-word test for barge-in.
@@ -682,12 +957,151 @@ class VoiceManager:
         if max_words and len(words) > max_words:
             return False
         lead = int(self.config.get("barge_wake_lead_words", 2))
-        wake = self.config.get("wake_word", "adam").lower().strip()
+        wake = str(self.config.get("wake_word", "adam") or "").strip().lower()
+        if not wake:
+            return False
         variants = self.WAKE_VARIANTS.get(wake, [])
-        for w in (words[:lead] if lead else words):
-            if w == wake or w in variants or self._fuzzy_match(w, wake):
+        lead_words = words[:lead] if lead else words
+        # Same corrected matcher as _contains_wake, but only over the
+        # leading words: boundary regex first (so "madam" cannot stop
+        # him), then variants and the one-edit test.
+        joined = " ".join(lead_words)
+        if re.search(r"\b%s\b" % re.escape(wake), joined):
+            return True
+        for w in lead_words:
+            if w in variants or self._wake_close(w, wake):
                 return True
         return False
+
+    def _wake_window(self, frames, carry=None):
+        """Merge the previous window's tail with this one, and return
+        (merged, new_tail).
+
+        The wake loop used to consume each 1s window and throw it away,
+        so a name spoken across a window seam was transcribed as two
+        sub-word halves and never matched. Keeping the tail means every
+        utterance is seen whole at least once.
+        """
+        merged = list(carry or []) + list(frames)
+        return merged, self._tail_frames(merged)
+
+    def _tail_frames(self, frames, seconds=None):
+        """The last `seconds` of audio from `frames` (default
+        config.wake_overlap_s, 0.5s)."""
+        if seconds is None:
+            seconds = float(self.config.get("wake_overlap_s", 0.5) or 0.0)
+        if seconds <= 0 or not frames:
+            return []
+        want = int(seconds * self._sample_rate) * 2 * self._channels
+        tail, size = [], 0
+        for f in reversed(frames):
+            if size >= want:
+                break
+            tail.append(f)
+            size += len(f)
+        tail.reverse()
+        return tail
+
+    def _wake_has_speech(self, frames, rms_values=None):
+        """Should this wake window be spent on Whisper?
+
+        Two reasons this matters more than it looks. (1) Whisper tiny on
+        a NON-speech window is the false-wake factory: it hallucinates,
+        and the hallucination can contain the wake word — each window
+        also costs roughly 5x its length in CPU on this box, which is
+        what starves transcription during calls. (2) The obvious fix,
+        "use the VAD", silently does not work here: onnxruntime is not
+        installed, so vad.model is None, is_speech() returns False for
+        EVERYTHING, and believing it would mean the wake word is never
+        heard at all. No model therefore means "RMS gate", not "silence".
+        """
+        if not frames:
+            return False
+        if rms_values is None:
+            rms_values = [self._calc_rms(f) for f in frames]
+        if not rms_values:
+            return False
+        vad = getattr(self, "vad", None)
+        if vad is not None and getattr(vad, "model", None) is not None:
+            try:
+                for f in frames:
+                    samples = np.frombuffer(f, dtype=np.int16).astype(np.float32) / 32768.0
+                    for i in range(0, len(samples) - 511, 512):
+                        if vad.is_speech(samples[i:i + 512]):
+                            return True
+                return False
+            except Exception:
+                pass        # broken VAD must not deafen him: RMS below
+        peak = max(rms_values)
+        ordered = sorted(rms_values)
+        level = float(ordered[len(ordered) // 2])
+        floor = getattr(self, "_wake_noise_floor", None)
+        if floor is None:
+            floor = level
+        min_gate = int(self.config.get(
+            "wake_rms_threshold", max(300, self._energy_threshold // 2)))
+        try:
+            factor = float(self.config.get("wake_gate_factor", 1.6))
+        except Exception:
+            factor = 1.6
+        gate = max(min_gate, int(float(floor) * factor))
+        if peak >= gate:
+            return True
+        # Quiet window: this IS the ambient level, so let it steer the
+        # gate. Only quiet windows touch the floor — speech must never
+        # drag the threshold upwards and lock the wake word out.
+        self._wake_noise_floor = float(floor) * 0.9 + level * 0.1
+        now = time.time()
+        if now - getattr(self, "_wake_gate_log_at", 0) > 60:
+            self._wake_gate_log_at = now
+            print(f"[VOICE] wake window skipped as noise "
+                  f"(peak {peak} < gate {gate}, floor "
+                  f"{self._wake_noise_floor:.0f}) — lower "
+                  f"wake_gate_factor if a quiet call is missed", flush=True)
+        return False
+
+    def _wake_mode(self):
+        """What detection means. Unknown values fall back to 'command'."""
+        mode = str(self.config.get("wake_mode", "command") or "").strip().lower()
+        return mode if mode in self.WAKE_MODES else "command"
+
+    def _ack_wake(self):
+        """Chime that the name landed, and throw away the echo it makes.
+
+        Played BEFORE the command is recorded so it cannot be transcribed
+        as speech; the frames the microphone picks up during the chime are
+        drained for the same reason.
+        """
+        style = str(self.config.get("wake_ack_tone", "chime") or "").strip().lower()
+        if style in ("off", "none", "0", "false", ""):
+            return 0.0
+        try:
+            duration = play_wake_tone(style, self.config.get("wake_ack_volume", 60))
+        except Exception as e:
+            print(f"[VOICE] wake tone failed: {e}", flush=True)
+            return 0.0
+        print(f"[VOICE] wake cue: {style} ({duration:.2f}s)", flush=True)
+        # play_wake_tone blocks until the chime is done, so anything the
+        # microphone heard while it played is dropped here and can never
+        # turn into the command.
+        self._drain_frames()
+        return duration
+
+    def _after_wake(self):
+        """Move the loop into whatever the wake mode asks for."""
+        mode = self._wake_mode()
+        if mode == "acknowledge":
+            # Heard you, and that is all: stay in the wake loop, so the next
+            # thing he reacts to is the name again rather than a command.
+            self._call("on_status",
+                       f"Say '{self.config.get('wake_word', 'adam')}'...")
+            return mode
+        if mode == "conversation":
+            self._active_idle_start = time.time()
+            self.set_mode(self.ACTIVE_LISTEN)
+            return mode
+        self.set_mode(self.COMMAND_RECORD)
+        return mode
 
     def _frames_to_wav(self, frames):
         if not frames: return None
@@ -717,7 +1131,23 @@ class VoiceManager:
             print("[STT] Failed to create wav path")
             return None
         try:
-            result = self.whisper_model.transcribe(wav_path, fp16=False, language="en")
+            result = self.whisper_model.transcribe(
+                wav_path, fp16=False, language="en",
+                # Each wake window is an isolated utterance. Letting tiny
+                # condition on the previous window is the classic
+                # short-clip hallucination loop: it repeats itself, and a
+                # repeated junk line is exactly how noise produced a
+                # phantom wake word.
+                condition_on_previous_text=False,
+                # greedy (beam 1) dropped or mangled the WAKE WORD itself
+                # on clean audio: "Adam, what time is it" came back as
+                # "And what time is it?". Measured over 4 clips, beam 5
+                # rendered the name correctly in all of them (greedy 3/4),
+                # so the one accuracy lever that actually matters for the
+                # wake word is search depth, not prompting -- an
+                # initial_prompt was tried and HURT ("Adam" disappeared).
+                beam_size=5,
+            )
             import stt_utils
             text = stt_utils.clean_stt_text(result.get("text", "").strip())
             return text
@@ -738,6 +1168,32 @@ class VoiceManager:
             sum_squares = sum(s * s for s in samples)
             return int(math.sqrt(sum_squares / count))
         except Exception: return 0
+
+    def _chunk_has_speech(self, chunk_data, rms_threshold):
+        """Is this mic chunk speech?
+
+        Neural VAD when its model is actually loaded, the RMS threshold
+        otherwise. The original only reached the RMS test from an
+        `except` — but a VAD constructed without onnxruntime raises
+        nothing, it just answers False for every window. So speech was
+        never confirmed, the pause_threshold break became unreachable,
+        and _record_one_command recorded the whole
+        phrase_time_limit_cmd (20s) before Whisper was called at all:
+        replies arrived ~20s after he stopped talking, into a buffer
+        that is mostly noise (which is also what tiny hallucinates on).
+        """
+        vad = getattr(self, "vad", None)
+        if vad is not None and getattr(vad, "model", None) is not None:
+            try:
+                samples = np.frombuffer(chunk_data,
+                                        dtype=np.int16).astype(np.float32) / 32768.0
+                for i in range(0, len(samples) // 512 * 512, 512):
+                    if vad.is_speech(samples[i:i + 512]):
+                        return True
+                return False            # VAD loaded and says "not speech"
+            except Exception:
+                pass                    # raising VAD falls through to RMS
+        return self._calc_rms(chunk_data) > rms_threshold
 
     def _record_one_command(self):
         chunks_per_second = self._sample_rate / self._chunk
@@ -781,21 +1237,10 @@ class VoiceManager:
                 continue
 
             frames_buffer.append(chunk_data)
-            # Convert bytes to float32 for Neural VAD - process entire chunk in windows
-            try:
-                samples = np.frombuffer(chunk_data, dtype=np.int16).astype(np.float32) / 32768.0
-                # Process in 512-sample windows (Silero VAD window size)
-                window_size = 512
-                num_windows = len(samples) // window_size
-                any_speech = False
-                for i in range(num_windows):
-                    window = samples[i*window_size:(i+1)*window_size]
-                    if self.vad.is_speech(window):
-                        any_speech = True
-                        break
-                is_speech = any_speech
-            except Exception:
-                is_speech = self._calc_rms(chunk_data) > rms_threshold
+            # VAD when the model is loaded, RMS otherwise. See
+            # _chunk_has_speech for why the old except-only fallback
+            # never fired and every command waited out the full limit.
+            is_speech = self._chunk_has_speech(chunk_data, rms_threshold)
 
             if is_speech:
                 silent_chunks = 0
@@ -823,9 +1268,12 @@ class VoiceManager:
         wake = self.config.get("wake_word", "adam")
         self._call("on_status", f"Say '{wake}' to wake me up...")
 
+        wake_carry = []          # tail kept between wake windows
         while not self._stop_event.is_set():
             print(f"[VOICE] loop mode={self.get_mode()} tts_active={self._tts_active.is_set()} post_tts_until={time.time() < self._post_tts_until} in_call={self._in_call}", flush=True)
             mode = self.get_mode()
+            if mode != self.WAKE_LOOP:
+                wake_carry = []   # stale pre-command audio must not linger
             try:
                 if (self._barge_in_enabled
                         and (self._tts_active.is_set() or time.time() < self._post_tts_until)):
@@ -844,6 +1292,7 @@ class VoiceManager:
                     # stops, the normal ACTIVE_LISTEN / COMMAND_RECORD path
                     # below picks up what the user actually says.
                     self._drain_frames()
+                    wake_carry = []
                     time.sleep(0.1)
                     continue
 
@@ -852,14 +1301,19 @@ class VoiceManager:
                     self._wait_for_frames(target_chunks, timeout=self._wake_check_interval + 1)
                     frames = self._drain_frames()
                     if not frames: continue
+                    # Merge the previous window's tail: without it a name
+                    # spoken across the seam arrives as two sub-word
+                    # halves and never matches (see _wake_window).
+                    frames, wake_carry = self._wake_window(frames, wake_carry)
 
                     rms_values = [self._calc_rms(f) for f in frames]
-                    if max(rms_values) < 100: continue
+                    if not self._wake_has_speech(frames, rms_values): continue
 
                     text = self._transcribe_frames(frames)
                     if text and self._contains_wake(text):
+                        self._ack_wake()
                         self._call("on_wake_word", text)
-                        self.set_mode(self.COMMAND_RECORD)
+                        self._after_wake()
 
                 elif mode == self.COMMAND_RECORD:
                     cmd_text = self._record_one_command()

@@ -1,0 +1,60 @@
+# Sepian Unified Workspace 2.0 -- Python dependencies
+#
+# Derived from the working virtualenv (./venv, Python 3.13.5) using
+# `pip list --not-required`, plus the direct imports that only arrived
+# transitively (requests, numpy, aiohttp). Versions are the exact ones this
+# tree runs against today; loosen the pins only deliberately.
+#
+#   python3 -m venv venv
+#   ./venv/bin/python -m pip install -r requirements.txt
+#
+# System packages these bindings expect (apt):
+#   python3-tk         tkinter, imported by sepianai.py and head_renderer.py
+#   portaudio19-dev    headers needed to build PyAudio
+#   libgl1             imported by cv2 (opencv-contrib-python)
+#   espeak-ng          offline TTS fallback if the edge-tts handshake breaks
+#   ffmpeg             audio decode, x11grab for the virtual camera
+#   pulseaudio-utils   pactl, used for every audio-routing call
+#   xvfb               private display for head_renderer.py
+#
+# Python 3.13 dropped the stdlib `audioop` module; `audioop-lts` restores it
+# for SpeechRecognition. On 3.12 or older that pin is not selected.
+
+# --- core: imported unconditionally on every start -------------------------
+aiohttp==3.14.3           # sepian_web.py
+numpy==2.5.3              # memory, emotion_classifier, neural_vad, sepian_tts
+requests==2.34.2          # memory.py:34; several plugins
+websocket-client==1.9.2   # `import websocket` in sepianai.py:61
+websockets==17.1          # sepian_link_client, android_listener
+Pillow==12.3.0            # face art; guarded, but the UI needs it
+transformers==5.17.0      # emotion_classifier.py:1 imports it at module level
+audioop-lts==0.2.2 ; python_version >= "3.13"
+
+# --- voice and speech: guarded imports, features degrade without them ------
+SpeechRecognition==3.17.0
+PyAudio==0.2.14           # needs portaudio19-dev to build
+pygame==2.6.1
+openai-whisper==20250625  # ~2.5 GB once torch is resolved
+torch==2.7.1              # required by openai-whisper
+edge-tts==7.3.1           # 7.2.8's WSS handshake was rejected by Microsoft
+                          # (403 on the Sec-MS-GEC token); 7.3.1 signs it
+
+# --- bundled plugins: needed only for the plugin that imports them ---------
+opencv-contrib-python==5.0.0.93   # person_detector, camera_vision (import cv2)
+webrtcvad==2.0.10                 # aec_vad_plugin (voice activity detection)
+webrtc_audio_processing==0.1.3    # aec_vad_plugin (echo cancellation)
+python-xlib==0.33                 # video_call_plugin (trusted mouse events)
+
+# --- development only, not needed to run ----------------------------------
+# py-spy==0.4.2
+
+# Deliberately absent:
+#   pydub         imported by android_listener.py only, which is not on the
+#                 app's start path -- and it is not installed in the venv
+#   sounddevice   optional audio backend for aec_vad_plugin (it falls back)
+#   customtkinter present in the venv but imported nowhere in this tree
+#   zeroconf      same: installed, unused
+#
+# Transitive pins (nvidia-*, triton, numba, tokenizers, ...) are left to the
+# resolver. For a byte-exact lock of this environment:
+#   ./venv/bin/python -m pip freeze > requirements.lock.txt

@@ -122,10 +122,14 @@ except ImportError:
 
 try:
     import edge_tts
+    # 7.2.8's WebSocket handshake was rejected by Microsoft (403 on the
+    # Sec-MS-GEC token); 7.3.1 signs it correctly, so this now reports
+    # what actually imports. espeak-ng stays the fallback in
+    # sepian_tts._generate_mp3 if a future handshake breaks again.
+    EDGE_TTS_AVAILABLE = True
 except ImportError:
-    pass
-
-EDGE_TTS_AVAILABLE = False  # disabled: Microsoft edge-tts returns 403 on this machine; use local espeak-ng fallback instead
+    edge_tts = None  # type: ignore
+    EDGE_TTS_AVAILABLE = False
 
 try:
     import requests

@@ -1,0 +1,15 @@
+[Unit]
+Description=Sepian web interface
+Documentation=file:///usr/share/doc/sepian/README.md
+After=network.target
+
+[Service]
+Type=simple
+# Loopback by default: reach it through an SSH tunnel or a reverse proxy.
+# Add --host 0.0.0.0 together with --tls-cert/--tls-key to serve a LAN.
+ExecStart=/usr/bin/sepian-web --host 127.0.0.1
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1303,6 +1303,14 @@ function handle(event) {
     case "head":
       applyHead(event.head);
       break;
+    case "face":
+      /* Re-scanned art: forget the old frame counter so a changed
+         animation folder restarts from its first frame. */
+      view.animKey = null;
+      view.animIdx = 0;
+      setFace(event.face);
+      if (view.lastHead) applyHead(view.lastHead);
+      break;
     case "mood":
       for (const key of ["stability", "valence", "arousal", "curiosity", "trust"]) {
         const value = Number((event.mood || {})[key] || 0);
@@ -1461,7 +1469,12 @@ function connect() {
 for (const node of $$("[data-action]")) {
   node.addEventListener("click", () => {
     closeMenus();
-    action(node.dataset.action);
+    const name = node.dataset.action;
+    action(name).then((res) => {
+      /* Only the re-scan reports back anything worth surfacing ("no face
+         art found" would otherwise be silent). */
+      if (name === "reload_face" && res && res.message) toast(res.message);
+    });
   });
 }
 

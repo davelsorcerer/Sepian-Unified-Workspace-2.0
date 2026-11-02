@@ -4,7 +4,7 @@
 camera_vision_plugin.py - Camera vision plugin for Sepian.
 
 Captures frames from a USB camera and sends them to a vision model
-on moonbeam (10.0.0.137:11434) for description.
+on moonbeam for description.
 
 Commands:
   describe_camera -> capture a frame and get a description from the vision model
@@ -39,7 +39,7 @@ PLUGIN_NAME = "CameraVisionPlugin"
 
 # Default configuration
 DEFAULT_CONFIG = {
-    "moonbeam_url": "http://10.0.0.137:11434",
+    "moonbeam_url": "http://127.0.0.1:11434",
     "vision_model": "llava:7b",  # or "llava:13b", "gemma4:12b", "devstral-small-2:latest",
     "camera_index": None,  # None = auto-detect
     "camera_fallbacks": [2, 3, 0, 1],  # Working cameras first
@@ -69,7 +69,7 @@ class CameraVisionPlugin(SepianPlugin if SepianPlugin is not object else object)
 
     def get_description(self) -> str:
         return ("Camera vision: captures frames from USB camera and sends them "
-                "to a vision model on moonbeam (10.0.0.137:11434) for description. "
+                "to a vision model on moonbeam for description. "
                 "Model can call describe_camera tool to see what the camera sees.")
 
     def get_commands(self) -> List[str]:
@@ -414,7 +414,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Test CameraVisionPlugin")
     parser.add_argument("--model", default="moondream:latest", help="Vision model to use")
-    parser.add_argument("--url", default="http://10.0.0.137:11434", help="Moonbeam URL")
+    parser.add_argument("--url", default="http://127.0.0.1:11434", help="Ollama URL")
     parser.add_argument("--camera", type=int, default=None, help="Camera index")
     args = parser.parse_args()
 

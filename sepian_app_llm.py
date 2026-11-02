@@ -31,6 +31,13 @@ class AppLLM:
         if self._turn_active:
             return  # Query already in progress, ignore duplicate send
 
+        # Any real user turn resets the Supervisor's silence clock, so the
+        # countdown only ever runs while nobody is talking to Adam.
+        try:
+            self.supervisor.mark_user_turn(text)
+        except Exception:
+            pass
+
         # Terminal chat (menu toggle): a line beginning with "T>" runs as
         # a shell command instead of going to the model. Everything else
         # still goes to the LLM — the chat stays a chat.
@@ -104,6 +111,30 @@ class AppLLM:
                 self.input_entry.delete(0, "end")
                 who = arg or "everyone"
                 self._say(f"Forgiven. {who} may speak again.")
+                return
+            if low in ("/supervisor", "/strategy"):
+                # "/supervisor now" forces one evaluation (ignoring the
+                # silence and cooldown gates) so the machinery can be
+                # seen working without waiting half an hour.
+                self._display("User", text)
+                self.input_entry.delete(0, "end")
+                if arg.lower() in ("now", "force", "tick"):
+                    result = self.supervisor.tick(force=True)
+                    if result.get("acted"):
+                        # Say which of the two happened: a note behind
+                        # the scenes looks identical to nothing at all
+                        # unless the app says so.
+                        if result.get("spoke"):
+                            self._say("I said it out loud, and kept the "
+                                      "note in mind.")
+                        else:
+                            self._say("I have left myself a note "
+                                      "(the odds said note this time).")
+                    else:
+                        self._say("Nothing worth saying: %s."
+                                  % result.get("skipped", "no action"))
+                self._display("System", self.supervisor.snapshot(),
+                              system=True)
                 return
 
         # --- Boundary Layer (the right to refuse) ---
@@ -232,6 +263,109 @@ class AppLLM:
         except Exception as e:
             print(f"[BOUNDARY] background score failed: {e}", flush=True)
 
+
+    # ------------------------------------------------------------------
+    # Supervisor (Actonmyown.md): the meta-cognitive layer
+    # ------------------------------------------------------------------
+    def _supervisor_notebook(self):
+        """Notebook text for the Context Auditor. Never raises.
+
+        The notebook already records what was meant to happen, so the
+        supervisor only has to read it -- there is no second memory store
+        to keep in sync.
+        """
+        try:
+            path = ""
+            try:
+                from memory import resolve_notebook_path
+                path = resolve_notebook_path(self.cfg)
+            except Exception:
+                path = ""
+            if not path:
+                path = (self.cfg.get("notebook_path")
+                        or os.path.join("docs", "notebook.md"))
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read()
+        except Exception:
+            return ""
+
+    def _supervisor_inject(self, whisper):
+        """Leave the whisper where Adam will see it, as internal context.
+
+        Appended as a system message so it travels with the conversation
+        without pretending to be something David said. Older supervisor
+        notes are pruned: an idle session must not grow the context
+        without bound, and a stale note is worse than none.
+        """
+        try:
+            msgs = getattr(self, "messages", None)
+            if msgs is None:
+                return
+            msgs.append({"role": "system",
+                         "content": f"[supervisor] {whisper}"})
+            notes = [i for i, m in enumerate(msgs)
+                     if m.get("role") == "system"
+                     and str(m.get("content", "")).startswith("[supervisor]")]
+            drop = notes[:-3]
+            for i in reversed(drop):
+                del msgs[i]
+            # _save_chat_history tails self.messages from a stored index,
+            # so removing k messages ahead of that mark has to move it
+            # back by k -- otherwise the mark points past the end of the
+            # conversation and new turns are never logged.
+            if drop:
+                _idx = getattr(self, "_last_logged_index", None)
+                if isinstance(_idx, int):
+                    self._last_logged_index = max(0, _idx - len(drop))
+        except Exception as e:
+            print(f"[SUPERVISOR] could not inject: {e}", flush=True)
+
+    def _supervisor_notify(self, whisper):
+        """Show the whisper in chat, on the Tk thread."""
+        try:
+            self._after(0, self._display, "Supervisor", whisper, True)
+        except Exception:
+            pass
+
+    def _supervisor_speak(self, whisper):
+        """Adam takes the floor because the supervisor drew the odds.
+
+        Called from the supervisor's own thread, so the actual work is
+        hopped onto the Tk thread: _query_llm touches status and head
+        state, and Tk may only be touched from there.
+        """
+        try:
+            self._after(0, self._supervisor_take_turn, whisper)
+        except Exception as e:
+            print(f"[SUPERVISOR] could not speak: {e}", flush=True)
+
+    def _supervisor_take_turn(self, whisper):
+        """Tk thread: generate the unprompted turn and let him say it.
+
+        The whisper is already in context (inject ran first). What Adam
+        cannot infer from it is that nobody asked, so that is the one
+        line added here; the reply itself is streamed and spoken like
+        any other.
+        """
+        if getattr(self, "_shutting_down", False):
+            return
+        # A reply already in flight wins. An unprompted whisper must
+        # never barge into an answer someone is waiting for.
+        if getattr(self, "_turn_active", False):
+            print("[SUPERVISOR] turn in flight, whisper left as a note",
+                  flush=True)
+            return
+        if not str(whisper or "").strip():
+            return
+        try:
+            self.messages.append({
+                "role": "system",
+                "content": "[supervisor] Nobody has spoken. You are "
+                           "speaking first, on your own initiative: say "
+                           "this in your own words, briefly."})
+        except Exception:
+            pass
+        self._query_llm()
 
     def _query_llm(self):
         if self._turn_active:

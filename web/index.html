@@ -2,9 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sepian — web interface</title>
 <meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d1220">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" href="/static/icons/icon-192.png" sizes="192x192">
+<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sepian">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
@@ -31,6 +39,7 @@
     <button role="menuitem" type="button" data-action="test_model">Test Model</button>
     <button role="menuitem" type="button" data-action="test_tts">Test TTS (blocking)</button>
     <button role="menuitem" type="button" data-action="test_mic">Test Mic (3s)</button>
+    <button role="menuitem" type="button" data-action="reload_face">Reload animation files</button>
     <hr>
     <button role="menuitem" type="button" data-open="settings">Settings…</button>
     <button role="menuitem" type="button" data-action="boundary">Identity &amp; Boundary</button>
@@ -303,5 +312,17 @@
 </dialog>
 
 <script src="/static/app.js"></script>
+<script>
+// Install as a home-screen app. The worker caches only the shell; /api, /ws and
+// /login always go to the network so the UI never shows stale assistant state.
+if ("serviceWorker" in navigator && (location.protocol === "https:" ||
+    ["127.0.0.1", "localhost"].includes(location.hostname))) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch((err) => {
+      console.warn("service worker registration failed:", err);
+    });
+  });
+}
+</script>
 </body>
 </html>

@@ -43,6 +43,26 @@ DEFAULT_CONFIG = {
     "system_prompt": "",
     "wake_word": "adam",
     "wake_sensitivity": 0.5,
+    # Seconds of the previous wake window carried into the next one, so a
+    # name spoken across the window seam is transcribed whole at least
+    # once instead of as two sub-word halves.
+    "wake_overlap_s": 0.5,
+    # Minimum energy a wake window must reach before Whisper is called.
+    # (The loop previously gated at a hardcoded 100 while ambient in this
+    # room measures ~758 RMS — i.e. it transcribed everything.)
+    "wake_rms_threshold": 300,
+    # Gate = max(wake_rms_threshold, rolling noise floor * this factor).
+    # Raise it if noise is transcribed / hallucinated wakes appear;
+    # lower it (e.g. 1.2) if a quiet call is being missed. The floor only
+    # moves on windows judged to BE noise, so speech never pushes it up.
+    "wake_gate_factor": 1.6,
+    # What the wake word is allowed to mean: 'acknowledge' chimes and stays
+    # idle, 'command' takes one command then waits for the name again,
+    # 'conversation' drops straight into continuous listening.
+    "wake_mode": "command",
+    # Audible confirmation that the name landed. 'off' silences it.
+    "wake_ack_tone": "chime",
+    "wake_ack_volume": 60,
     # PortAudio default device. Override in Settings to pick a specific mic.
     "mic_device": "default",
     # Capture gain (%) enforced on the Pulse default source at startup.
@@ -66,6 +86,9 @@ DEFAULT_CONFIG = {
     "tts_backend": "auto",
     "tts_debug": True,
     "tts_audio_latency_offset": 0.0,
+    # Mood-driven prosody: arousal sets pace, valence sets pitch, low
+    # stability pulls both toward neutral and drops the volume.
+    "tts_mood_prosody": True,
     "echo_suppression": True,
     "echo_buffer_seconds": 2.5,
     "barge_in_enabled": False,
@@ -137,9 +160,51 @@ DEFAULT_CONFIG = {
     "boundary_require_identity": True,
     # Face recognition (the Xeon server). "" = off, which is the current
     # state: Sepian asks "/whoami <name>" instead. Point this at the
-    # recognizer when the server is back, e.g. "http://10.0.0.131:8080".
+    # recognizer when the server is back, e.g. "http://127.0.0.1:8080".
     "boundary_face_url": "",
     "boundary_face_camera": 0,
+    # ----- Supervisor (Actonmyown.md): the meta-cognitive layer -----
+    # A background strategist that decides whether Adam should speak
+    # first after a long silence. It runs on its own daemon thread with
+    # its own timeout, never on the reply path, and every failure mode
+    # (unsigned cloud tag, bad JSON, empty whisper, a dead endpoint)
+    # ends in silence rather than a phantom message.
+    "supervisor_enabled": True,
+    # A *second* model on the same Ollama box that serves the embedding
+    # model. gemma4:cloud is the tag peer_relay.py already uses for this
+    # exact "should I speak up?" judgement. Because it is a cloud tag,
+    # the supervisor needs NO local inference: its thread only assembles
+    # a few hundred bytes of JSON, and the only model this feature loads
+    # locally is the 137 MB embedding model recall already uses. A local
+    # tag (e.g. gemma3:27b) would keep the dossier on the machine, but
+    # only on a box with the memory to hold it.
+    "supervisor_model": "gemma4:cloud",
+    # Where it is served. Blank = the embeddings machine (embeddings_url),
+    # then server_url. The embedding host is the machine whose Ollama this
+    # install already reaches and where a cloud tag is signed in; the box
+    # running the UI may have no local inference at all.
+    "supervisor_url": "",
+    # Only speak first after this much silence (seconds).
+    "supervisor_silence_s": 1800,
+    # Minimum gap between two whispers, and how long a whisper counts as
+    # already-said so it is never repeated verbatim.
+    "supervisor_cooldown_s": 900,
+    "supervisor_repeat_s": 21600,
+    # How often the background thread looks at the clock. Cheap: the
+    # model is only called when the silence and cooldown gates open.
+    "supervisor_tick_s": 60,
+    # Budget for the cloud round-trip. The same prompt was measured at
+    # 0.5s and at 6s, so this is slack, not an expectation.
+    "supervisor_timeout_s": 90,
+    # Hard cap per session; the next user turn re-arms it.
+    "supervisor_max_per_session": 4,
+    # When it does decide to speak, how often Adam actually takes the
+    # floor instead of only leaving a note. The odds are drawn once per
+    # accepted whisper, uniformly between these two, so he is sometimes
+    # certain (1 in 1) and sometimes as reluctant as 1 in 4. Set both to
+    # 1.0 to make every accepted whisper a spoken turn.
+    "supervisor_speak_chance_min": 0.25,
+    "supervisor_speak_chance_max": 1.0,
     # ----- Messenger video calls (VideoCallPlugin) -----
     # True = Adam picks up an incoming Messenger call by himself; the
     # caller still only ever sees the virtual camera, never the real
@@ -221,7 +286,9 @@ DEFAULT_CONFIG = {
     "auto_recall_mode": "hybrid",
     # Where the embedding model is served. This Ollama host has
     # nomic-embed-text pulled.
-    "embeddings_url": "http://10.0.0.131:11434",
+    # Loopback by default: point this at an Ollama host that serves the
+    # embedding model when it does not run on this machine.
+    "embeddings_url": "http://127.0.0.1:11434",
     # Indexing budget for --reindex / the reindex_embeddings tool.
     # Slow is acceptable here: it is a one-shot rebuild, not a turn.
     "embeddings_timeout_s": 45,

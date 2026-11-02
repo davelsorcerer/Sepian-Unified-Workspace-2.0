@@ -8,17 +8,19 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 os.environ.setdefault("PULSE_LATENCY_MSEC", "60")
 
 # Constants
-# SepianLink server uses WSS (TLS) on port 8085
-# Set to the actual LAN IP of the main node for external access
-XENON_URL = os.environ.get("XENON_URL", "wss://10.0.0.137:8085")
+# SepianLink server uses WSS (TLS) on port 8085.
+# The default is loopback so nothing here assumes a particular LAN; set
+# XENON_URL to the relay's real address when it runs on another node.
+XENON_URL = os.environ.get("XENON_URL", "wss://127.0.0.1:8085")
 
 # Eva — the peer node that receives Sepian-to-Sepian (SUL) messages,
 # including the AI approval hand-off for SelfDevPlugin write/test requests.
 # This is Eva's own address; it is NOT the Ollama/LLM host and not
 # necessarily the same node as XENON_URL. Eva must be running a SUL
 # *server* on EVA_SUL_PORT for approvals to reach her (this node is the
-# client). Override with the EVA_HOST / EVA_SUL_PORT env vars.
-EVA_HOST = os.environ.get("EVA_HOST", "10.0.0.131")
+# client). Set EVA_HOST to that peer's address; the default is loopback, so
+# an install that was never configured never reaches out to a real machine.
+EVA_HOST = os.environ.get("EVA_HOST", "127.0.0.1")
 EVA_SUL_PORT = int(os.environ.get("EVA_SUL_PORT", "9999"))
 
 # This node's own name, used for the SUL handshake and for attributing

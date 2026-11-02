@@ -80,9 +80,10 @@ LOG_RESULT_PREVIEW_CHARS = 200
 # Ollama endpoint is unreachable, hybrid_recall() degrades silently
 # to the tag/keyword score (the same value recall() would return).
 
-# The embedding model is served by the LAN Ollama host. Override with
-# cfg["embeddings_url"] when deploying against a different instance.
-EMBEDDINGS_URL_DEFAULT = "http://10.0.0.131:11434"
+# The embedding model is served by an Ollama host. Loopback by default, so an
+# install works without a second machine; override with cfg["embeddings_url"]
+# when the model lives elsewhere.
+EMBEDDINGS_URL_DEFAULT = "http://127.0.0.1:11434"
 EMBEDDINGS_MODEL_DEFAULT = "nomic-embed-text"
 EMBEDDINGS_DIM_DEFAULT = 768           # confirmed against /v1/embeddings
 EMBEDDINGS_NPZ_DEFAULT = "docs/notebook_embeddings.npz"
@@ -1342,7 +1343,7 @@ def hybrid_recall(cfg, query, k=5, tag_only=False, embed_weight=None):
 #
 # Trust boundary:
 #   * Synthesis goes to the on-LAN Ollama box at
-#     cfg["synthesis_url"] (default http://10.0.0.137:11434) using
+#     cfg["synthesis_url"] (default http://127.0.0.1:11434) using
 #     cfg["synthesis_model"] (default llama3.1:8b).
 #   * The synthesis prompt is built by prompts.synthesis_prompt(),
 #     which names the on-LAN rule inline.
@@ -1355,7 +1356,7 @@ def hybrid_recall(cfg, query, k=5, tag_only=False, embed_weight=None):
 
 STEP4_THRESHOLD_DEFAULT = 0.6
 STEP4_K_DEFAULT = 3
-STEP4_SYNTHESIS_URL_DEFAULT = "http://10.0.0.137:11434"
+STEP4_SYNTHESIS_URL_DEFAULT = "http://127.0.0.1:11434"
 STEP4_SYNTHESIS_MODEL_DEFAULT = "llama3.1:8b"
 STEP4_SYNTHESIS_TIMEOUT_S_DEFAULT = 60
 STEP4_SYNTHESIS_MAX_TOKENS_DEFAULT = 400
@@ -1940,8 +1941,11 @@ def tool_update_notebook(cfg, section, content, mode="append", tags=None):
             existing_body_no_tags = []
         if tags:
             tag_line = "<!-- tags: [" + ", ".join(tags) + "] -->"
-            body_for_section = [tag_line] + list(existing_body_no_tags) \
-                + new_body_lines
+            # Replace means replace. Keeping the old body here made every
+            # tagged replace behave as an append, which is how a section
+            # written once per turn grew into a ticker tape.
+            keep = list(existing_body_no_tags) if mode == "append" else []
+            body_for_section = [tag_line] + keep + new_body_lines
         else:
             # tags == []: clear tags, use new body only (or empty body
             # if we're appending into an existing section).
@@ -1955,19 +1959,20 @@ def tool_update_notebook(cfg, section, content, mode="append", tags=None):
         if mode == "append":
             body_for_section = list(existing_body) + new_body_lines
         else:
-            # Replace content but keep tag comment if any.
-            _, existing_body_no_tags = _parse_section_tags(existing_body)
-            body_for_section = existing_body_no_tags + new_body_lines
-    if mode == "append":
-        if target_idx is None:
-            sections.append((section, body_for_section))
-        else:
-            sections[target_idx] = (section, body_for_section)
-    else:  # replace
-        if target_idx is None:
-            sections.append((section, body_for_section))
-        else:
-            sections[target_idx] = (section, body_for_section)
+            # Replace drops the old bullets but keeps the tag comment:
+            # tags=None means "leave the tags alone", not "clear them".
+            existing_tags, _ = _parse_section_tags(existing_body)
+            keep = []
+            if existing_tags:
+                keep = ["<!-- tags: [" + ", ".join(sorted(existing_tags))
+                        + "] -->"]
+            body_for_section = keep + new_body_lines
+    # Both modes write the assembled body; the difference was decided
+    # above, where "replace" now actually discards the old content.
+    if target_idx is None:
+        sections.append((section, body_for_section))
+    else:
+        sections[target_idx] = (section, body_for_section)
     new_text = _serialize_notebook(header, sections)
     new_text = trim_notebook(cfg, new_text)
     path = resolve_notebook_path(cfg)

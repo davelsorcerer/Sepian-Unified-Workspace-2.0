@@ -1,0 +1,34 @@
+.TH SEPIAN-WEB 1 "2026-10-30" "sepian 2.0.0" "User Commands"
+.SH NAME
+sepian-web \- browser interface for the Sepian assistant
+.SH SYNOPSIS
+.B sepian-web
+.RI [ --host\ address ]
+.RI [ --no-auth ]
+.RI [ --no-voice ]
+.SH DESCRIPTION
+.B sepian-web
+serves the same assistant as
+.BR sepian (1)
+to a browser. It binds loopback by default and prints a tokenised URL at
+startup; the token is also stored in
+.IR ~/sepian_server_mount/web_token .
+.SH OPTIONS
+.TP
+.B \-\-host \fIaddress\fR
+Bind address. A non-loopback address also requires
+.B \-\-tls-cert
+and
+.BR \-\-tls-key ,
+because browsers only allow microphone access in a secure context.
+.TP
+.B \-\-tls-cert \fIfile\fR, \-\-tls-key \fIfile\fR
+Serve HTTPS.
+.TP
+.B \-\-no-auth
+Disable token authentication. Refused on a non-loopback address.
+.TP
+.B \-\-no-voice
+Do not start the host microphone listener.
+.SH SEE ALSO
+.BR sepian (1)

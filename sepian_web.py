@@ -546,8 +546,25 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
                                  dumps=lambda o: json.dumps(o, default=str))
 
     server = web.Application(client_max_size=32 * 1024 * 1024)
+    async def manifest(request):
+        """Web app manifest, so a phone can install this as an app."""
+        return web.Response(
+            body=(WEB_DIR / "manifest.webmanifest").read_bytes(),
+            content_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"})
+
+    async def service_worker(request):
+        """Served from the root so its scope covers the whole app."""
+        return web.Response(
+            body=(WEB_DIR / "sw.js").read_bytes(),
+            content_type="text/javascript",
+            headers={"Cache-Control": "no-cache",
+                     "Service-Worker-Allowed": "/"})
+
     server.router.add_get("/", index)
     server.router.add_get("/login", login)
+    server.router.add_get("/manifest.webmanifest", manifest)
+    server.router.add_get("/sw.js", service_worker)
     server.router.add_post("/login", login)
     server.router.add_static("/static", WEB_DIR, show_index=False)
     server.router.add_get("/ws", ws_handler)
@@ -590,6 +607,12 @@ def _dispatch(app, name, data):
     single scheduler thread the app's own callbacks use, so it can never
     interleave with a running turn.
     """
+    if name == "reload_face":
+        # Face art is scanned once at boot, so a new picture or animation
+        # folder copied into sepianfacemood/ stays invisible until this
+        # re-scan. It touches no turn state, so it runs inline and the
+        # response can carry the counts for the toast.
+        return app.reload_face_assets()
     simple = {
         "test_connection": "_test_connection",
         "test_model": "_test_model",

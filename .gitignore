@@ -7,6 +7,9 @@ plugin_config.json
 
 # --- environment / build artifacts ---
 venv/
+
+# packaging build output (see packaging/build-deb.sh)
+dist/
 __pycache__/
 *.pyc
 *.pyo
@@ -19,3 +22,7 @@ __pycache__/
 # --- local tooling state ---
 .freebuff/
 .cloud-attachments/
+
+# runtime launcher output (run_sepian.sh)
+logs/
+*.bak-*
