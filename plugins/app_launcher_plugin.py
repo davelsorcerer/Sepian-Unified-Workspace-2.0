@@ -599,6 +599,34 @@ class AppLauncherPlugin(SepianPlugin):
             ],
         }
 
+    def _cmd_close(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Close an application by name."""
+        app_name = self._arg(args, "app_name", "name", "q")
+        if not app_name:
+            return {"ok": False, "error": "app_name is required"}
+
+        try:
+            # Use pgrep to find the PID of the process matching the name
+            # -f matches against the full command line
+            result = subprocess.run(
+                ["pgrep", "-f", app_name], 
+                capture_output=True, 
+                text=True, 
+                check=False
+            )
+            
+            pids = result.stdout.strip().split()
+            if not pids:
+                return {"ok": False, "error": f"No running process found matching {app_name!r}"}
+
+            for pid in pids:
+                subprocess.run(["kill", pid], check=True)
+            
+            self.notify_status(f"Closed {app_name}")
+            return {"ok": True, "message": f"Closed {len(pids)} process(es) matching {app_name!r}"}
+        except Exception as e:
+            return {"ok": False, "error": f"Failed to close {app_name!r}: {str(e)}"}
+
 
 if __name__ == "__main__":  # smoke test
     plugin = AppLauncherPlugin()
