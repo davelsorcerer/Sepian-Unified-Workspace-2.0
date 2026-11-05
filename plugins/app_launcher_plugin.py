@@ -10,6 +10,7 @@ Commands:
   - launch_app: launch an installed application by name or desktop id
   - list_apps: list visible installed applications
   - find_app: search installed applications by name, generic name, or keyword
+  - close_app: close a running application by name
 
 Example:
   plugin.execute("launch_app", {"app_name": "Firefox"})
