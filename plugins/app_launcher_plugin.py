@@ -130,6 +130,8 @@ class AppLauncherPlugin(SepianPlugin):
             return self._cmd_list(args)
         if cmd in ("find", "search", "search_apps", "find_app"):
             return self._cmd_find(args)
+        if cmd in ("close", "stop", "close_app", "stop_app"):
+            return self._cmd_close(args)
         return {
             "ok": False,
             "error": (
