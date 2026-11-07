@@ -381,10 +381,23 @@ class CalendarPlugin(SepianPlugin if SepianPlugin is not object else object):
         return ""
 
     def _write_notebook(self, content: str) -> bool:
-        """Write notebook content directly to file (bypasses MemoryPlugin section logic)."""
+        """Write notebook content via MemoryPlugin or direct file write."""
+        if self._memory_plugin:
+            try:
+                # MemoryPlugin.update_notebook usually takes a section, 
+                # but we are replacing the whole notebook here.
+                # If MemoryPlugin doesn't have a full-write, we use the fallback.
+                result = self._memory_plugin.execute("update_notebook", {"content": content})
+                if result.get("ok"):
+                    return True
+            except Exception:
+                pass
+        
         try:
             from pathlib import Path
-            nb_path = Path("/home/davel/Sepian-Unified-Workspace/docs/notebook.md")
+            # Updated to the correct workspace path
+            nb_path = Path("/home/davel/Public/Clean Adam 0.91726/Sepian-Unified-Workspace-2.0/docs/notebook.md")
+            nb_path.parent.mkdir(parents=True, exist_ok=True)
             nb_path.write_text(content, encoding="utf-8")
             return True
         except Exception:
