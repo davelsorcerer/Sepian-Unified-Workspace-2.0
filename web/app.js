@@ -31,6 +31,8 @@ function el(tag, attrs = {}, ...children) {
 /* ------------------------------------------------------------------ */
 
 const view = {
+  dreamJournal: null,
+  dreamPollTimer: null,
   items: new Map(),        // transcript id -> element
   approvals: new Map(),    // approval id -> dto
   currentApproval: null,
@@ -1502,11 +1504,178 @@ for (const node of $$("[data-open]")) {
   });
 }
 
+/* ---- dream journal ---- */
+
+function updateDreamBadge(data) {
+  const btn = $("#btn-dreams");
+  if (!btn) return;
+  const count = Number(data && data.pending) || 0;
+  btn.textContent = `Dreams: ${count}`;
+  btn.dataset.count = count ? "alert" : "none";
+  btn.title = count
+    ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
+    : "No ignored ambient turns are waiting to be dreamed.";
+}
+
+function updateDreamResult(data) {
+  const last = data && data.last_dream;
+  const wrap = $("#dream-last-wrap");
+  const text = $("#dream-last");
+  if (wrap && text) {
+    if (last && last.text) {
+      text.textContent = last.text;
+      wrap.hidden = false;
+    } else {
+      text.textContent = "";
+      wrap.hidden = true;
+    }
+  }
+  const error = data && data.dream_error;
+  const errorNode = $("#dream-error");
+  if (errorNode) {
+    errorNode.textContent = error || "";
+    errorNode.hidden = !error;
+  }
+  const button = $("#dream-now");
+  if (button) {
+    const count = Number(data && data.pending) || 0;
+    button.disabled = !!(data && data.dreaming) || count === 0;
+    button.textContent = data && data.dreaming ? "Dreaming…" : "Dream now";
+  }
+}
+
+function renderDreamJournal(data, message) {
+  view.dreamJournal = data || null;
+  const count = Number(data && data.pending) || 0;
+  $("#dream-pending").textContent = count
+    ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
+    : "No ignored ambient turns are waiting to be dreamed.";
+  const days = Number(data && data.retention_days) || 0;
+  $("#dream-retention").value = String(days);
+  const detail = [];
+  detail.push(days
+    ? `Keeping journal days for ${days} day${days === 1 ? "" : "s"}. Older days are removed when you save or prune.`
+    : "Keeping every journal day forever.");
+  if (data && data.oldest) detail.push(`Oldest kept day: ${data.oldest}.`);
+  if (data && data.enabled === false) detail.push("Journaling is currently disabled; these saved turns remain.");
+  $("#dream-detail").textContent = detail.join(" ");
+  if (message !== undefined) $("#dream-status").textContent = message;
+  updateDreamResult(data);
+  updateDreamBadge(data);
+}
+
+function openDreamJournal() {
+  api("/api/dream_journal")
+    .then((data) => {
+      if (data && data.ok === false) {
+        toast(data.error || "Could not load the dream journal", true);
+        return;
+      }
+      renderDreamJournal(data, "");
+      showDialog("dlg-dream-journal");
+      const field = $("#dream-retention");
+      if (field) field.focus();
+    })
+    .catch((e) => toast(`Could not load the dream journal: ${e.message}`, true));
+}
+
+function saveDreamJournal(event) {
+  event.preventDefault();
+  const raw = $("#dream-retention").value.trim();
+  const days = Number(raw);
+  if (!raw || !Number.isInteger(days) || days < 0 || days > 3650) {
+    $("#dream-status").textContent = "Enter a whole number from 0 to 3650 days.";
+    return;
+  }
+  $("#dream-status").textContent = "Saving…";
+  api("/api/dream_journal", {
+    method: "POST", body: { action: "save", retention_days: days },
+  }).then((data) => {
+    if (!data || data.ok === false) {
+      $("#dream-status").textContent = (data && data.error) || "Retention was not saved.";
+      return;
+    }
+    renderDreamJournal(data, data.message || "Retention saved.");
+    toast(data.message || "Retention saved.");
+  }).catch((e) => {
+    $("#dream-status").textContent = `Save failed: ${e.message}`;
+  });
+}
+
+function pruneDreamJournal() {
+  $("#dream-status").textContent = "Pruning…";
+  api("/api/dream_journal", { method: "POST", body: { action: "prune" } })
+    .then((data) => {
+      if (!data || data.ok === false) {
+        $("#dream-status").textContent = (data && data.error) || "Prune failed.";
+        return;
+      }
+      renderDreamJournal(data, data.message || "Prune finished.");
+      toast(data.message || "Prune finished.");
+    })
+    .catch((e) => { $("#dream-status").textContent = `Prune failed: ${e.message}`; });
+}
+
+function scheduleDreamPoll() {
+  clearTimeout(view.dreamPollTimer);
+  view.dreamPollTimer = setTimeout(pollDreamJournal, 1500);
+}
+
+function dreamNow() {
+  const button = $("#dream-now");
+  if (button && button.disabled) return;
+  $("#dream-status").textContent = "Dreaming…";
+  api("/api/dream_journal", { method: "POST", body: { action: "dream" } })
+    .then((data) => {
+      if (!data || data.ok === false) {
+        $("#dream-status").textContent = (data && data.error) || "Could not start a dream.";
+        updateDreamResult(data || {});
+        return;
+      }
+      renderDreamJournal(data, data.message || "Dreaming…");
+      scheduleDreamPoll();
+    })
+    .catch((e) => { $("#dream-status").textContent = `Could not start a dream: ${e.message}`; });
+}
+
+function pollDreamJournal() {
+  if (document.hidden) return;
+  api("/api/dream_journal", { quiet: true })
+    .then((data) => {
+      if (!data) return;
+      view.dreamJournal = data;
+      updateDreamBadge(data);
+      const dlg = $("#dlg-dream-journal");
+      if (dlg && dlg.open) {
+        const count = Number(data.pending) || 0;
+        $("#dream-pending").textContent = count
+          ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
+          : "No ignored ambient turns are waiting to be dreamed.";
+        updateDreamResult(data);
+        const status = $("#dream-status");
+        if (data.dreaming) status.textContent = "Dreaming…";
+        else if (status.textContent === "Dreaming…") {
+          status.textContent = data.dream_error || "Dream ready.";
+        }
+      }
+      if (data.dreaming) scheduleDreamPoll();
+    })
+    .catch(() => { /* server restarting; the next poll will retry */ });
+}
+
+$("#btn-dreams").addEventListener("click", openDreamJournal);
+$("#dream-form").addEventListener("submit", saveDreamJournal);
+$("#dream-now").addEventListener("click", dreamNow);
+$("#dream-prune").addEventListener("click", pruneDreamJournal);
+$("#dream-close").addEventListener("click", () => closeDialog("dlg-dream-journal"));
+
 /* ------------------------------------------------------------------ */
 /* boot                                                                */
 /* ------------------------------------------------------------------ */
 
 loadPrefs();
+pollDreamJournal();
+setInterval(pollDreamJournal, 30000);
 api("/api/state")
   .then((data) => {
     applyFlags(data.state.flags);

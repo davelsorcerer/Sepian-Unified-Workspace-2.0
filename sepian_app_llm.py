@@ -7,6 +7,8 @@ import json
 import os
 import threading
 
+from ambient_journal import append_unanswered
+
 from llm_utils import _trim_leading_non_user, _truncate_messages_for_persistence, convert_messages_for_server, parse_tool_calls
 from sepian_env import (    MEMORY_AVAILABLE, PIL_AVAILABLE, PROMPTS_AVAILABLE, _prompts,
     build_prompt_extras,
@@ -262,6 +264,111 @@ class AppLLM:
                 user_id or self.boundary.current_user(), vectors=vectors)
         except Exception as e:
             print(f"[BOUNDARY] background score failed: {e}", flush=True)
+
+
+    # ------------------------------------------------------------------
+    # Conversation Supervisor: who is talking to whom right now
+    # ------------------------------------------------------------------
+    def _conversation_speaker_name(self, speaker=None):
+        """Prefer the speaker captured with a voice clip; fall back to the
+        Boundary Layer's current identity."""
+        name = ""
+        if isinstance(speaker, dict):
+            name = str(speaker.get("name") or "").strip()
+        if not name:
+            try:
+                _source, name = self.boundary.identity_state()
+            except Exception:
+                name = ""
+        return name or "unknown"
+
+    def _conversation_gate_enabled(self):
+        sup = getattr(self, "supervisor", None)
+        return bool(sup is not None and
+                    getattr(sup, "conversation_enabled", False))
+
+    @staticmethod
+    def _conversation_verdict(decision):
+        """Render the contextual verdict for logs and the Internal line."""
+        data = decision or {}
+        verdict = ("probably for Adam" if data.get("respond")
+                   else "probably not for Adam")
+        likelihood = data.get("likelihood")
+        if (isinstance(likelihood, (int, float))
+                and not isinstance(likelihood, bool)):
+            verdict += " (%d%%)" % round(likelihood * 100)
+        return verdict
+
+    def _observe_conversation(self, text, speaker=None, source="typed",
+                              direct=True):
+        """Append one turn to the Supervisor's map and return its decision.
+
+        A direct turn is recorded without another model call. Ambient voice
+        is judged by the Supervisor; if that judgement cannot be made, the
+        safe answer is silence unless the turn actually names Adam.
+        """
+        sup = getattr(self, "supervisor", None)
+        name = self._conversation_speaker_name(speaker)
+        if sup is None or not hasattr(sup, "observe_turn"):
+            decision = {
+                "respond": True, "addressed_to": "Adam", "topic": "",
+                "clue": "Supervisor unavailable; answer a direct turn.",
+                "reason": "supervisor unavailable",
+            }
+        else:
+            try:
+                decision = sup.observe_turn(
+                    text, speaker=name, source=source, direct=direct)
+            except Exception as e:
+                print(f"[SUPERVISOR] conversation map failed: {e}", flush=True)
+                decision = {
+                    "respond": bool(direct),
+                    "addressed_to": "Adam" if direct else "not Adam",
+                    "topic": "",
+                    "clue": ("Direct turn; answer normally." if direct else
+                             "Conversation check unavailable; stay quiet."),
+                    "reason": "map failed",
+                }
+        self._conversation_decision = decision
+        if not direct and not bool(decision.get("respond")):
+            try:
+                saved = append_unanswered(
+                    getattr(self, "cfg", None) or {},
+                    text=text, speaker=name, source=source,
+                    decision=decision)
+                if saved:
+                    print(f"[DREAM] journalled ignored ambient turn -> "
+                          f"{saved}", flush=True)
+            except Exception as e:
+                print(f"[DREAM] ambient journal failed: {e}", flush=True)
+        print(f"[SUPERVISOR] conversation: {name} via {source} -> "
+              f"{self._conversation_verdict(decision)} "
+              f"({decision.get('clue', '')[:90]})", flush=True)
+        return decision
+
+    def _conversation_context_note(self):
+        """Return the private per-request map block, or an empty string."""
+        sup = getattr(self, "supervisor", None)
+        if sup is None or not hasattr(sup, "conversation_context"):
+            return ""
+        try:
+            return sup.conversation_context(
+                getattr(self, "_conversation_decision", None))
+        except Exception as e:
+            print(f"[SUPERVISOR] conversation context failed: {e}", flush=True)
+            return ""
+
+    def _show_supervisor_clue(self, decision):
+        """Show an ambient decision as an Internal line, never as speech."""
+        try:
+            clue = str((decision or {}).get("clue") or "").strip()
+            if not clue:
+                return
+            verdict = self._conversation_verdict(decision)
+            self._display_internal_chunk(
+                f"[supervisor] {verdict}; {clue}")
+        except Exception as e:
+            print(f"[SUPERVISOR] clue display failed: {e}", flush=True)
 
 
     # ------------------------------------------------------------------

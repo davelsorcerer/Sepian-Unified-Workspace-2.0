@@ -628,3 +628,10 @@ body.head-full .btn {
 body.head-full .btn.primary { background: #7ea6ff; color: #06122c; }
 body.head-full .rec-status,
 body.head-full .conn { color: #dbe6ff; }
+
+/* dream journal replay */
+.dream-pending { margin: 0 0 6px; font-size: 1.05rem; font-weight: 600; }
+.dream-last { margin: 10px 0; padding: 9px 11px; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--bg-2); }
+.dream-last h3 { margin: 0 0 4px !important; }
+.dream-text { margin: 0; white-space: pre-wrap; line-height: 1.45; }

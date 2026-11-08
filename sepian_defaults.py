@@ -241,6 +241,13 @@ DEFAULT_CONFIG = {
     "log_max_days": 0,
     # Whether to record every turn to the chat log.
     "log_enabled": True,
+
+    # Ambient speech heard but judged not addressed to Adam. It is kept out
+    # of the chat log so ordinary recall never treats it as conversation.
+    "ambient_journal_enabled": True,
+    "ambient_journal_dir": "",
+    # Days before an unused journal day is deleted. Zero keeps every day.
+    "ambient_journal_retention_days": 30,
     # Override locations (blank = use defaults under the workspace).
     "notebook_path": "",
     "log_path": "",

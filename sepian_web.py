@@ -152,6 +152,13 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
                                      status=401)
         return None
 
+    def dream_journal_plugin():
+        """The loaded dream-journal plugin, or None if it failed to load."""
+        manager = getattr(app, "plugin_manager", None)
+        if manager is None or not hasattr(manager, "get_plugin"):
+            return None
+        return manager.get_plugin("DreamJournalPlugin")
+
     def token_page(status=401, error="", value=""):
         """Sign-in form, so a device that lost `?t=` can still get in."""
         from html import escape
@@ -545,6 +552,47 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
         return web.json_response({"ok": True, "boundary": app.boundary_snapshot()},
                                  dumps=lambda o: json.dumps(o, default=str))
 
+    async def api_dream_journal(request):
+        """Read the ignored-ambient status and save/prune its retention."""
+        bad = guard(request)
+        if bad:
+            return bad
+        plugin = dream_journal_plugin()
+        if plugin is None:
+            return web.json_response(
+                {"ok": False, "error": "DreamJournalPlugin is not loaded"},
+                status=503)
+        if request.method == "GET":
+            return web.json_response(plugin.web_state())
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            return web.json_response({"ok": False, "error": "bad json"},
+                                     status=400)
+        action = str(data.get("action") or "")
+        try:
+            if action == "save":
+                days = data.get("retention_days")
+                if days is None:
+                    days = data.get("days")
+                result = plugin.web_save(days)
+            elif action == "prune":
+                result = plugin.web_prune()
+            elif action == "dream":
+                result = plugin.web_dream()
+            else:
+                return web.json_response(
+                    {"ok": False, "error": f"unknown action: {action}"},
+                    status=400)
+        except Exception as exc:
+            print(f"[web] dream_journal {action} failed: {exc}", flush=True)
+            return web.json_response({"ok": False, "error": str(exc)},
+                                     status=500)
+        return web.json_response(result)
+
     server = web.Application(client_max_size=32 * 1024 * 1024)
     async def manifest(request):
         """Web app manifest, so a phone can install this as an app."""
@@ -569,6 +617,8 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     server.router.add_static("/static", WEB_DIR, show_index=False)
     server.router.add_get("/ws", ws_handler)
     server.router.add_get("/api/state", api_state)
+    server.router.add_get("/api/dream_journal", api_dream_journal)
+    server.router.add_post("/api/dream_journal", api_dream_journal)
     server.router.add_get("/api/diagnostics", api_diagnostics)
     server.router.add_get("/api/face/asset", api_face_asset)
     server.router.add_post("/api/send", api_send)

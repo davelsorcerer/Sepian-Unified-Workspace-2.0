@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sepian">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/app.css?v=22">
 </head>
 <body>
 <a class="skip-link" href="#msg">Skip to the message box</a>
@@ -32,6 +32,7 @@
     <button type="button" id="btn-video" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
     <button type="button" id="btn-mood" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
     <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
+    <button type="button" id="btn-dreams" class="tb pending" data-count="none" aria-haspopup="dialog" aria-controls="dlg-dream-journal" title="Ignored ambient turns waiting to be dreamed">Dreams: 0</button>
   </nav>
 
   <div id="menu-main" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
@@ -294,6 +295,31 @@
   </div>
 </dialog>
 
+<dialog id="dlg-dream-journal" class="dialog" aria-labelledby="dream-h">
+  <form id="dream-form" class="dialog-body">
+    <h2 id="dream-h">Dream journal</h2>
+    <p id="dream-pending" class="dream-pending" role="status" aria-live="polite">No ignored ambient turns are waiting to be dreamed.</p>
+    <p id="dream-detail" class="hint">These are side conversations Adam heard and let pass. They stay separate from chat and normal recall.</p>
+    <p id="dream-error" class="warn" role="alert" hidden></p>
+    <div id="dream-last-wrap" class="dream-last" hidden>
+      <h3>Last dream</h3>
+      <p id="dream-last" class="dream-text"></p>
+    </div>
+    <label for="dream-retention">Keep journal days</label>
+    <div class="inline">
+      <input id="dream-retention" name="retention_days" type="number" min="0" max="3650" step="1" inputmode="numeric">
+      <span class="hint">0 = keep forever</span>
+    </div>
+    <p id="dream-status" class="hint" role="status" aria-live="polite"></p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="dream-now">Dream now</button>
+      <button type="submit" class="btn" id="dream-save">Save retention</button>
+      <button type="button" class="btn" id="dream-prune">Prune old days</button>
+      <button type="button" class="btn" id="dream-close">Close</button>
+    </menu>
+  </form>
+</dialog>
+
 <!-- ============ Boundary ============ -->
 <dialog id="dlg-boundary" class="dialog wide" aria-labelledby="boundary-h">
   <div class="dialog-body">
@@ -311,7 +337,7 @@
   </div>
 </dialog>
 
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=23"></script>
 <script>
 // Install as a home-screen app. The worker caches only the shell; /api, /ws and
 // /login always go to the network so the UI never shows stale assistant state.

@@ -16,6 +16,8 @@ sepian_defaults.py     DEFAULT_CONFIG + terminal command/category lists
 sepian_text.py         tool-call parsing, reasoning stripping, truncation,
                        vision checks, wire-format message conversion
 sepian_llm.py          streaming/non-streaming requests, server discovery
+ambient_journal.py     durable NDJSON journal of ignored ambient turns
+dream_replay.py        private dream prompt + model call for the replay
 sepian_audio.py        microphone enumeration, audio tool/device probing
 sepian_tts.py          visemes, TTSManager (edge/espeak), VoiceManager
                        (wake word, STT, barge-in)
@@ -493,3 +495,17 @@ Environment="OLLAMA_KEEP_ALIVE=24h"
 EOF
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
+
+## Dream journal and replay
+
+Ignored ambient turns are appended to
+`docs/ambient_journal/ambient-YYYY-MM-DD.jsonl`, separate from the chat log
+and ordinary recall. The web toolbar's `Dreams: N` button and Tk's
+`Dream Journal` menu show how many turns are waiting.
+
+`Dream now` replays up to 50 waiting turns through Adam's configured model.
+The resulting private, first-person dream is stored in
+`docs/ambient_journal/dreams.jsonl`; only after that write succeeds are the
+source entries marked in `dreamed.jsonl`. The count then drops. A failed or
+empty model response leaves every source turn pending. Dreams are never
+inserted into normal chat or recall.

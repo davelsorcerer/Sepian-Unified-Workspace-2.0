@@ -5,11 +5,11 @@
  * navigation is network-first so an updated UI lands as soon as it is served.
  * The one exception is being offline: then the last good shell is used.
  */
-const CACHE = "sepian-shell-v1";
+const CACHE = "sepian-shell-v23";
 const SHELL = [
   "/",
-  "/static/app.css",
-  "/static/app.js",
+  "/static/app.css?v=22",
+  "/static/app.js?v=23",
   "/static/manifest.webmanifest",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
