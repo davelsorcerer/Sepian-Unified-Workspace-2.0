@@ -4,7 +4,7 @@ A structural map of the Sepian ("Adam") codebase so you can make precise
 changes without full-file reads, plus the procedures, flows, and hard-won
 rules needed to work on it safely.
 
-**Last verified:** 2026-10-23 against build 0.91726
+**Last verified:** 2026-11-06 against build 0.91726
 (`sepianai.py` = 6,907 lines; every symbol index below was re-derived from
 the AST on that date, not hand-copied).
 
@@ -45,18 +45,20 @@ config/memory files on disk.
 | `sepianai.py` | Everything: CLI/GUI entry (`__main__` 6824), `SepianApp`, `VoiceManager`, `TTSManager`, `VisualHead`, LLM plumbing, approval UIs, chat UI, terminal pane, video pane. |
 | `prompts.py` | System prompt assembly; advertises plugin commands to the model (`plugin.get_commands()` at 280, 348). |
 | `llm_utils.py` | Shared message helpers: `parse_tool_calls`, `convert_messages_for_server`, `_truncate_messages_for_persistence`, `_trim_leading_non_user` — imported at `sepianai.py:43`. |
+| `memory.py` | Persistence: `append_chat_log()` (158) → `docs/chat_log/chat-YYYY-MM-DD.jsonl` (NDJSON, harness-only writer), curated `docs/notebook.md` + reserved "Don't Forget" section, the 4 memory tools via `MemoryPlugin`, embedding index (`docs/notebook_embeddings.npz`) for `--reindex`/`--recall`. |
 | `ambient_journal.py` | Durable NDJSON journal for ambient turns the Conversation Supervisor judged not addressed to Adam: `append_unanswered()` → `docs/ambient_journal/ambient-YYYY-MM-DD.jsonl`. `pending_entries()` skips keys in `dreamed.jsonl`; `mark_dreamed()` updates that marker only after `dream_replay` saves text to `dreams.jsonl`. `pending_count()`/`status()` drive the `DreamJournalPlugin` status view, and `prune()` enforces `ambient_journal_retention_days` (0 = forever). Separate from the chat log so normal recall never sees rejected side talk. |
 | `dream_replay.py` | Private dream prompt and model call: `build_user_message()` wraps journal fragments as untrusted ambient speech, and `generate_dream()` streams one first-person dream through the configured LLM. It never writes chat history or TTS. |
-| `memory.py` | Persistence: `append_chat_log()` (158) → `docs/chat_log/chat-YYYY-MM-DD.jsonl` (NDJSON, harness-only writer), curated `docs/notebook.md` + reserved "Don't Forget" section, the 4 memory tools via `MemoryPlugin`, embedding index (`docs/notebook_embeddings.npz`) for `--reindex`/`--recall`. |
 | `plugin_manager.py` | `PluginManager` (22): `register` (31), `load_from_directory` (51), `execute_command` (109), `load_config` (221). Persists `plugins/plugin_config.json`. |
 | `sepian_utils.py` | `install_alsa_silencer()` — quiets ALSA spam at startup. |
 | `sepian_link.py` / `sepian_link_client.py` | Local WSS link server (port 8085) + client; carries visemes/status to the remote head. |
 | `emotion_classifier.py` / `emotion_engine.py` / `emotions.py` / `mood_controller.py` | Mood vectors updated per turn. |
 | `stt_utils.py`, `neural_vad.py` | Transcription + Silero VAD helpers. |
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
-| `plugins/` | 24 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
-| `FireSepianHead/` | **Current head assets** (1380×752 wide frames) — see §5.4. |
+| `plugins/` | 30 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
+| `FireSepianHead/` | **Desktop Tk head assets** (1380×752 wide frames) — see §5.4. |
+| `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1024×1536 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
 | `AdamLegionApple/` | Legacy square head assets (1024×1024) — kept as automatic fallback. |
+| `sepianfacemood/` | Cosmetic stills and folder animations; `wave/` and `shrug/` are the portrait web body combos. See §5.4. |
 | `tests/` | Regression suites (see §4). |
 | `tools/` | UI automation helpers (`xclick.py`, `xtype.py`) — see §13. |
 | `docs/` | `notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
@@ -189,6 +191,10 @@ _send (4212)
   (re-entry loop, capped by `max_tool_calls_per_turn`).
 - Final path: empty-reply guard, thinking-fallback marker, append assistant
   turn, `_speak_reply` (4856) → TTS. `finally`: `_turn_active=False`.
+- `<internal>...</internal>` is a non-spoken channel: the stream splitter
+  renders it as an Internal transcript line, `split_internal_blocks` removes
+  it before `parse_tool_calls` and `_speak_reply`, and an internal-only turn
+  is saved to history but stays silent. Do not move this stripping after TTS.
 - **UI thread**: `_after` (3344) only puts `(fn, args)` on `_ui_queue`;
   `_pump_ui` (3331) drains it on the Tk thread; `_animate_head` (3348) ticks
   every 40 ms. Rules: never block the Tk thread; from worker threads touch
@@ -227,19 +233,93 @@ _send (4212)
 - Mode transitions: `_on_wake` (3973) → `COMMAND_RECORD`; a finished command
   → `WAKE_LOOP`; **`on_tts_event("end")` sets `ACTIVE_LISTEN`** (1604), so he
   listens again after speaking — that is normal, not a double-trigger.
+- **Conversation Supervisor (2026-11-07).** `VoiceManager._dispatch_command`
+  now passes a `direct` flag: one-shot commands, push-to-talk and web Talk are
+  direct; `ACTIVE_LISTEN` in ordinary conversation mode is ambient, while a
+  live call stays direct. `AppVoice._on_command` queues ambient turns off the
+  Tk thread, and `AppLLM._observe_conversation` calls
+  `Supervisor.observe_turn` to append a rolling map entry and decide whether
+  Adam was addressed. The addressee model reads the latest words against the
+  preceding turns and returns `likelihood` (0..1); the app answers only at or
+  above `supervisor_conversation_threshold` (0.45), with a slight lean toward
+  Adam on genuine ambiguity, so the verdict is "probably for Adam" or
+  "probably not" rather than a name match. The map
+  rides in each request as a private `CONVERSATION MAP` system-prompt block,
+  with the current probability first; a `no` never appends a user turn or
+  calls the model, and shows an Internal line instead. `_speak_reply` calls
+  `Supervisor.record_reply`, so Adam's half of the exchange is in the same
+  map. If the addressee model is unavailable, only a turn naming Adam or the
+  wake word gets through; everything else stays silent. Config:
+  `supervisor_conversation_enabled` (default true),
+  `supervisor_conversation_threshold` (0.45),
+  `supervisor_conversation_timeout_s` (8 s) and
+  `supervisor_conversation_turns` (12). The background whisper loop is still
+  entirely off the reply path.
 - **Barge-in is wake-word-only by design.** VAD speech must NEVER stop TTS.
   Push-to-talk is the guaranteed stop: `_interrupt` (4954) sets
   `cancel_event`, `tts.stop()`, resets status/head (incl. `end_tool_wait`).
-  Bound by `_bind_push_to_talk` (4880).
+  Bound by `_bind_push_to_talk` (4880). Both live switches must be on for
+  the AEC wake worker: either one going off makes queued checks inert.
 - **Echo guard** `_tts_spoken_text` (`plugins/aec_vad_plugin.py`) is the
   *sole* discriminator for wake-barge: recognised text matching recently-spoken
   TTS is ignored.
+- **Known-voice ID (2026-11-07).** `sepian_speaker.py` uses pyannote 3.4's
+  WeSpeaker 256-d embedding (`pyannote/wespeaker-voxceleb-resnet34-LM`) to
+  match a command against local profiles. `VoiceManager._identify_speaker`
+  runs on the captured command frames before Whisper and stores the result in
+  `last_speaker`. The loop passes a snapshot of that result with the
+  transcript (`_dispatch_command`); `_on_command` must not read
+  `last_speaker` later, because the next capture clears it at the top of
+  `_record_one_command` and a matched Alex becomes "speaker unavailable".
+  `AppVoice._on_command` maps a match to
+  `boundary.for_user(name)` and an explicit miss to
+  `boundary.for_unknown_speaker()` (per-turn only, source `turn` or
+  `voice_unknown` in `identity_state`/the web badge). The miss must not
+  fall back to `boundary_user`, or every unrecognized voice becomes David.
+  A recognized voice is also checked against a face seen within
+  `boundary_face_witness_s` (default 10 s). Matching names upgrade a
+  tentative voice match to `high`; a mismatch leaves the voice name and
+  confidence alone and records the face as a presence conflict. The voice
+  is authoritative for the turn because the face may belong to someone
+  else in frame. Evidence (face name, age, agreement) travels into the
+  speaker metadata and the `CURRENT SPEAKER` note.
+  `AppLLM._speaker_context_note()` then
+  appends a per-request `CURRENT SPEAKER: <name>` block to the system prompt,
+  and `_attach_speaker_metadata()` prefixes the latest user turn with
+  `[SPEAKER METADATA] {"name": ..., "source": ..., "current_turn": true}`.
+  The second copy is deliberate: older assistant turns that denied receiving
+  metadata, or a truncated system prompt, must not make Adam deny the
+  identity again. The tag is added to a copy of `msgs_to_send`, never to
+  `self.messages`. Typed turns clear the voice override. Profiles are
+  normalized embeddings in the
+  git-ignored `voice_profiles.json` (mode 0600); raw audio is never kept.
+  Enroll with `voice_enroll.py --name NAME --record 3`, and manage with
+  `--list`/`--remove`; `--wav` imports clean single-speaker clips. Config:
+  `voice_id_enabled` (default on), `voice_id_threshold` 0.50,
+  `voice_id_margin` 0.10, `voice_id_confirm_threshold` 0.72,
+  `voice_id_device` auto, `voice_profile_path`.
+  The live-mic calibration matters: 0.70 missed David's own turns, while
+  0.50 still kept Alex's profile well behind David on David's turns.
+  A match below 0.72 is *tentative*: the prompt calls it a hint and says
+  not to assert it, and an explicit first-person self-identification
+  (`I'm Alex`, `this is Alex speaking`) overrides a tentative voiceprint.
+  A second low-confidence band (0.35–0.50) accepts only when the
+  runner-up is at most 0.35; this recovers clear David turns in a noisy
+  room without naming a close Alex/David ambiguity.
+  An empty voice-ID result (clip too short, model unavailable, no
+  profiles) now goes to `for_unknown_speaker()` too; it must not inherit
+  the configured `boundary_user`.
+  pyannote 4.x is avoided because it requires torch >= 2.8; 3.4's
+  `use_auth_token` download path is bypassed with `hf_hub_download` and the
+  trusted official checkpoint is loaded with `weights_only=False` only for
+  that one scoped load. `tests/test_speaker_id.py` covers matching, margin,
+  persistence, and the no-profile path.
 - Three switches — **never conflate**:
   | Key | File | Meaning |
   |---|---|---|
-  | `barge_wake_check` | `plugins/plugin_config.json` → `AecVadPlugin.config` | The barge **kill switch**. |
-  | `barge_in_enabled` | app config | Voice-loop safety drain only. |
-  | `barge_mode` | app config | UI toggle `_toggle_barge_mode` (4971) — writes **app config only**. |
+  | `barge_wake_check` | `plugins/plugin_config.json` → `AecVadPlugin.config` | Effective wake-barge switch; the app sets it from `barge_mode` AND `barge_in_enabled`. |
+  | `barge_in_enabled` | app config | Master barge-in enable; off leaves any installed AEC wrapper inert. |
+  | `barge_mode` | app config | UI toggle `_toggle_barge_mode` (4971) — writes **app config only**; also required. |
 - **Voice auto-start quirk:** a successful init logs
   `[Sepian] Voice auto-start failed: Microphone ready …` — the wording is
   wrong but the parenthetical means it *succeeded*. Don't chase it.
@@ -251,8 +331,10 @@ _send (4212)
   (`sepianfacemood/*.png`) < `anim` (`sepianfacemood/<folder>/`) <
   `tool_anim` (chair1..7, opaque scene on top).
   The bottom face is an item id (`_layer_base`) so it can be swapped.
-- **Assets: `FireSepianHead/` (since 2026-10-23).** The set (18 files as of
-  2026-10-25), all authored on **one 1380×752 canvas** (wide, ≈1.835:1):
+- **Desktop assets: `FireSepianHead/` (since 2026-10-23).** The set (18
+  files as of 2026-10-25), all authored on **one 1380×752 canvas** (wide,
+  ≈1.835:1). This is the Tk/SepianLink head; the web app uses the portrait
+  `AdamBody/` set below when that folder exists:
   - `base.png` = full opaque frame; the viseme/blink files are transparent
     **full-head** overlays (33-40% opaque, bbox spans the canvas) that stack
     on base at **(0,0)** — no per-file offsets. `lookleft`/`lookright` are
@@ -304,20 +386,131 @@ _send (4212)
   last frame until `end_tool_wait`. `SepianApp._mood_only_calls` keeps
   face-mood-only tool rounds out of it — a real tool mixed in still
   triggers it.
+- **Web body: `AdamBody/` (portrait).** `FaceAssets`
+  (`sepian_web_app.py`) uses `AdamBody/base.png` when present; if it is
+  absent, the first `baseN.png` (`base1.png`/`base2.png`) is promoted to
+  the primary body so overlays still load. Missing `AdamBody/` falls back
+  to `FireSepianHead/` (then `AdamLegionApple/`). The primary is a
+  transparent 1024×1536 full-body RGBA frame; overlays whose aspect ratio
+  differs from it are deliberately skipped, so the old 1380×752
+  mood/viseme frames cannot paint a second body over the portrait art.
+  `base_variants` lists the primary plus every other same-aspect-ratio
+  `baseN.png`; `web/app.js` starts on the manifest primary, picks a
+  different one at the start of every chat turn, and swaps again on a
+  random 30–60 s idle timer when the head is IDLE and not speaking. This
+  guarantees at least one change per turn without rapid churn. The
+  full-body `breathing.png` plate is intentionally ignored: it is drawn in
+  `base.png`'s arms-out pose and would paint a second set of arms over
+  `base1`/`base2`. `turn_left.png` / `turn_right.png` are the far-zone head
+  frames. The browser stacks every frame at
+  `(0, 0)` in `#face-stack` (`web/index.html`); `#face-base` is the bottom
+  layer, and `#face-room` behind it shows the current room photo with
+  `object-fit: cover` (a portrait crop of the square room image).
+  `web/house.js` swaps that image when the house state changes, without
+  opening the House dialog.
+- **Portrait gaze (person detector).** `WebHead.set_gaze()` receives the
+  detector's five zones. `FaceAssets.GAZE_ASSETS` gives the middle zones
+  the eye-only overlays (`middleleft → eyes_left.png`,
+  `middleright → eyes_right.png`); `FaceAssets.HEAD_ASSETS` gives the far
+  zones the turned-head overlays (`left → turn_left.png`,
+  `right → turn_right.png`), and `center` shows the base eyes. The browser
+  paints the eye overlay at `#face-gaze` above `#face-base`, and the full
+  head at `#face-head` above blink / mouth: the turn art already
+  contains its own eyes and mouth, so the centered lip layers must not
+  paint over it. The project copy of `turn_left.png` has its translucent
+  white source matte removed (the original export is untouched). The
+  manifest still exposes full-frame `lookleft.png` / `lookright.png` as
+  base variants for legacy head art, but the portrait set uses the eye and
+  head-turn overlays.
+- **Portrait breathing plate retired.** `AdamBody/breathing.png` is a
+  full-body frame in `base.png`'s arms-out pose, not a face-only overlay.
+  The web face ignores it and exposes no `breath` field, so only one base
+  body is visible at a time. The file remains on disk for future use, but
+  it is not referenced by `web/index.html`, `web/app.js`, or `web/app.css`.
+- **Portrait blink.** `AdamBody/eyes_closed.png` supplies
+  `manifest.blink`; `web/app.js` toggles `#face-blink` for ~150 ms on its
+  random 2.6–5.2 s timer, except while speaking or under reduced motion.
+  Blink is above the eye-gaze layer, so the closed-eye art covers either
+  eye look; a far-zone head turn paints its own open eyes above it.
+- **Portrait lip sync.** The new `AdamBody/mouth-*.png` frames are
+  primary viseme art, mapped in `FaceAssets.VISEME_ASSETS`: AEI→open,
+  O→round, U→funnel, E→wide, F→fv, K/S→kg, L→l, M→closed, SH→funnel,
+  TH→open, R→round. The old `FireSepianHead` names remain fallbacks for
+  that board. `text_to_viseme_sequence()` emits these keys; the browser
+  draws `face-viseme` while speaking with a live viseme, and uses `M`
+  (mouth closed) as the resting overlay when not speaking. Mood images
+  are suppressed only for a live viseme, so they can still cover the
+  resting closed mouth. The mouth images are full portrait canvases, so
+  they align with `AdamBody/base.png` without offsets.
+- **Portrait sizing / 50-inch TV.** The server exposes `size` and the
+  browser sets `--face-w` / `--face-h`, so the stack keeps the art's 2:3
+  ratio at any width. `fitFullHead()` sizes the fullscreen character to the
+  viewport height minus the composer strip; `.face-stack` is the only
+  element that grows, so the head/body are shown at full display size
+  rather than as a small inset. The shell assets are versioned together
+  (`app.css`, `app.js`, `house.css`, `house.js` at `?v=19`) and the
+  service-worker cache is `sepian-shell-v19`; bump all of them when changing
+  the stage/room code, because `house.js` is cached separately and an old
+  copy leaves the room layer untouched (dark stage). Face-asset URLs also
+  include the source file's mtime and size, so replacing `base.png` behind
+  the same key does not leave the old image in a browser cache. The authenticated
+  index response is `Cache-Control: no-cache`, so a reload revalidates the
+  shell instead of pinning an older set of asset URLs.
+- **Wave base combo.** `sepianfacemood/wave/` contains `1-body.png`
+  (the full-body `bodywave` base), `2-wave-a.png`, `3-wave-b.png` and
+  `combo.json` (`{"mode": "base", "base": "1-body.png", "frames": 2}`).
+  `FaceAssets` records the folder in `manifest.base_anims` and the named
+  base in `manifest.combo_bases`; the browser paints that base once and
+  layers the two arm frames over it, so the torso and legs stay intact.
+  It defaults to 3 seconds (`WebHead.set_anim`), while ordinary folders
+  keep the 30-second default; when the timer ends it returns to the normal
+  body. The project copy of `3-wave-b.png` has its translucent white
+  source matte removed; the original in `Pictures/binaryadampics/` is
+  untouched.
+- **Shrug base combo.** `sepianfacemood/shrug/` contains one full-body
+  `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1}`). The
+  browser swaps the whole body for three seconds and returns to the normal
+  base. The earlier wide `shrug.png` stays as `shrug-desktop.png` for the
+  Tk head; the portrait web manifest rejects that board.
+- **Shocked still base.** `sepianfacemood/shocked/` contains one full-body
+  `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1,
+  "duration": 30, "still": true}`). It replaces the body for 30 seconds.
+  `FaceAssets` lists it in `manifest.combo_stills`; the browser then hides
+  the shared gaze, blink, viseme, turn, and mood layers while it is active,
+  because the hands-over-mouth pose is complete on its own. The idle body
+  swap is already paused for every base combo.
+- **Pointing base poses.** `sepianfacemood/leftpoint/`,
+  `centerpoint/`, and `rightpoint/` each contain one full-body
+  `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1,
+  "duration": 10, "viseme_offset": [...]}`). They replace the resting body
+  for 10 seconds with no arm animation, then return to the body that was
+  showing before. The web idle base-swap timer pauses while any base combo
+  is active, so a random resting body cannot change the pose underneath it.
+  `combo_viseme_offsets` carries `[57, 0]` for left and `[-132, 0]` for
+  right; the browser translates `face-viseme` by those source-board pixels,
+  keeping the moving mouth on the shifted face.
 - **Face moods**: every picture in `sepianfacemood/` is a cosmetic tool
   (`FaceMoodPlugin`: filename minus extension = command, optional
-  `{"duration": seconds}`, `clear` to reset, no approval). Drawn on the
+  `{"duration": seconds}`, `clear` to reset, no approval). Reloading the face art also
+  rebuilds the cached system prompt, so commands for newly copied pictures
+  are available without a restart. Drawn on the
   `mood` layer above everything but the chair, hidden only while a viseme
   is actually rendering so lip sync stays readable. In a mixed round
   `SepianApp._mood_calls_last()` reorders the calls so **every expression
   runs after every real tool** — the new face is the last thing the turn
   does before he answers (real-tool order is preserved; mood-only rounds
-  pass through untouched).
+  pass through untouched). On the portrait web board, a same-named
+  `AdamBody/<mood>.png` overrides the legacy wide mood for the browser
+  while keeping the command name; `wink` uses this so the Tk head keeps
+  `sepianfacemood/wink.png` (1380×752) and the web gets
+  `AdamBody/wink.png` (1024×1536).
 - **Folder animations**: any **subfolder** of `sepianfacemood/` is a
   frame-sequence tool — folder name = command, its pictures play one per
   `face_anim_frame_seconds` (0.75 s) in natural filename order
   (`turn2` < `turn10`), looping for `face_anim_duration` (30 s;
-  `duration: 0` = until `clear`). Shipped example: `sepianfacemood/turn/`
+  `duration: 0` = until `clear`); the portrait web `wave/` and `shrug/`
+  combos are the exceptions at 3 s unless `combo.json` sets a `duration`
+  (the point poses use 10 s). Shipped example: `sepianfacemood/turn/`
   (`turn1..3.png` = his head sweeping left → centre → right).
   Own `anim` layer directly above `mood` (same hide-while-speaking rule),
   below the chair. `_natural_key` / `_anim_key` normalise the names on
@@ -325,7 +518,14 @@ _send (4212)
   exclusive — whichever was called last wins** — and `clear` stops both.
   The fullscreen view scales every frame up-front and asks
   `head.anim_state()` for `(folder, frame index)` so both canvases show
-  the identical frame.
+  the identical frame. On the web, `FaceMoodPlugin.get_commands()` filters
+  its list against the loaded `FaceAssets` manifest, so the old wide
+  `turn/` folder and wide root moods are filtered out; a portrait override
+  such as `wink` is still advertised under its original command. The Tk
+  head has no manifest and keeps the original unfiltered list. Shipped
+  examples: `turn/` (Tk), `wave/` (portrait web base + arm overlays),
+  `shrug/` (portrait web single-frame base), and `leftpoint/`,
+  `centerpoint/`, `rightpoint/` (10 s held portrait base poses).
 - 40 ms loop `_animate_head` (3348) → `update_animation` (2381): `THINKING`
   shows the neutral face; `SPEAKING` steps the viseme sequence and forwards
   visemes over SepianLink; blink/gaze/expression expire on their own timers.
@@ -489,7 +689,19 @@ Errors found in previous documents (kept so they don't come back):
    (`SepianApp._set_person_mode` → `ManagerPlugin.set_mode`, persisted as
    `cfg["person_mode"]`) or call `manager:set_mode` / `manager:get_mode`.
    The monitor loop gates every wake side effect on
-   `get_mode() == "wake"`; gaze follows in **both** modes.
+   `get_mode() == "wake"`; gaze follows in **both** modes. The detector
+   now also runs local LBPH face recognition from `face_profiles/<name>/`
+   (enroll with `python plugins/person_detector.py --enroll NAME`), puts
+   `name`/`confidence` in `sepian_person_signal`, and exposes
+   `manager:who_is_here`. `face_identity.LocalFaceSignalProvider` feeds that
+   name to the Boundary Layer; no profiles means unknown, not a guess.
+   The provider also keeps a short face witness (10 s by default) so a
+   voice turn can use a face seen just before it; an explicit unknown face
+   clears the witness rather than lending the previous name.
+   The detector prefers `/dev/video2` and requests MJPG 640×480 because raw
+   YUYV on this camera only exposes 176×144, where Haar frequently lost the
+   face. Re-enroll after changing the camera format for the best LBPH
+   confidence.
 3. **The vault system is not wired in.** `memory_vaults/*` exist on disk but
    **zero code** references `memory_vaults`.
 4. **Write-safety claims were false.** The real writer (`write_notebook`) has
@@ -523,6 +735,8 @@ Errors found in previous documents (kept so they don't come back):
 - **Approvals**: one modal at a time, 90 s auto-deny, chat fallback exists.
 - **`_after` is positional-only** and is the *only* cross-thread UI path;
   `_after_result` is the only way back (return values).
+- **Internal notes never reach TTS.** `<internal>...</internal>` is split
+  out before tool parsing and speech; only the public reply is voiced.
 - **`_on_close` is a teardown chain**: xterm → `VideoCallPlugin.shutdown()` →
   `VirtualCamPlugin.shutdown()`. Any new subprocess-holding feature must hook
   in here or it outlives the window.
@@ -697,18 +911,22 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 |---|---|---|---|
 | `aec_vad_plugin.py` | `AecVadPlugin` (`NlmsAec` 44) | 195 | `aec_enable disable status set_mode set_delay set_converge calibrate test_device` |
 | `approved_shell_plugin.py` | `ApprovedShellPlugin` | 42 | `run_command list_approvals revoke_approvals set_sticky_window allowed_paths max_output_size` |
+| `app_launcher_plugin.py` | `AppLauncherPlugin` | 69 | `launch_app list_apps find_app` |
 | `avatar_plugin.py` | `AvatarPlugin` | 40 | `set_expression reset_expression` |
 | `calendar_plugin.py` | `CalendarPlugin` | 328 | `add list upcoming remove edit search today week month review default_tz` |
 | `camera_vision_plugin.py` | `CameraVisionPlugin` | 54 | `describe_camera ask_camera capture_frame get_camera_status toggle_preview` |
 | `datetime_plugin.py` | `DatetimePlugin` | 36 | — |
+| `system_diagnostics_plugin.py` | `SystemDiagnosticsPlugin` | 115 | `get_system_stats get_process_list check_plugin_health` |
 | `eva_approval_plugin.py` | `EvaApprovalPlugin` | 13 | `check_status update_trust_level` |
 | `eva_channel_plugin.py` | `EvaChannelPlugin` | 52 | `status last_message reply ack check_now` |
 | `firetv_plugin.py` | `FireTVPlugin` | 11 | `home power up down left right select back menu volume_* launch_* type connect disconnect` |
 | **`fullscreen_head_plugin.py`** | `FullscreenHeadPlugin` | 23 | `toggle_head_fullscreen` (see §10.1) |
 | `homeassistant_plugin.py` | `HomeAssistantPlugin` | 54 | `list_entities find_entity get_state turn_on turn_off` |
+| `wiz_plugin.py` | `WizPlugin` | 111 | `discover list_devices status turn_on turn_off toggle set_brightness set_color set_temp set_scene` |
 | `manager_plugin.py` | `ManagerPlugin` | 12 | — |
 | `map_plugin.py` | `MapPlugin` | 7 | `show hide` |
 | `pacman_plugin.py` | `PacmanPlugin` | 3 | — |
+| `responsibilities_plugin.py` | `ResponsibilitiesPlugin` | 76 | `open status add remind done wait` |
 | `satellite_audio_plugin.py` | `SatelliteAudioPlugin` | 12 | — |
 | `satellite_plugin.py` | `SatellitePlugin` | 20 | `open launch show` |
 | `section_reader_plugin.py` | `SectionReaderPlugin` | 156 | `read_section read_page head tail count_lines` |
@@ -719,7 +937,23 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 | **`virtual_cam_plugin.py`** | `VirtualCamPlugin` | 308 | `virtual_cam_status start_avatar_camera stop_avatar_camera start_virtual_audio stop_virtual_audio` |
 | `web_search_plugin.py` | `WebSearchPlugin` | 338 | `search fetch summarize_url news status backend max_results` |
 
+**Launcher behavior.** `AppLauncherPlugin` reads visible Desktop Entries from
+`$XDG_DATA_HOME/applications`, each `$XDG_DATA_DIRS/*/applications`, and any
+`desktop_dirs` listed in `plugins/plugin_config.json`. It supports
+`launch_app` (`app_name`, optional `uri`), `list_apps`, and `find_app`.
+`launch_app` uses `gio launch` first, then `gtk-launch`, then the desktop file's
+`Exec` line; it never passes a name through a shell. Names match display name,
+desktop id, executable, generic name, or keywords. Hidden/NoDisplay entries are
+skipped. Regression coverage lives in `tests/test_app_launcher_plugin.py`.
+
 ---
+
+> **Documentation is part of done.** Any code change — new files, plugins,
+> commands, config keys, behavior, tests, or an important fix — must update
+> this map in the same task. Keep the plugin/class index and command lists
+> accurate, add the behavior or gotcha a future agent needs, and update stale
+> line breadcrumbs you touched. Code is not finished until `sepianDNA.md`
+> describes it. Adam's system prompt carries the same rule.
 
 ## 12. Adding a new option (recipes)
 
