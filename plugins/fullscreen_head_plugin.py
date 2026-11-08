@@ -610,7 +610,7 @@ class FullscreenHeadPlugin(SepianPlugin):
                 pass
             # Mirror into the fullscreen label.
             try:
-                fs_status_var.set(f"Status: {text}")
+                fs_status_var.set(text)
             except Exception:
                 pass
 
