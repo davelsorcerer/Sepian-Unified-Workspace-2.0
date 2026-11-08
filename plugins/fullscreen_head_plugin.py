@@ -370,7 +370,7 @@ class FullscreenHeadPlugin(SepianPlugin):
             # Status label at the top — mirrors the app's status_label
             # (which is hidden because right_panel is gone). The label
             # gets updated whenever the main app calls _set_status.
-            self._fs_status_var = tk.StringVar(value="Status: Ready")
+            self._fs_status_var = tk.StringVar(value="Ready")
             try:
                 status_label = tk.Label(
                     top, textvariable=self._fs_status_var,
