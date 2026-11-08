@@ -14,6 +14,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sepian">
 <link rel="stylesheet" href="/static/app.css?v=22">
+<link rel="stylesheet" href="/static/house.css?v=19">
 </head>
 <body>
 <a class="skip-link" href="#msg">Skip to the message box</a>
@@ -26,13 +27,11 @@
   <p id="status" class="status" role="status" aria-live="polite">Status: connecting…</p>
 
   <nav class="toolbar" aria-label="Sepian controls">
-    <button type="button" id="btn-menu" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
-    <button type="button" id="btn-qs" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
-    <button type="button" id="btn-detector" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
-    <button type="button" id="btn-video" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
-    <button type="button" id="btn-mood" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
-    <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
-    <button type="button" id="btn-dreams" class="tb pending" data-count="none" aria-haspopup="dialog" aria-controls="dlg-dream-journal" title="Ignored ambient turns waiting to be dreamed">Dreams: 0</button>
+    <button type="button" id="btn-sys" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-sys">System</button>
+    <button type="button" id="btn-vis" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-vis">Vision</button>
+    <button type="button" id="btn-life" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-life">Life</button>
+    <button type="button" id="btn-soc" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-soc">Social</button>
+    <button type="button" id="btn-adm" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-adm">Admin</button>
   </nav>
 
   <div id="menu-main" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
@@ -116,14 +115,18 @@
     <p id="face-desc" class="sr-only">Sepian is idle and looking straight ahead.</p>
     <div class="face-wrap">
       <div id="face-stack" class="face-stack" role="img" aria-labelledby="face-title face-desc" hidden>
+        <img id="face-room" class="face-room" alt="" hidden>
+        <div class="face-shade" aria-hidden="true"></div>
         <img id="face-base" class="face-layer" alt="">
+        <img id="face-gaze" class="face-layer" alt="">
         <img id="face-blink" class="face-layer" alt="">
         <img id="face-viseme" class="face-layer" alt="">
+        <img id="face-head" class="face-layer" alt="">
         <img id="face-turn" class="face-layer" alt="">
         <img id="face-mood" class="face-layer" alt="">
         <img id="face-anim" class="face-layer" alt="">
       </div>
-      <p id="face-missing" class="face-missing" hidden>No head art found in <code>FireSepianHead/</code>, so there is nothing to draw. The text below still reports what Sepian is doing.</p>
+      <p id="face-missing" class="face-missing" hidden>No body art found in <code>AdamBody/</code> (or the fallback head set), so there is nothing to draw. The text below still reports what Sepian is doing.</p>
     </div>
     <div id="attachments" class="attachments" hidden>
       <h3 class="attach-h">Attached to the next message</h3>
@@ -143,7 +146,7 @@
         <span id="rec-status" class="rec-status" role="status" aria-live="assertive"></span>
         <button type="button" class="btn" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
         <button type="button" class="btn" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
-        <button type="button" class="btn" id="btn-barge" aria-pressed="true">Barge: On</button>
+        <button type="button" class="btn" id="btn-barge" aria-pressed="false" title="Barge-in state loads when connected.">Barge: Off</button>
         <button type="submit" class="btn primary" id="btn-send">Send</button>
         <button type="button" class="btn danger" id="btn-stop">Stop</button>
         <span id="conn" class="conn" role="status" aria-live="polite">Connecting…</span>
@@ -186,7 +189,111 @@
   </section>
 </main>
 
+<!-- ============ House ============ -->
+<dialog id="dlg-house" class="dialog wide" aria-labelledby="house-h">
+  <div class="dialog-body house-body">
+    <h2 id="house-h">Adam's house</h2>
+    <p id="house-status" class="hint" role="status" aria-live="polite">Loading…</p>
+    <div class="house-grid">
+      <div class="house-map-wrap">
+        <div id="house-map" class="house-map">
+          <img id="house-plan" class="house-plan" alt="Floor plan of Adam's house" hidden>
+          <div id="house-empty" class="house-empty">
+            <p>No floor plan yet.</p>
+            <p class="hint">Save yours as <code>house/floorplan.png</code> (or .jpg). Rooms work without it.</p>
+          </div>
+          <svg id="house-links" class="house-links" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div id="house-pins" class="house-pins"></div>
+          <img id="house-me" class="house-me" alt="Adam" src="/api/face/asset?k=base&w=64" hidden>
+        </div>
+      </div>
+      <div class="house-side">
+        <figure class="house-view">
+          <img id="house-view-img" alt="" hidden>
+          <div id="house-view-empty" class="house-view-empty">
+            <p id="house-view-title">Living room</p>
+            <p class="hint">No picture yet — drop one at <code id="house-view-file">house/rooms/living.jpg</code> or choose one in Edit layout.</p>
+          </div>
+          <figcaption id="house-view-caption" class="hint">No picture of this room yet</figcaption>
+        </figure>
+        <h3>Go to</h3>
+        <ul id="house-rooms" class="house-rooms"></ul>
+        <div class="house-tools">
+          <button type="button" class="btn small" id="house-edit" aria-pressed="false">Edit layout</button>
+          <span id="house-edit-hint" class="hint" hidden>Drag a pin to place it. Click two pins to link or unlink them. Shift-click a pin to remove it.</span>
+        </div>
+        <div class="house-tools" id="house-edit-actions" hidden>
+          <button type="button" class="btn small" id="house-add">Add room</button>
+          <button type="button" class="btn small primary" id="house-save">Save layout</button>
+          <button type="button" class="btn small" id="house-revert">Revert</button>
+        </div>
+        <div class="house-tools" id="house-picture-tools" hidden>
+          <label for="house-pic-room">Picture for</label>
+          <select id="house-pic-room"></select>
+          <select id="house-pic-file" aria-label="Room picture"></select>
+        </div>
+      </div>
+    </div>
+    <menu class="dialog-actions">
+      <button type="button" class="btn" id="house-close">Close</button>
+    </menu>
+  </div>
+</dialog>
+
 <div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
+
+<!-- ============ Responsibilities ============ -->
+<dialog id="dlg-responsibilities" class="dialog wide" aria-labelledby="resp-h">
+  <form id="resp-form" class="dialog-body">
+    <h2 id="resp-h">Responsibilities</h2>
+    <p class="hint">Fill in up to ten standing responsibilities for Adam. Empty fields are ignored. He sees them in every conversation and is checked hourly.</p>
+    <div id="resp-fields" class="resp-fields"></div>
+    <p id="resp-status" class="hint" role="status" aria-live="polite"></p>
+    <menu class="dialog-actions">
+      <button type="submit" class="btn primary" id="resp-save">Save responsibilities</button>
+      <button type="button" class="btn" id="resp-cancel">Cancel</button>
+    </menu>
+  </form>
+</dialog>
+
+<dialog id="dlg-resp-reminder" class="dialog wide" aria-labelledby="resp-rem-h">
+  <div class="dialog-body">
+    <h2 id="resp-rem-h">Responsibilities — hourly check</h2>
+    <p id="resp-rem-count" class="hint" role="status" aria-live="polite"></p>
+    <div id="resp-rem-list" class="resp-rem-list"></div>
+    <p id="resp-rem-status" class="hint" role="status" aria-live="polite"></p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="resp-done">Done selected</button>
+      <button type="button" class="btn" id="resp-wait">Wait 1 hour</button>
+      <button type="button" class="btn" id="resp-edit">Edit list</button>
+    </menu>
+  </div>
+</dialog>
+
+<dialog id="dlg-dream-journal" class="dialog" aria-labelledby="dream-h">
+  <form id="dream-form" class="dialog-body">
+    <h2 id="dream-h">Dream journal</h2>
+    <p id="dream-pending" class="dream-pending" role="status" aria-live="polite">No ignored ambient turns are waiting to be dreamed.</p>
+    <p id="dream-detail" class="hint">These are side conversations Adam heard and let pass. They stay separate from chat and normal recall.</p>
+    <p id="dream-error" class="warn" role="alert" hidden></p>
+    <div id="dream-last-wrap" class="dream-last" hidden>
+      <h3>Last dream</h3>
+      <p id="dream-last" class="dream-text"></p>
+    </div>
+    <label for="dream-retention">Keep journal days</label>
+    <div class="inline">
+      <input id="dream-retention" name="retention_days" type="number" min="0" max="3650" step="1" inputmode="numeric">
+      <span class="hint">0 = keep forever</span>
+    </div>
+    <p id="dream-status" class="hint" role="status" aria-live="polite"></p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn primary" id="dream-now">Dream now</button>
+      <button type="submit" class="btn" id="dream-save">Save retention</button>
+      <button type="button" class="btn" id="dream-prune">Prune old days</button>
+      <button type="button" class="btn" id="dream-close">Close</button>
+    </menu>
+  </form>
+</dialog>
 
 <!-- ============ Settings ============ -->
 <dialog id="dlg-settings" class="dialog wide" aria-labelledby="settings-h">
@@ -295,29 +402,16 @@
   </div>
 </dialog>
 
-<dialog id="dlg-dream-journal" class="dialog" aria-labelledby="dream-h">
-  <form id="dream-form" class="dialog-body">
-    <h2 id="dream-h">Dream journal</h2>
-    <p id="dream-pending" class="dream-pending" role="status" aria-live="polite">No ignored ambient turns are waiting to be dreamed.</p>
-    <p id="dream-detail" class="hint">These are side conversations Adam heard and let pass. They stay separate from chat and normal recall.</p>
-    <p id="dream-error" class="warn" role="alert" hidden></p>
-    <div id="dream-last-wrap" class="dream-last" hidden>
-      <h3>Last dream</h3>
-      <p id="dream-last" class="dream-text"></p>
-    </div>
-    <label for="dream-retention">Keep journal days</label>
-    <div class="inline">
-      <input id="dream-retention" name="retention_days" type="number" min="0" max="3650" step="1" inputmode="numeric">
-      <span class="hint">0 = keep forever</span>
-    </div>
-    <p id="dream-status" class="hint" role="status" aria-live="polite"></p>
+<!-- ============ Camera preview ============ -->
+<dialog id="dlg-camera" class="dialog wide" aria-labelledby="camera-h">
+  <div class="dialog-body">
+    <h2 id="camera-h">Camera preview</h2>
+    <p id="camera-note" class="hint">Live from the USB camera. Closing this dialog stops the preview and releases the camera.</p>
+    <img id="camera-stream" class="camera-stream" alt="Live camera preview">
     <menu class="dialog-actions">
-      <button type="button" class="btn primary" id="dream-now">Dream now</button>
-      <button type="submit" class="btn" id="dream-save">Save retention</button>
-      <button type="button" class="btn" id="dream-prune">Prune old days</button>
-      <button type="button" class="btn" id="dream-close">Close</button>
+      <button type="button" class="btn danger" id="camera-stop">Stop preview</button>
     </menu>
-  </form>
+  </div>
 </dialog>
 
 <!-- ============ Boundary ============ -->
@@ -338,6 +432,7 @@
 </dialog>
 
 <script src="/static/app.js?v=23"></script>
+<script src="/static/house.js?v=19"></script>
 <script>
 // Install as a home-screen app. The worker caches only the shell; /api, /ws and
 // /login always go to the network so the UI never shows stale assistant state.
