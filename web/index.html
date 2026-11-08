@@ -34,6 +34,33 @@
     <button type="button" id="btn-adm" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-adm">Admin</button>
   </nav>
 
+  <!-- Category Menus -->
+  <div id="menu-sys" class="menu" role="menu" aria-labelledby="btn-sys" hidden>
+    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
+    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
+    <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
+  </div>
+
+  <div id="menu-vis" class="menu" role="menu" aria-labelledby="btn-vis" hidden>
+    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
+    <button type="button" id="btn-camera" class="tb">Camera</button>
+  </div>
+
+  <div id="menu-life" class="menu" role="menu" aria-labelledby="btn-life" hidden>
+    <button type="button" id="btn-responsibilities" class="tb">Responsibilities</button>
+    <button type="button" id="btn-dreams" class="tb pending" data-count="none" aria-haspopup="dialog" aria-controls="dlg-dream-journal">Dreams: 0</button>
+    <button type="button" id="btn-house" class="tb" aria-haspopup="dialog" aria-controls="dlg-house">House</button>
+  </div>
+
+  <div id="menu-soc" class="menu" role="menu" aria-labelledby="btn-soc" hidden>
+    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
+    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
+  </div>
+
+  <div id="menu-adm" class="menu" role="menu" aria-labelledby="btn-adm" hidden>
+    <p class="hint">Admin tools coming soon</p>
+  </div>
+
   <div id="menu-main" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
     <button role="menuitem" type="button" data-action="test_connection">Test Connection</button>
     <button role="menuitem" type="button" data-action="test_model">Test Model</button>
