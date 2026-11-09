@@ -70,8 +70,57 @@ class DreamJournalPlugin(SepianPlugin):
                 "chat and recall; this menu shows how many are waiting and "
                 "can dream them into a separate store.")
 
-    def get_commands(self) -> list:
-        return ["open", "status", "retention", "prune", "dream", "dream_all"]
+    def dream_all(self, *args, **kwargs) -> Dict[str, Any]:
+        """Batch process all pending ambient fragments into dreams."""
+        if self._dreaming:
+            return {"ok": False, "error": "Already dreaming"}
+
+        def batch_worker():
+            with self._dream_lock:
+                self._dreaming = True
+            
+            try:
+                while True:
+                    count = ambient_journal.pending_count(self._cfg())
+                    if count == 0:
+                        break
+                    
+                    # We call the internal dream logic
+                    # Since start_dream handles its own thread, we need a way to 
+                    # run the core logic synchronously here in the worker thread.
+                    # I'll use the internal _run_dream method if it exists, 
+                    # or implement a synchronous call to dream_replay.
+                    self._run_dream_sync()
+            except Exception as e:
+                self._dream_error = str(e)
+            finally:
+                with self._dream_lock:
+                    self._dreaming = False
+                self._dream_thread = None
+
+        self._dream_thread = threading.Thread(target=batch_worker, daemon=True)
+        self._dream_thread.start()
+        return {"ok": True}
+
+    def _run_dream_sync(self) -> None:
+        """Synchronous wrapper for the dream generation process."""
+        try:
+            # This mimics the logic inside start_dream's thread
+            cfg = self._cfg()
+            entries = ambient_journal.get_pending(cfg)
+            if not entries:
+                return
+            
+            dream_text = dream_replay.generate_dream(self._app, entries)
+            ambient_journal.save_dream(cfg, dream_text, entries)
+            ambient_journal.mark_dreamed(cfg, entries)
+            
+            self._last_dream = {"text": dream_text}
+            self._dream_error = ""
+        except dream_replay.DreamCancelled:
+            self._dream_error = "Dream cancelled."
+        except Exception as e:
+            self._dream_error = str(e)
 
     def get_default_config(self) -> Dict[str, Any]:
         return {}
