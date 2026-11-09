@@ -538,6 +538,12 @@ class DreamJournalPlugin(SepianPlugin):
         if result.get("ok") is False:
             self._announce(result.get("error") or "could not start a dream")
 
+    def _menu_dream_all(self) -> None:
+        result = self.dream_all()
+        self._refresh_window()
+        if result.get("ok") is False:
+            self._announce(result.get("error") or "could not start batch dream")
+
     def _save_from_window(self) -> None:
         raw = self._window_days.get() if self._window_days else ""
         days = self._coerce_days(raw)
