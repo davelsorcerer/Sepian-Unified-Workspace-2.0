@@ -398,6 +398,7 @@ class DreamJournalPlugin(SepianPlugin):
         menu = tk.Menu(menubar, tearoff=0)
         menu.add_command(label="Status…", command=self._show_status_window)
         menu.add_command(label="Dream now", command=self._menu_dream)
+        menu.add_command(label="Dream all", command=self._menu_dream_all)
         menu.add_command(label="Retention…", command=self._ask_retention)
         menu.add_command(label="Prune old days", command=self._menu_prune)
         menubar.add_cascade(label="Dream Journal", menu=menu)
