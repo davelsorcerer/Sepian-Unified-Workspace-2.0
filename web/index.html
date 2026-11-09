@@ -36,13 +36,13 @@
 
   <!-- Category Menus -->
   <div id="menu-sys" class="menu" role="menu" aria-labelledby="btn-sys" hidden>
-    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
-    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
+    <button type="button" id="btn-menu" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
+    <button type="button" id="btn-qs" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
     <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
   </div>
 
   <div id="menu-vis" class="menu" role="menu" aria-labelledby="btn-vis" hidden>
-    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
+    <button type="button" id="btn-detector" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
     <button type="button" id="btn-camera" class="tb">Camera</button>
   </div>
 
@@ -53,8 +53,8 @@
   </div>
 
   <div id="menu-soc" class="menu" role="menu" aria-labelledby="btn-soc" hidden>
-    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
-    <button type="button" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
+    <button type="button" id="btn-video" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
+    <button type="button" id="btn-mood" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
   </div>
 
   <div id="menu-adm" class="menu" role="menu" aria-labelledby="btn-adm" hidden>
@@ -190,7 +190,7 @@
       <legend>Display</legend>
       <label><input type="checkbox" id="opt-speak" checked> Play replies aloud on this device</label>
       <label><input type="checkbox" id="opt-large"> Larger text</label>
-      <label><input type="checkbox" id="opt-contrast"> High contrast</label>
+      <label><input type="checkbox" id="opt-contrast" checked> High contrast</label>
       <label><input type="checkbox" id="opt-motion" checked> Animate the face</label>
     </fieldset>
     <p class="hint">Tip: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, <kbd>Esc</kbd> stops listening or closes a dialog, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> holds to talk.</p>
@@ -305,7 +305,12 @@
     <p id="dream-error" class="warn" role="alert" hidden></p>
     <div id="dream-last-wrap" class="dream-last" hidden>
       <h3>Last dream</h3>
+      <img id="dream-image" class="dream-image" alt="Image generated from the last dream" hidden>
       <p id="dream-last" class="dream-text"></p>
+      <div id="dream-reflection-wrap" hidden>
+        <h4>Reflection</h4>
+        <p id="dream-reflection" class="dream-text"></p>
+      </div>
     </div>
     <label for="dream-retention">Keep journal days</label>
     <div class="inline">
@@ -315,6 +320,7 @@
     <p id="dream-status" class="hint" role="status" aria-live="polite"></p>
     <menu class="dialog-actions">
       <button type="button" class="btn primary" id="dream-now">Dream now</button>
+      <button type="button" class="btn" id="dream-all">Dream all</button>
       <button type="submit" class="btn" id="dream-save">Save retention</button>
       <button type="button" class="btn" id="dream-prune">Prune old days</button>
       <button type="button" class="btn" id="dream-close">Close</button>
@@ -458,7 +464,7 @@
   </div>
 </dialog>
 
-<script src="/static/app.js?v=23"></script>
+<script src="/static/app.js?v=25"></script>
 <script src="/static/house.js?v=19"></script>
 <script>
 // Install as a home-screen app. The worker caches only the shell; /api, /ws and
