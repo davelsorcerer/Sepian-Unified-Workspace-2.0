@@ -474,7 +474,9 @@ class DreamJournalPlugin(SepianPlugin):
             buttons.grid(row=7, column=0, columnspan=2, sticky="e",
                          padx=14, pady=(10, 14))
             ttk.Button(buttons, text="Dream now",
-                       command=self._dream_from_window).pack(side="left")
+                       command=self._dream_from_window).pack(side="left", padx=5)
+            ttk.Button(buttons, text="Dream all",
+                       command=self._menu_dream_all).pack(side="left", padx=5)
             ttk.Button(buttons, text="Save retention",
                        command=self._save_from_window).pack(side="left",
                                                              padx=6)
