@@ -71,7 +71,7 @@ class DreamJournalPlugin(SepianPlugin):
                 "can dream them into a separate store.")
 
     def get_commands(self) -> list:
-        return ["open", "status", "retention", "prune", "dream"]
+        return ["open", "status", "retention", "prune", "dream", "dream_all"]
 
     def get_default_config(self) -> Dict[str, Any]:
         return {}
