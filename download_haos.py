@@ -1,14 +1,11 @@
 import urllib.request
-import json
 
-url = "https://api.github.com/repos/home-assistant/operating-system/releases/latest"
+url = "https://github.com/home-assistant/operating-system/releases/download/18.5/haos_generic-x86-64-18.5.img.xz"
+print(f"Downloading {url}...")
 req = urllib.request.Request(url, headers={"User-Agent": "Sepian"})
 try:
-    with urllib.request.urlopen(req) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    assets = data.get("assets", [])
-    print(f"Release tag: {data.get('tag_name')}")
-    for asset in assets:
-        print(asset.get("name"))
+    with urllib.request.urlopen(req) as resp, open("haos_generic-x86-64-18.5.img.xz", "wb") as out_file:
+        out_file.write(resp.read())
+    print("Download complete: haos_generic-x86-64-18.5.img.xz")
 except Exception as e:
-    print(f"Error: {e}")
+    print(f"Error downloading: {e}")
