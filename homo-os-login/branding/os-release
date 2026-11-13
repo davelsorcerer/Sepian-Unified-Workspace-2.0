@@ -1,0 +1,10 @@
+PRETTY_NAME="HoMo OS AI Enterprise Edition 6.6.6"
+NAME="HoMo OS"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+VERSION_CODENAME=trixie
+DEBIAN_VERSION_FULL="13.6"
+ID=debian
+ID_LIKE=debian
+HOMO_VERSION="6.6.6"
+HOMO_EDITION="AI Enterprise"

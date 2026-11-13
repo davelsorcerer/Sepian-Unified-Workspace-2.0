@@ -1,0 +1,50 @@
+/* HoMo OS greeter overrides, appended to GNOME Shell 48's theme CSS. */
+#lockDialogGroup {
+  background-color: #030305;
+  background-image: url("resource:///org/gnome/shell/theme/homo-login-background.png");
+  background-position: center center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+/* GDM bottom-aligns this box and uses the image's natural height.  The
+   transparent padding inside homo-logo.png raises the visible human mark
+   above the wordmark; the box itself does not need extra margin. */
+.login-dialog-logo-bin {
+  margin: 0;
+}
+
+.login-dialog-banner-view .login-dialog-banner {
+  color: #ffd7dc;
+  font-weight: 700;
+}
+
+.login-dialog .login-dialog-prompt-label {
+  color: #ffb5be;
+}
+
+.login-dialog .login-dialog-prompt-entry {
+  background-color: rgba(12, 4, 7, 0.90);
+  border: 1px solid rgba(255, 52, 74, 0.45);
+  border-radius: 10px;
+  color: #fff2f4;
+}
+
+.login-dialog .login-dialog-prompt-entry:focus {
+  border-color: #ff344a;
+  box-shadow: 0 0 0 2px rgba(255, 52, 74, 0.24);
+}
+
+.login-dialog-button.cancel-button,
+.login-dialog-button.switch-user-button,
+.login-dialog-button.login-dialog-session-list-button {
+  background-color: rgba(72, 8, 16, 0.72);
+  border: 1px solid rgba(255, 52, 74, 0.30);
+  color: #ffd7dc;
+}
+
+.login-dialog-not-listed-button {
+  background-color: rgba(18, 4, 7, 0.72);
+  border: 1px solid rgba(255, 52, 74, 0.28);
+  color: #ffd7dc;
+}

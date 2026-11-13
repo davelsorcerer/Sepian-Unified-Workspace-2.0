@@ -22,6 +22,7 @@
 
 # --- core: imported unconditionally on every start -------------------------
 aiohttp==3.14.3           # sepian_web.py
+psutil==7.2.2             # sepian_instances.py: Instances process manager
 numpy==2.5.3              # memory, emotion_classifier, neural_vad, sepian_tts
 requests==2.34.2          # memory.py:34; several plugins
 websocket-client==1.9.2   # `import websocket` in sepianai.py:61
@@ -36,6 +37,9 @@ PyAudio==0.2.14           # needs portaudio19-dev to build
 pygame==2.6.1
 openai-whisper==20250625  # ~2.5 GB once torch is resolved
 torch==2.7.1              # required by openai-whisper
+torchaudio==2.7.1         # must match torch; speaker embeddings
+pyannote.audio==3.4.0     # local known-voice embeddings (WeSpeaker)
+                          # requires `hf auth login` + accepted gated model terms
 edge-tts==7.3.1           # 7.2.8's WSS handshake was rejected by Microsoft
                           # (403 on the Sec-MS-GEC token); 7.3.1 signs it
 
@@ -44,6 +48,12 @@ opencv-contrib-python==5.0.0.93   # person_detector, camera_vision (import cv2)
 webrtcvad==2.0.10                 # aec_vad_plugin (voice activity detection)
 webrtc_audio_processing==0.1.3    # aec_vad_plugin (echo cancellation)
 python-xlib==0.33                 # video_call_plugin (trusted mouse events)
+yt-dlp==2026.10.26                # homo_tunes.py: YouTube search + MP3 cache
+
+# --- optional local image generation (SD 1.5, no API key) -----------------
+# The model itself is downloaded on first use and cached outside the tree.
+diffusers==0.42.1
+accelerate==1.15.0
 
 # --- development only, not needed to run ----------------------------------
 # py-spy==0.4.2

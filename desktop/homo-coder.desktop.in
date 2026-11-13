@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo Coder
+GenericName=Code Editor
+Comment=Sepian's code and file editor
+Exec="@PROJECT_DIR@/launch_homo_coder.sh"
+Path=@PROJECT_DIR@
+Icon=homo-coder
+Terminal=false
+Categories=Development;TextEditor;
+Keywords=HoMo;Sepian;code;editor;text;file;coder;
+StartupNotify=true
+StartupWMClass=HoMoCoder
+X-GNOME-UsesNotifications=true

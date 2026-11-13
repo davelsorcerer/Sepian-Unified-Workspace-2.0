@@ -12,7 +12,10 @@ its extension is the command the model calls:
 
 Every SUBFOLDER of it is an animation tool instead: its pictures play as
 a sequence, one frame per 0.75 s, looping, for 30 seconds by default.
-Frames are taken in natural filename order, so this
+A folder with combo.json is a base-swapping combo (the portrait web
+`wave/` and `shrug/`): the browser replaces the body, or paints its
+frames over a named `base`, and defaults to a 3-second run unless the
+combo names its own `duration`. Frames are taken in natural filename order, so this
 
     sepianfacemood/turn/turn1.png
     sepianfacemood/turn/turn2.png
@@ -32,6 +35,7 @@ Behaviour notes:
     actually speaking so lip sync stays readable.
 """
 
+import json
 import os
 import re
 
@@ -78,7 +82,8 @@ class FaceMoodPlugin(SepianPlugin):
     def get_description(self):
         return ("Cosmetic facial expressions: each command is a picture in "
                 "sepianfacemood/ (filename = tool name) or a subfolder "
-                "there, whose pictures play as a looping animation.")
+                "there, whose pictures play as an animation; a one-frame "
+                "base combo holds a still body pose.")
 
     # ------------------------------------------------------------------
     # Discovery
@@ -138,10 +143,56 @@ class FaceMoodPlugin(SepianPlugin):
                 anims.append(key)
         return sorted(anims, key=_natural_key)
 
+    def _anim_combo(self, stem):
+        """Return the combo.json dict for a subfolder tool, or {}."""
+        folder = self._mood_dir()
+        try:
+            entries = os.listdir(folder)
+        except OSError:
+            return {}
+        for name in entries:
+            path = os.path.join(folder, name)
+            if not os.path.isdir(path) or _anim_key(name) != stem:
+                continue
+            try:
+                with open(os.path.join(path, "combo.json"),
+                          "r", encoding="utf-8") as f:
+                    combo = json.load(f)
+            except (OSError, ValueError):
+                return {}
+            return combo if isinstance(combo, dict) else {}
+        return {}
+
+    def _anim_default_duration(self, stem):
+        """A combo's own hold time, used when the caller omits duration."""
+        try:
+            seconds = float(self._anim_combo(stem).get("duration"))
+        except (TypeError, ValueError):
+            return None
+        return seconds if seconds > 0 else None
+
     def get_commands(self):
-        """One command per picture, one per animation folder, plus `clear`."""
+        """One command per picture, one per animation folder, plus `clear`.
+
+        When the display exposes a FaceAssets manifest (the web app), keep
+        only art that display can actually draw. The Tk head has no such
+        manifest and keeps the original unfiltered list.
+        """
         moods = self._list_moods()
         anims = self._list_anims()
+        head = getattr(self.app, "head", None) if self.app else None
+        assets = getattr(head, "face_assets", None)
+        if assets is not None:
+            try:
+                manifest = assets.manifest
+                valid = {str(k).lower()
+                         for k in (manifest.get("moods") or {})}
+                valid |= {str(k).lower()
+                          for k in (manifest.get("anims") or {})}
+            except Exception:
+                valid = set()
+            moods = [m for m in moods if m.lower() in valid]
+            anims = [a for a in anims if a.lower() in valid]
         return moods + anims + (["clear"] if (moods or anims) else [])
 
     # ------------------------------------------------------------------
@@ -156,7 +207,7 @@ class FaceMoodPlugin(SepianPlugin):
 
         moods = self._list_moods()
         anims = self._list_anims()
-        available = moods + anims + ["clear"]
+        available = self.get_commands()
 
         cmd = str(command or "").strip()
         if not cmd:
@@ -177,16 +228,24 @@ class FaceMoodPlugin(SepianPlugin):
                     "available": available}
 
         # A subfolder = a frame sequence: plays one frame per 0.75s,
-        # looping, for `duration` seconds (default 30).
+        # looping, for `duration` seconds (default 30). A combo.json
+        # duration gives a base pose its own default hold.
         if stem in anims:
             duration = args.get("duration", args.get("seconds"))
+            if duration in (None, ""):
+                duration = self._anim_default_duration(stem)
             if not head.set_anim(stem, duration):
                 return {"ok": False,
                         "error": f"'{stem}' is not loaded by the head",
                         "available": available}
+            counter = getattr(head, "anim_frame_count", None)
+            try:
+                frame_count = (counter(stem) if callable(counter) else
+                               len(getattr(head, "anim_images", {}).get(stem, [])))
+            except Exception:
+                frame_count = 0
             return {"ok": True, "animation": stem,
-                    "frames": len(getattr(head, "anim_images",
-                                          {}).get(stem, [])),
+                    "frames": frame_count,
                     "duration": duration if duration not in (None, "")
                     else None,
                     "available": available}

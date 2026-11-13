@@ -75,6 +75,30 @@ b4, _ = fresh(cfg={"boundary_user": ""})
 check(b4.identify("david") == "david" and b4.cfg["boundary_user"] == "david",
       "identify() writes back to cfg for persistence")
 
+print("Boundary Layer: an unmatched voice does not become David")
+
+b, _ = fresh(cfg={"boundary_user": "david", "boundary_enabled": True,
+                  "boundary_require_identity": True})
+b.for_unknown_speaker()
+check(b.resolve_speaker() == "",
+      "an explicit voice miss does not fall back to the configured user")
+check(b.identity_state() == ("voice_unknown", ""),
+      "identity_state reports the voice miss")
+status, _ = b.gate("hello")
+check(status == "IDENTITY_REQUIRED",
+      "an unmatched voice does not inherit David's identity", status)
+b.face_provider = lambda: "Eva"
+check(b.identity_state() == ("face", "Eva"),
+      "a recognized face still outranks a voice miss")
+b.face_provider = None
+b.clear_speaker()
+check(b.identity_state() == ("named", "david"),
+      "clearing a voice miss restores the typed identity")
+b.for_unknown_speaker()
+b.for_user("David")
+check(b.identity_state() == ("turn", "David"),
+      "a voice match replaces the miss")
+
 print("Boundary Layer: the refusal itself")
 
 # NOTE: a refusal is sticky for the day by design, so every probe below
@@ -264,7 +288,8 @@ except Exception as e:
 
 print("Boundary Layer: face recognition hook (the Xeon, later)")
 
-from face_identity import FaceIdentityProvider, provider_from_config
+from face_identity import (FaceIdentityProvider, LocalFaceSignalProvider,
+                           provider_from_config)
 
 p = FaceIdentityProvider(url="")
 check(p() is None and not p.enabled, "no URL -> provider is off, returns None")
@@ -278,12 +303,80 @@ p()                                              # should be circuit-broken
 second = time.time() - t0
 check(second < first, f"failures back off instead of re-hitting the socket ({first:.2f}s -> {second:.4f}s)")
 
-check(provider_from_config({}) is None, "no boundary_face_url in cfg -> no provider")
-check(provider_from_config({"boundary_face_url": ""}) is None,
-      "empty boundary_face_url -> no provider")
+local = provider_from_config({})
+check(isinstance(local, LocalFaceSignalProvider),
+      "no remote URL -> local detector provider")
+check(provider_from_config({"boundary_face_url": ""}) is not None,
+      "empty remote URL still enables the local provider")
+check(provider_from_config({"boundary_local_face_enabled": False}) is None,
+      "local provider can be disabled")
+local_cfg = provider_from_config({"boundary_face_signal_file": "/tmp/signal",
+                                  "boundary_face_max_age_s": 1.5})
+check(local_cfg.path == "/tmp/signal" and local_cfg.max_age == 1.5,
+      "local signal path and freshness are read from cfg")
 check(provider_from_config({"boundary_face_url": "http://x",
                             "boundary_face_camera": 2}).camera == 2,
       "camera index is read from cfg")
+
+print("Boundary Layer: voice and face corroborate without merging")
+
+
+class _Witness:
+    def __init__(self, name, confidence=0.8, age_s=0.4):
+        self.observation = ({"name": name, "confidence": confidence,
+                             "age_s": age_s} if name else None)
+        self.window = None
+
+    def recent(self, max_age_s=10.0):
+        self.window = max_age_s
+        return self.observation
+
+    def __call__(self):
+        return self.observation["name"] if self.observation else None
+
+
+witness = _Witness("David")
+b, _ = fresh(cfg={"boundary_user": "david", "boundary_face_witness_s": 10})
+b.face_provider = witness
+b.for_user("David", confidence="tentative")
+evidence = b.speaker_evidence()
+check(b.speaker_confidence() == "high",
+      "matching face upgrades a tentative voice to high")
+check(evidence.get("agreement") == "match"
+      and evidence.get("corroborated") is True
+      and evidence.get("face", {}).get("name") == "David",
+      "voice/face agreement is recorded as evidence", evidence)
+check(b.identity_state() == ("turn", "David"),
+      "the voice remains the speaker source")
+
+b, _ = fresh(cfg={"boundary_user": "david"})
+b.face_provider = _Witness("Alex")
+b.for_user("David", confidence="tentative")
+evidence = b.speaker_evidence()
+check(b.speaker_confidence() == "tentative",
+      "a mismatching face does not raise voice confidence")
+check(evidence.get("agreement") == "mismatch"
+      and evidence.get("corroborated") is False
+      and evidence.get("face", {}).get("name") == "Alex",
+      "a mismatch is recorded without transferring identity", evidence)
+check(b.resolve_speaker() == "David" and b.identity_state() == ("turn", "David"),
+      "a mismatching face never overrides the recognized voice")
+
+b, _ = fresh(cfg={"boundary_user": "david"})
+b.face_provider = _Witness(None)
+b.for_user("David", confidence="tentative")
+check(b.speaker_confidence() == "tentative"
+      and b.speaker_evidence() == {},
+      "no face means no corroboration")
+b.clear_speaker()
+check(b.speaker_evidence() == {}, "clearing a turn clears face evidence")
+
+witness = _Witness("David")
+b, _ = fresh(cfg={"boundary_user": "david", "boundary_face_witness_s": 4})
+b.face_provider = witness
+b.for_user("David", confidence="tentative")
+check(witness.window == 4.0,
+      "the witness window is configurable", witness.window)
 
 # a recognized face outranks the typed name
 b, _ = fresh(cfg={"boundary_user": "david"})

@@ -78,6 +78,45 @@ class TtsEchoGuardTest(unittest.TestCase):
         self.assertEqual(voice.get_mode(), VoiceManager.ACTIVE_LISTEN)
         self.assertIsNotNone(voice._active_idle_start)
 
+    # ---- command capture must not cross the TTS boundary ----
+    def test_capture_started_before_tts_is_aborted_when_tts_begins(self):
+        """The recorded bug: a capture was already running when the reply
+        began, and its buffer was sent as a command. That starts a new
+        query, which stops TTS and answers words taken from the reply.
+        Starting TTS must invalidate that capture."""
+        voice = bare_voice()
+        voice._stop_event = threading.Event()
+        voice._sample_rate = 16000
+        voice._chunk = 800
+        voice._energy_threshold = 700
+        voice._pause_threshold = 1.0
+        voice._phrase_time_limit_cmd = 12
+        # Playback starts right after the recorder announces itself.
+        voice.callbacks["on_status"] = lambda _msg: voice._tts_active.set()
+        voice._transcribe_frames = lambda _frames: self.fail(
+            "TTS-era audio was sent to Whisper")
+        voice._current_frames = [b"the"]
+
+        self.assertIsNone(voice._record_one_command())
+        self.assertEqual(voice._current_frames, [])
+
+    def test_late_command_is_rejected_at_dispatch_during_tts(self):
+        """A race may still deliver text after playback begins. It must
+        never reach the boundary gate or start a query."""
+        from sepian_app_voice import AppVoice
+
+        app = object.__new__(AppVoice)
+        app.voice = bare_voice()
+        app.voice._tts_active.set()
+        app._turn_active = False
+        app._boundary_gate = lambda _text: self.fail(
+            "TTS-era transcript reached the boundary gate")
+        app.messages = []
+
+        app._on_command("The")
+
+        self.assertEqual(app.messages, [])
+
 
 if __name__ == "__main__":
     unittest.main()

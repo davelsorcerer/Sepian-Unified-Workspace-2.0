@@ -35,7 +35,11 @@ MAX_TEXT = 400
 MAX_SPEAKER = 80
 MAX_FIELD = 240
 MAX_DREAM_TEXT = 8000
+MAX_REFLECTION_TEXT = 5000
+MAX_IMAGE_PATH = 600
 MAX_DREAM_ENTRIES = 50
+# A bounded read for live context (the Supervisor), not an unbounded dump.
+MAX_CONTEXT_ENTRIES = 80
 DREAMED_FILE = "dreamed.jsonl"
 DREAMS_FILE = "dreams.jsonl"
 
@@ -221,6 +225,46 @@ def pending_entries(cfg: Optional[Dict[str, Any]],
     except (TypeError, ValueError):
         limit = MAX_DREAM_ENTRIES
     return entries[-limit:]
+
+
+def recent_entries(cfg: Optional[Dict[str, Any]],
+                   max_entries: int = MAX_CONTEXT_ENTRIES
+                   ) -> List[Dict[str, Any]]:
+    """Return the most recent retained side-conversation entries.
+
+    Unlike :func:`pending_entries`, this includes entries already replayed
+    in a dream.  The Supervisor needs the whole recent side-conversation
+    map to judge context; dreams must not erase the context that made a
+    later turn relevant.  This is read-only: it never marks or mutates a
+    journal entry.  The result is bounded so a long retention window cannot
+    grow every prompt without limit.
+    """
+    if not enabled(cfg):
+        return []
+    entries: List[Dict[str, Any]] = []
+    with _LOCK:
+        for path in journal_files(cfg):
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    for line in handle:
+                        line = line.strip()
+                        if not line:
+                            continue
+                        try:
+                            item = json.loads(line)
+                        except (TypeError, ValueError):
+                            continue
+                        if (isinstance(item, dict)
+                                and _one_line(item.get("text"), MAX_TEXT)):
+                            entries.append(item)
+            except Exception:
+                continue
+    try:
+        limit = max(1, int(max_entries))
+    except (TypeError, ValueError):
+        limit = MAX_CONTEXT_ENTRIES
+    return entries[-limit:]
+
 
 def status(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Small, JSON-safe summary for the status view."""
@@ -430,10 +474,53 @@ def mark_dreamed(cfg: Optional[Dict[str, Any]],
     return len(new_keys)
 
 
+def _dream_image_meta(image: Any) -> Dict[str, Any]:
+    """Keep only JSON-safe image details supplied by the image plugin."""
+    if not isinstance(image, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for key, limit in (("path", MAX_IMAGE_PATH),
+                       ("image_path", MAX_IMAGE_PATH),
+                       ("prompt", 1000),
+                       ("provider", 80),
+                       ("model", 120),
+                       ("caption", 500)):
+        value = _one_line(image.get(key), limit)
+        if value:
+            out[key] = value
+    for key in ("width", "height", "seed"):
+        try:
+            out[key] = int(image.get(key))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _dream_notebook_meta(result: Any) -> Dict[str, Any]:
+    """Keep the notebook result small and useful in the dream record."""
+    if not isinstance(result, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    if "ok" in result:
+        out["ok"] = bool(result.get("ok"))
+    for key in ("section", "error", "message"):
+        value = _one_line(result.get(key), 600)
+        if value:
+            out[key] = value
+    return out
+
+
 def append_dream(cfg: Optional[Dict[str, Any]], text: Any, *,
-                 entry_count: int = 0,
+                 entry_count: int = 0, image: Any = None,
+                 reflection: Any = "", notebook: Any = None,
                  when: Optional[datetime] = None) -> Optional[str]:
-    """Store one dream separately from chat and ambient entries."""
+    """Store one complete dream separately from chat and ambient entries.
+
+    `image` is the image plugin's result dict, `reflection` is the model's
+    reflection on that image, and `notebook` records whether the notebook
+    write succeeded. Existing callers that only pass dream text remain
+    valid.
+    """
     body = _one_line(text, MAX_DREAM_TEXT)
     if not body:
         return None
@@ -445,6 +532,15 @@ def append_dream(cfg: Optional[Dict[str, Any]], text: Any, *,
         "text": body,
         "entries": max(0, int(entry_count or 0)),
     }
+    reflection_text = _one_line(reflection, MAX_REFLECTION_TEXT)
+    if reflection_text:
+        record["reflection"] = reflection_text
+    image_meta = _dream_image_meta(image)
+    if image_meta:
+        record["image"] = image_meta
+    notebook_meta = _dream_notebook_meta(notebook)
+    if notebook_meta:
+        record["notebook"] = notebook_meta
     try:
         path = dream_path(cfg)
         path.parent.mkdir(parents=True, exist_ok=True)

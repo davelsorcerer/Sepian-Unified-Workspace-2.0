@@ -38,11 +38,33 @@ BASE_PERSONA_PROMPT = (
     "is."
 )
 
+MESSAGE_TIME_PROMPT = (
+    "TIMESTAMPS: Message times belong to the chat UI and are not part "
+    "of the conversation text. A private current-time note is supplied "
+    "in the system context. Never add a date, clock time, or bracketed "
+    "timestamp to a reply unless David explicitly asks what time or date "
+    "it is. Never begin a reply with timestamp metadata."
+)
+
+INTERNAL_OUTPUT_PROMPT = (
+    "\n\nINTERNAL OUTPUT (NOT SPOKEN): You can keep a private thought "
+    "by wrapping it in <internal>...</internal>. The transcript shows "
+    "it on an Internal line, but it is never sent to text-to-speech, so "
+    "the user does not hear it. Use this for a brief note to yourself "
+    "when you need to think without saying it out loud — for example, "
+    "whether a remark was actually addressed to you, what you noticed, "
+    "or what you intend to do next. Words meant for the user belong "
+    "outside the tags. Never put tool calls inside an internal block. "
+    "If a turn is only an internal thought, stay silent."
+)
+
 TOOL_FORMAT_PROMPT = (
     "TOOL USE (IMPORTANT): When you need to call a tool, emit EXACTLY "
     "this block format with no other text inside the tags. One block "
     "per call. The tag name is the literal string 'tool_call' (with a "
     "single opening angle bracket and a single closing angle bracket). "
+    "Use exactly ONE opening <tool_call> and ONE closing </tool_call> per "
+    "call. Never nest, double, or repeat the tags. "
     "Inside the tags, place a single JSON object with these keys:\n"
     "  - 'tool'    (or 'plugin'): the plugin name as listed below "
     "(e.g. 'ApprovedShellPlugin')\n"
@@ -50,10 +72,10 @@ TOOL_FORMAT_PROMPT = (
     "(e.g. 'run_command')\n"
     "  - 'args'                : an object of arguments (use {} if none)\n"
     "Example:\n"
-    "<\u200btool_call>\n"
+    "<tool_call>\n"
     '{"tool": "ApprovedShellPlugin", "command": "run_command", '
     '"args": {"cmd": "ls /tmp"}}\n'
-    "</\u200btool_call>\n"
+    "</tool_call>\n"
     "\n"
     "CRITICAL: Saying 'I need to call X' or 'Let me call X' in plain "
     "prose does NOT call X. Talking about a tool call, even inside a "
@@ -66,36 +88,39 @@ TOOL_FORMAT_PROMPT = (
 )
 
 HOME_ASSISTANT_ROUTING_PROMPT = (
-    "HOME ASSISTANT SMART-HOME RULES: For anything involving lighting, "
-    "smart plugs, switches, scenes, scripts, input booleans, climate, "
-    "fans, or other Home Assistant entities, use the HomeAssistantPlugin "
-    "tool instead of shell commands. The HomeAssistantPlugin is the "
-    "correct plugin for commands like turn_on, turn_off, toggle, "
-    "set_brightness, set_color, set_temp, call_service, find_entity, "
-    "and get_state.\n"
+    "HOME ASSISTANT SMART-HOME RULES: HomeAssistantPlugin controls "
+    "entities exposed by a Home Assistant instance. For Home Assistant "
+    "lighting, smart plugs, switches, scenes, scripts, input booleans, "
+    "climate, fans, or other Home Assistant entities, use the "
+    "HomeAssistantPlugin tool instead of shell commands. Do NOT route a "
+    "WiZ bulb or plug through Home Assistant; use WizPlugin directly, "
+    "because WiZ works locally without Home Assistant. The "
+    "HomeAssistantPlugin is the correct plugin for commands like turn_on, "
+    "turn_off, toggle, set_brightness, set_color, set_temp, call_service, "
+    "find_entity, and get_state.\n"
     "Examples:\n"
-    "- Turn off a light: <\u200btool_call>{\"tool\": "
+    "- Turn off a light: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"turn_off\", "
-    "\"args\": {\"entity_id\": \"light.light_2\"}}</\u200btool_call>\n"
-    "- Turn on a light: <\u200btool_call>{\"tool\": "
+    "\"args\": {\"entity_id\": \"light.light_2\"}}</tool_call>\n"
+    "- Turn on a light: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"turn_on\", "
-    "\"args\": {\"entity_id\": \"light.kitchen\"}}</\u200btool_call>\n"
-    "- Dim a light: <\u200btool_call>{\"tool\": "
+    "\"args\": {\"entity_id\": \"light.kitchen\"}}</tool_call>\n"
+    "- Dim a light: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"set_brightness\", "
     "\"args\": {\"entity_id\": \"light.living_room\", "
-    "\"percent\": 40}}</\u200btool_call>\n"
-    "- Toggle a switch: <\u200btool_call>{\"tool\": "
+    "\"percent\": 40}}</tool_call>\n"
+    "- Toggle a switch: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"toggle\", "
-    "\"args\": {\"entity_id\": \"switch.fan\"}}</\u200btool_call>\n"
-    "- Run a scene: <\u200btool_call>{\"tool\": "
+    "\"args\": {\"entity_id\": \"switch.fan\"}}</tool_call>\n"
+    "- Run a scene: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"call_service\", "
     "\"args\": {\"service\": \"scene.turn_on\", "
-    "\"entity_id\": \"scene.morning\"}}</\u200btool_call>\n"
-    "- Set thermostat target temperature: <\u200btool_call>{\"tool\": "
+    "\"entity_id\": \"scene.morning\"}}</tool_call>\n"
+    "- Set thermostat target temperature: <tool_call>{\"tool\": "
     "\"HomeAssistantPlugin\", \"command\": \"call_service\", "
     "\"args\": {\"service\": \"climate.set_temperature\", "
     "\"entity_id\": \"climate.living_room\", "
-    "\"service_data\": {\"temperature\": 22}}}</\u200btool_call>\n"
+    "\"service_data\": {\"temperature\": 22}}}</tool_call>\n"
     "- If the user names a room or friendly name instead of an entity_id, "
     "first call find_entity with a query like {\"query\": "
     "\"living room\", \"domain\": \"light\"} and then use the "
@@ -104,6 +129,269 @@ HOME_ASSISTANT_ROUTING_PROMPT = (
     "what you would run. If a tool exists for the task, call it. If you "
     "are unsure, ask the user first."
 )
+
+
+def wiz_smart_prompt(plugins):
+    """Paragraph describing the direct-to-device WiZ tools, if loaded.
+
+    WiZ devices are deliberately not sent through Home Assistant. Without
+    this paragraph the generic plugin example shows only an empty-args
+    discover call, which does not teach the model how to target a bulb.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "WizPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "turn_on" not in commands:
+            return None
+        return (
+            "\n\nWIZ SMART DEVICES (LOCAL, NO HOME ASSISTANT):\n"
+            "WizPlugin controls WiZ bulbs and plugs directly over the LAN "
+            "using UDP. Use it whenever the user mentions WiZ, or names a "
+            "light or plug that is configured in WizPlugin. Never use "
+            "HomeAssistantPlugin for a WiZ device.\n"
+            "Commands: discover, list_devices, status, turn_on, turn_off, "
+            "toggle, set_brightness, set_color, set_temp, set_scene.\n"
+            "Pass the device name or IP in args.device. Use args.device="
+            "\"all\" to control every known WiZ device. If nothing is "
+            "configured, call discover first and use a name or IP from the "
+            "result. Example calls:\n"
+            "- Find devices: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"discover\", \"args\": {}}</tool_call>\n"
+            "- Turn on a lamp: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"turn_on\", \"args\": {\"device\": "
+            "\"Living room lamp\"}}</tool_call>\n"
+            "- Turn off a plug: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"turn_off\", \"args\": {\"device\": "
+            "\"Desk plug\"}}</tool_call>\n"
+            "- Dim a light: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"set_brightness\", \"args\": {\"device\": "
+            "\"Living room lamp\", \"percent\": 40}}</tool_call>\n"
+            "- Set colour: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"set_color\", \"args\": {\"device\": "
+            "\"Living room lamp\", \"color\": \"blue\"}}</tool_call>\n"
+            "- Set white temperature: <tool_call>{\"tool\": "
+            "\"WizPlugin\", \"command\": \"set_temp\", \"args\": "
+            "{\"device\": \"Living room lamp\", \"kelvin\": 3000}}"
+            "</tool_call>\n"
+            "- Set a scene: <tool_call>{\"tool\": \"WizPlugin\", "
+            "\"command\": \"set_scene\", \"args\": {\"device\": "
+            "\"Living room lamp\", \"scene\": \"Sunset\"}}"
+            "</tool_call>\n"
+            "Only claim a device changed after the call returns ok=true. "
+            "If it fails, report the error and the device name/IP."
+        )
+    return None
+
+
+def homo_coder_prompt(plugins):
+    """Paragraph describing Adam's approval-gated HoMo Coder file opener."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HomoCoderPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "open_file" not in commands:
+            return None
+        return (
+            "\n\nHOMO CODER:\n"
+            "HomoCoderPlugin opens HoMo Coder at a file in the user's home "
+            "folder. Text files are editable; images and other binaries are "
+            "shown as read-only previews. When the user asks to open or edit "
+            "a file in HoMo Coder, call HomoCoderPlugin.open_file with "
+            "args.path. Every "
+            "request shows an approval dialog; never claim the editor opened "
+            "unless the tool returns ok=true. Use an absolute path when you "
+            "know it, or a path relative to home. Do NOT use SelfDevPlugin, "
+            "ApprovedShellPlugin or DesktopInputPlugin to open the editor.\n"
+            "Example: <tool_call>{\"tool\": \"HomoCoderPlugin\", "
+            "\"command\": \"open_file\", \"args\": "
+            "{\"path\": \"~/project/example.py\"}}</tool_call>\n"
+            "If the file is outside home or does not exist, report the error "
+            "instead of guessing another path.\n"
+        )
+    return None
+
+
+def homo_vision_prompt(plugins):
+    """Paragraph describing Adam's approval-gated HoMo Vision player."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HomoVisionPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "open_media" not in commands:
+            return None
+        return (
+            "\n\nHOMO VISION:\n"
+            "HomoVisionPlugin opens HoMo Vision, Adam's media player, at an "
+            "audio, video or image file inside the user's home folder. When "
+            "the user asks to play, watch or listen to media in HoMo Vision, "
+            "call HomoVisionPlugin.open_media with args.path. Every request "
+            "shows an approval dialog; never claim playback started unless "
+            "the tool returns ok=true. Use an absolute path when you know it, "
+            "or a path relative to home. Do NOT use SelfDevPlugin, "
+            "ApprovedShellPlugin or DesktopInputPlugin to open media.\n"
+            "Example: <tool_call>{\"tool\": \"HomoVisionPlugin\", "
+            "\"command\": \"open_media\", \"args\": "
+            "{\"path\": \"~/Videos/example.mp4\"}}</tool_call>\n"
+            "If the file is outside home, does not exist, or is not audio, "
+            "video or an image, report the error instead of guessing.\n"
+        )
+    return None
+
+
+def homo_tunes_prompt(plugins):
+    """Paragraph describing Adam's approval-gated HoMo Tunes music player."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HomoTunesPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "play_song" not in commands:
+            return None
+        return (
+            "\n\nHOMO TUNES:\n"
+            "HomoTunesPlugin searches the internet for a song and opens HoMo "
+            "Tunes at it. When the user asks to play a song, or asks you to "
+            "find music in HoMo Tunes, call HomoTunesPlugin.play_song with "
+            "args.query set to the song and artist. Do NOT use MusicPlugin "
+            "radio commands, SelfDevPlugin, ApprovedShellPlugin or "
+            "DesktopInputPlugin for this. Every request shows an approval "
+            "dialog with the track it found; never claim the song is playing "
+            "unless the tool returns ok=true. YouTube results play in full; "
+            "iTunes results are 30-second previews, so mention that if the "
+            "result says preview.\n"
+            "Example: <tool_call>{\"tool\": \"HomoTunesPlugin\", "
+            "\"command\": \"play_song\", \"args\": "
+            "{\"query\": \"Daft Punk Get Lucky\"}}</tool_call>\n"
+        )
+    return None
+
+
+def desktop_input_prompt(plugins):
+    """Paragraph describing the approval-gated desktop input plugin.
+
+    Commands are advertised automatically, but a generic empty-args example
+    would teach the model to click without a target. This block gives it the
+    screenshot -> find_target -> click workflow and makes the approval rule
+    explicit.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "DesktopInputPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if not {"click", "find_target", "screenshot"}.issubset(commands):
+            return None
+        return (
+            "\n\nDESKTOP INPUT (real mouse and keyboard, approval-gated):\n"
+            "DesktopInputPlugin can see the local screen and operate the "
+            "mouse and keyboard. Use it when the user asks you to click, "
+            "type, press a key, scroll, or work a visible desktop app.\n"
+            "- Screenshot: call screenshot when you need to inspect the "
+            "desktop. It returns a saved image path and the screen size; "
+            "a multimodal main model also receives the image on its next "
+            "turn.\n"
+            "- Find a target: call find_target with the user's description, "
+            "for example {\"target\": \"the Save button\"}. It captures a "
+            "screenshot and asks the configured vision model for screen "
+            "coordinates; when the main model is multimodal, that is the "
+            "model used.\n"
+            "- Click a target: click accepts a natural-language target "
+            "directly; it resolves the target, asks for approval, then "
+            "clicks. You may pass x and y instead when the location is "
+            "already known. Optional args: button (left/right/middle), "
+            "clicks (1 or 2).\n"
+            "- Type into the focused window: type with {\"text\": \"...\"}. "
+            "Click the field first.\n"
+            "- Key presses: key with {\"key\": \"enter\"} or "
+            "{\"key\": \"ctrl+c\"}; hotkey is an alias.\n"
+            "- Scroll: scroll with {\"amount\": 3} (positive is down).\n"
+            "- Pointer actions (click, move, scroll) may run without a "
+            "dialog when a fresh trusted face is recognized. Typing and "
+            "key presses always ask through the "
+            "existing approval dialog. A denied or failed action did not "
+            "happen; never claim success unless the tool returned ok=true.\n"
+            "- If find_target cannot identify the target, take no guessing "
+            "click. Tell the user what was not found.\n"
+            "Example target click: <tool_call>"
+            "{\"tool\": \"DesktopInputPlugin\", \"command\": "
+            "\"click\", \"args\": {\"target\": \"the Save button\"}}"
+            "</tool_call>"
+        )
+    return None
+
+
+def app_launcher_prompt(plugins):
+    """Paragraph describing the local desktop application launcher."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "AppLauncherPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "launch_app" not in commands:
+            return None
+        return (
+            "\n\nLOCAL APPLICATION LAUNCHER:\n"
+            "AppLauncherPlugin opens installed desktop applications. When the "
+            "user asks you to open, launch, or start a local application, use "
+            "launch_app with args.app_name. Do NOT use ApprovedShellPlugin or "
+            "a terminal command to launch a GUI app. If you are unsure of the "
+            "exact name, call list_apps or find_app first. Examples:\n"
+            "- Open Firefox: <tool_call>{\"tool\": "
+            "\"AppLauncherPlugin\", \"command\": \"launch_app\", "
+            "\"args\": {\"app_name\": \"Firefox\"}}</tool_call>\n"
+            "- Find an application: <tool_call>{\"tool\": "
+            "\"AppLauncherPlugin\", \"command\": \"find_app\", "
+            "\"args\": {\"query\": \"browser\"}}</tool_call>\n"
+            "Only say an application was opened after the tool returns "
+            "ok=true. If it fails, report the error instead of claiming success."
+        )
+    return None
+
+
+def homo_browser_prompt(plugins):
+    """Paragraph describing Adam's HoMo Browser URL-opening tool."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HomoBrowserPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "open_url" not in commands:
+            return None
+        return (
+            "\n\nHOMO BROWSER:\n"
+            "HomoBrowserPlugin opens the standalone HoMo Browser app at a "
+            "website the user asks for. When the user says to open, launch, "
+            "or show HoMo Browser at a site, call HomoBrowserPlugin.open_url "
+            "with args.url. Use a full http(s) address or a bare domain; a "
+            "phrase becomes a DuckDuckGo search inside HoMo. Do NOT use "
+            "AppLauncherPlugin or ApprovedShellPlugin for this.\n"
+            "Example: <tool_call>{\"tool\": \"HomoBrowserPlugin\", "
+            "\"command\": \"open_url\", \"args\": "
+            "{\"url\": \"https://example.com\"}}</tool_call>\n"
+            "Only say the browser was opened after open_url returns "
+            "ok=true. If it fails, report the error instead of claiming "
+            "success."
+        )
+    return None
+
 
 # The memory-tools paragraph is also referenced from memory.py for the
 # backward-compat import. Keep it self-contained here.
@@ -151,21 +439,21 @@ MEMORY_TOOLS_PROMPT = (
     "[since, until]. Each element may be 'YYYY-MM-DD' or the sentinel "
     "'today' / 'yesterday'. Overrides since/until if both are given.\n"
     "Examples:\n"
-    "- Today's log: <\u200btool_call>\n"
+    "- Today's log: <tool_call>\n"
     "{\"tool\": \"MemoryPlugin\", \"command\": \"grep_log\", "
     "\"args\": {\"pattern\": \"\", \"date_range\": "
     "[\"today\", \"today\"]}}\n"
-    "</\u200btool_call>\n"
-    "- A specific day: <\u200btool_call>\n"
+    "</tool_call>\n"
+    "- A specific day: <tool_call>\n"
     "{\"tool\": \"MemoryPlugin\", \"command\": \"grep_log\", "
     "\"args\": {\"pattern\": \"\", \"since\": \"2026-08-22\", "
     "\"until\": \"2026-08-22\"}}\n"
-    "</\u200btool_call>\n"
-    "- Search by pattern over the last week: <\u200btool_call>\n"
+    "</tool_call>\n"
+    "- Search by pattern over the last week: <tool_call>\n"
     "{\"tool\": \"MemoryPlugin\", \"command\": \"grep_log\", "
     "\"args\": {\"pattern\": \"alarm|reminder\", "
     "\"date_range\": [\"yesterday\", \"today\"]}}\n"
-    "</\u200btool_call>\n"
+    "</tool_call>\n"
     "\n"
     "recall ARGUMENTS:\n"
     "  - query (str, required): the cue to match against section tags "
@@ -183,6 +471,40 @@ MEMORY_TOOLS_PROMPT = (
     "add_dont_forget for anything that isn't a load-bearing user "
     "instruction \u2014 the Don't Forget section is reserved for facts "
     "the user has explicitly asked you to remember."
+)
+
+
+CODEBASE_TESTING_PROMPT = (
+    "\n\nCODEBASE TESTING RULE — ALWAYS:\n"
+    "You are responsible for testing your own code, not just writing it. "
+    "Before changing code, use SelfDevPlugin.list_tests to find the tests "
+    "that cover the files you will touch. After every approved code edit, "
+    "run the narrowest relevant test with SelfDevPlugin.run_test and pass "
+    'args {"test": "<name from list_tests>"}. Use the exact test name '
+    "returned by list_tests; do not guess a filename or invent a test. "
+    "If no test covers the change, add a focused test under tests/ in the "
+    "same task, then run it. A change is not complete until run_test returns "
+    "ok=true and exit_code=0. If a test fails, read its stdout/stderr, fix "
+    "the cause, and rerun it; never weaken, skip, or delete a test just to "
+    "make it pass. For changes that touch shared runtime code, also run the "
+    "relevant core/feature suites. Report the exact test names and results, "
+    "and update sepianDNA.md in the same task. Only claim tests passed if "
+    "SelfDevPlugin.run_test returned ok=true."
+)
+
+
+CODEBASE_DOCUMENTATION_PROMPT = (
+    "\n\nCODEBASE DOCUMENTATION RULE \u2014 ALWAYS:\n"
+    "sepianDNA.md is the authoritative map of this repository. Whenever "
+    "you change code, plugins, commands, configuration, behavior, or tests, "
+    "you MUST update sepianDNA.md in the same task. Update the relevant "
+    "plugin/class index, command lists, architecture notes, config guidance, "
+    "line breadcrumbs, and gotchas. Use SelfDevPlugin.propose_edit or "
+    "write_file (with approval) for the documentation edit; do not leave "
+    "documentation for the user or a later turn. A code change is not "
+    "complete until the map matches it. If you cannot update the docs, say "
+    "so explicitly and do not claim the change is complete. Only say the "
+    "docs are updated after the write returns ok=true."
 )
 
 
@@ -228,9 +550,16 @@ def dev_workflow_prompt(cfg):
         "    blocked by the shell plugin.\n"
         "  - 'Run a shell command, build, install, git, system ops'\n"
         "    -> ApprovedShellPlugin.run_command (with approval).\n"
-        "  - 'Run a test' -> SelfDevPlugin.run_test (with approval).\n"
-        "  - 'Control smart-home / TV / lights' -> HomeAssistantPlugin,\n"
-        "    FireTVPlugin (no approval needed; safe operations).\n"
+        "  - 'Find tests' -> SelfDevPlugin.list_tests (read-only). It "
+        "returns the exact test names to pass to run_test.\n"
+        "  - 'Run a test' -> SelfDevPlugin.run_test with args "
+        "{\"test\": \"<name from list_tests>\"} (with approval). "
+        "The legacy cmd form still exists for non-test commands. Never "
+        "claim a test passed without ok=true.\n"
+        "  - 'Control smart-home / TV / lights' -> WizPlugin for WiZ\n"
+        "    bulbs and plugs (no Home Assistant needed), HomeAssistantPlugin\n"
+        "    for Home Assistant entities, FireTVPlugin for the TV (no\n"
+        "    approval needed; safe operations).\n"
         "HARD RULE \u2014 NEVER use ApprovedShellPlugin.run_command to\n"
         "WRITE or APPEND to a file. Shell redirects (>, >>), tee,\n"
         "and any command whose only purpose is to write a file are\n"
@@ -253,7 +582,7 @@ def dev_workflow_prompt(cfg):
         "new commit sha (or why it was skipped). Do not run git commit "
         "yourself for these edits, and never run git push.\n"
         "  2. Call the matching tool with EXACTLY one well-formed\n"
-        "     <\u200btool_call>...</\u200btool_call> block. Include a 'rationale'.\n"
+        "     <tool_call>...</tool_call> block. Include a 'rationale'.\n"
         "  3. The plugin opens a single Approve/Deny modal and BLOCKS\n"
         "     until the user clicks. If approved, the edit is applied\n"
         "     before the tool returns. If denied, the tool returns\n"
@@ -298,50 +627,160 @@ def example_tool_calls_prompt(plugins, dev_mode):
         if plugin.name == "SelfDevPlugin":
             lines.append(
                 f"- {plugin.name}.write_file (preferred for plain file "
-                f"writes): <\u200btool_call>\n{{\"tool\": "
+                f"writes): <tool_call>\n{{\"tool\": "
                 f"\"{plugin.name}\", \"command\": \"write_file\", "
                 f"\"args\": {{\"path\": \"/path/to/story.txt\", "
                 f"\"content\": \"full file contents\", "
-                f"\"rationale\": \"why\"}}}}\n</\u200btool_call>"
+                f"\"rationale\": \"why\"}}}}\n</tool_call>"
             )
             lines.append(
                 f"- {plugin.name}.propose_edit (edit existing file): "
-                f"<\u200btool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"propose_edit\", \"args\": {{\"path\": "
                 f"\"/path/to/file.py\", \"old_text\": \"unique block\", "
                 f"\"new_text\": \"replacement block\", "
-                f"\"rationale\": \"why\"}}}}\n</\u200btool_call>"
+                f"\"rationale\": \"why\"}}}}\n</tool_call>"
             )
             lines.append(
                 f"- {plugin.name}.propose_edit (create NEW file): "
-                f"<\u200btool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"propose_edit\", \"args\": {{\"path\": "
                 f"\"/path/to/newfile.txt\", \"old_text\": \"\", "
                 f"\"new_text\": \"full file contents\", "
                 f"\"rationale\": \"why\", "
-                f"\"create_if_missing\": true}}}}\n</\u200btool_call>"
+                f"\"create_if_missing\": true}}}}\n</tool_call>"
             )
             lines.append(
-                f"- {plugin.name}.read_file (investigate): <\u200btool_call>"
+                f"- {plugin.name}.read_file (investigate): <tool_call>"
                 f"\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"read_file\", \"args\": {{\"path\": "
-                f"\"/path/to/file.py\"}}}}\n</\u200btool_call>"
+                f"\"/path/to/file.py\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.list_tests (find tests): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"list_tests\", \"args\": {{}}}}\n"
+                f"</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.run_test (run a discovered test): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"run_test\", \"args\": "
+                f"{{\"test\": \"test_head_turn\"}}}}\n"
+                f"</tool_call>"
             )
         elif plugin.name == "ApprovedShellPlugin":
             # Make it explicit that run_command is for SHELL COMMANDS,
             # not for writing files.
             lines.append(
                 f"- {plugin.name}.run_command (shell op, NOT a file write): "
-                f"<\u200btool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"run_command\", \"args\": {{\"cmd\": "
                 f"\"git status\", \"reason\": \"check repo state\"}}}}"
-                f"\n</\u200btool_call>"
+                f"\n</tool_call>"
             )
             lines.append(
-                f"- {plugin.name}.list_approvals: <\u200btool_call>"
+                f"- {plugin.name}.list_approvals: <tool_call>"
                 f"\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"list_approvals\", \"args\": {{}}}}"
-                f"\n</\u200btool_call>"
+                f"\n</tool_call>"
+            )
+        elif plugin.name == "AppLauncherPlugin":
+            lines.append(
+                f"- {plugin.name}.launch_app (open an installed desktop "
+                f"application): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"launch_app\", "
+                f"\"args\": {{\"app_name\": \"Firefox\"}}}}\n"
+                f"</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.find_app (find an application by name): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"find_app\", \"args\": "
+                f"{{\"query\": \"browser\"}}}}\n</tool_call>"
+            )
+        elif plugin.name == "HomoBrowserPlugin":
+            lines.append(
+                f"- {plugin.name}.open_url (open HoMo Browser at a site): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"open_url\", \"args\": "
+                f"{{\"url\": \"https://example.com\"}}}}\n"
+                f"</tool_call>"
+            )
+        elif plugin.name == "HomoCoderPlugin":
+            lines.append(
+                f"- {plugin.name}.open_file (open a file in HoMo Coder; "
+                f"text is editable, binaries are read-only, with approval): "
+                f"<tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"open_file\", "
+                f"\"args\": {{\"path\": \"~/project/example.py\"}}}}\n"
+                f"</tool_call>"
+            )
+        elif plugin.name == "HousePlugin":
+            # Walking is a tool call with a room name; the generic
+            # `args: {}` example would teach a call that cannot work.
+            lines.append(
+                f"- {plugin.name}.go (walk to a room): <tool_call>"
+                f"\n{{\"tool\": \"{plugin.name}\", \"command\": \"go\", "
+                f"\"args\": {{\"room\": \"Kitchen\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.where (where you are): <tool_call>"
+                f"\n{{\"tool\": \"{plugin.name}\", \"command\": \"where\", "
+                f"\"args\": {{}}}}\n</tool_call>"
+            )
+        elif plugin.name == "CameraVisionPlugin":
+            # A snapshot is the command that puts a live camera image in
+            # the chat; without an example the model tends to call only
+            # describe_camera and the picture never appears.
+            lines.append(
+                f"- {plugin.name}.send_snapshot (take a still, show it in "
+                f"chat, and attach it to your next turn so you can see it): "
+                f"<tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"send_snapshot\", "
+                f"\"args\": {{}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.describe_camera (ask what the camera "
+                f"sees): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"describe_camera\", "
+                f"\"args\": {{}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.resume (turn camera vision back on after "
+                f"image generation paused it): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"resume\", "
+                f"\"args\": {{}}}}\n</tool_call>"
+            )
+        elif plugin.name == "ImageGenerationPlugin":
+            # The generic `args: {}` example would teach a call that can
+            # only fail, so show the required prompt and useful dimensions.
+            lines.append(
+                f"- {plugin.name}.generate (create a new picture): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"generate\", \"args\": {{\"prompt\": "
+                f"\"a red fox in a snowy forest, soft morning light\", "
+                f"\"width\": 1024, \"height\": 1024}}}}\n</tool_call>"
+            )
+        elif plugin.name == "WizPlugin":
+            lines.append(
+                f"- {plugin.name}.discover (find WiZ devices on the LAN): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"discover\", \"args\": {{}}}}\n"
+                f"</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.turn_on (switch a WiZ light or plug on): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"turn_on\", \"args\": {{\"device\": "
+                f"\"Living room lamp\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.set_brightness (dim a WiZ light): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"set_brightness\", \"args\": "
+                f"{{\"device\": \"Living room lamp\", \"percent\": 40}}}}\n"
+                f"</tool_call>"
             )
         elif plugin.name == "FaceMoodPlugin":
             # Cosmetic expression tools: one command per picture in
@@ -352,23 +791,23 @@ def example_tool_calls_prompt(plugins, dev_mode):
             if _moods:
                 lines.append(
                     f"- {plugin.name}.{_moods[0]} (change your face — "
-                    f"cosmetic, no side effects): <​tool_call>\n{{\"tool\": "
+                    f"cosmetic, no side effects): <tool_call>\n{{\"tool\": "
                     f"\"{plugin.name}\", \"command\": \"{_moods[0]}\", "
                     f"\"args\": {{\"duration\": 30, \"rationale\": \"why "
-                    f"you look that way\"}}}}\n</​tool_call>"
+                    f"you look that way\"}}}}\n</tool_call>"
                 )
                 lines.append(
                     f"- {plugin.name}.clear (normal face again): "
-                    "<​tool_call>\n{\"tool\": "
+                    "<tool_call>\n{\"tool\": "
                     f"\"{plugin.name}\", \"command\": \"clear\", "
-                    "\"args\": {}}\n</​tool_call>"
+                    "\"args\": {}}\n</tool_call>"
                 )
         else:
             lines.append(
-                f"- {plugin.name}.{pcmds[0]}: <\u200btool_call>"
+                f"- {plugin.name}.{pcmds[0]}: <tool_call>"
                 f"\n{{\"tool\": \"{plugin.name}\", "
                 f"\"command\": \"{pcmds[0]}\", \"args\": {{}}}}"
-                f"\n</\u200btool_call>"
+                f"\n</tool_call>"
             )
     return "\n".join(lines) if len(lines) > 1 else ""
 
@@ -391,21 +830,81 @@ def face_mood_prompt(plugins):
             return None
         # A subfolder is a frame sequence; a picture is a still.
         try:
-            anims = list(plugin._list_anims())
+            anims = [a for a in plugin._list_anims() if a in commands]
         except Exception:
             anims = []
         stills = [c for c in commands if c not in anims]
-        sample = (stills or commands)[0]
+        sample = "wave" if "wave" in commands else (stills or commands)[0]
         names = ", ".join(commands)
         anim_line = ""
         if anims:
             anim_line = (
                 "- Animation commands: " + ", ".join(anims) + ". Each one "
                 "is a FOLDER of pictures in sepianfacemood/; calling it "
-                "plays those frames in name order, one every 0.75 seconds, "
-                "looping for 30 seconds (args: {\"duration\": seconds} to "
-                "change the length, 0 = until cleared).\n"
+                "plays those frames in name order, one every 0.75 seconds. "
+                "Normal folders loop for 30 seconds; a base combo such as "
+                "`wave` or `shrug` replaces his body for one short run. "
+                "Args: {\"duration\": seconds} changes the length; 0 means "
+                "until cleared. A one-frame base combo is a held body "
+                "pose, not a moving sequence; it stays still for its "
+                "combo.json duration.\n"
             )
+        wave_line = ""
+        if "wave" in commands:
+            wave_line = (
+                "- `wave` uses the full-body bodywave base with two arm "
+                "overlays (wave A → wave B). Use it for greetings and "
+                "goodbyes; it returns to the normal body after 3 seconds "
+                "by default.\n"
+            )
+        shrug_line = ""
+        if "shrug" in commands:
+            shrug_line = (
+                "- `shrug` is a single-frame body combo: both hands raised, "
+                "held for 3 seconds, then back to the normal body.\n"
+            )
+        bow_line = ""
+        if "bow" in commands:
+            bow_line = (
+                "- `bow` is a two-frame full-body bow: standing (A) then "
+                "kneeling (B), played once for 1.5 seconds, then back to "
+                "the normal body. Use it for a formal greeting or goodbye.\n"
+            )
+        shake_line = ""
+        if "shakehead" in commands:
+            shake_line = (
+                "- `shakehead` is a head-turn no gesture: left, base, "
+                "right, base, left, base over 4.2 seconds while the body "
+                "stays in place. Use it when refusing or disagreeing.\n"
+            )
+        slap_line = ""
+        if "slap" in commands:
+            slap_line = (
+                "- `slap` is a three-frame self-slap: frames 1 and 2 play "
+                "once, then frame 3 is held for 3 seconds. Use it for a "
+                "comic self-rebuke or a 'snap out of it' beat.\n"
+            )
+        laugh_line = ""
+        if "laugh" in commands:
+            laugh_line = (
+                "- `laugh` is a six-frame full-body laugh: frames 1 and 2 "
+                "alternate three times (1, 2, 1, 2, 1, 2) over 4.2 "
+                "seconds, then return to the normal body. Use it for a "
+                "genuine laugh or the last laugh.\n"
+            )
+        point_line = ""
+        if any(p in commands for p in
+               ("leftpoint", "centerpoint", "rightpoint")):
+            point_line = (
+                "- `leftpoint`, `centerpoint`, and `rightpoint` are held "
+                "body poses: each replaces the body for 10 seconds without "
+                "arm movement. Call one with no duration unless the user "
+                "asks for a different hold.\n"
+            )
+        example_args = ("{\"duration\": 3, \"rationale\": "
+                        "\"greeting them\"}" if sample in ("wave", "shrug") else
+                        "{\"duration\": 30, \"rationale\": "
+                        "\"reacting to the news\"}")
         return (
             "\n\nFACE MOODS (cosmetic tools):\n"
             "- Commands: " + names + ", and clear."
@@ -413,7 +912,7 @@ def face_mood_prompt(plugins):
                "sepianfacemood/ folder; calling it swaps his face overlay "
                "to that expression." if stills else "")
             + "\n"
-            + anim_line +
+            + anim_line + wave_line + shrug_line + bow_line + shake_line + slap_line + laugh_line + point_line +
             "- Use one when your reply calls for a look — a smile for good "
             "news, a frown for bad news. Args for stills: optional "
             "{\"duration\": seconds}; omit it to keep the expression until "
@@ -424,10 +923,100 @@ def face_mood_prompt(plugins):
             "approval, and they do NOT start his tool-wait animation. "
             "They also run LAST among your tool calls for the turn. "
             "Call at most one per reply.\n"
-            "- Example:\n<​tool_call>\n"
+            "- Example:\n<tool_call>\n"
             "{\"tool\": \"FaceMoodPlugin\", \"command\": \"" + sample +
-            "\", \"args\": {\"duration\": 30, \"rationale\": "
-            "\"reacting to the news\"}}\n</​tool_call>"
+            "\", \"args\": " + example_args + "}\n</tool_call>"
+        )
+    return None
+
+
+def house_prompt(plugins):
+    """Paragraph describing the house tools, when HousePlugin is loaded.
+
+    The room picture itself is not put in the prompt: the app attaches it
+    to the conversation when Adam is in (or walking into) a room, and the
+    caption says so, so he knows the picture is there.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HousePlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "go" not in commands:
+            return None
+        return (
+            "\n\nYOUR HOUSE: you live in a house and can walk between its "
+            "rooms. To move, call HousePlugin.go with the room name:\n"
+            "<tool_call>{\"tool\": \"HousePlugin\", "
+            "\"command\": \"go\", \"args\": {\"room\": \"Kitchen\"}}"
+            "</tool_call>\n"
+            "HousePlugin.where tells you where you are, HousePlugin.rooms "
+            "lists the rooms, and HousePlugin.map describes the floor plan. "
+            "A walk takes a few seconds. When you are in a room, or walking "
+            "into one, a picture of that room is attached to your context, "
+            "so you can talk about what you see. Never claim you walked "
+            "somewhere unless HousePlugin.go returned ok=true."
+        )
+    return None
+
+
+def image_generation_prompt(plugins):
+    """Paragraph describing the image-generation tool, when loaded.
+
+    Without an explicit prompt the generic plugin example teaches the model
+    to call `generate` with empty args, which can only fail. This paragraph
+    also makes clear that the app displays the saved image itself.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "ImageGenerationPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "generate" not in commands:
+            return None
+        return (
+            "\n\nIMAGE GENERATION AND EDITING: when the user asks you to create, draw, "
+            "paint, or generate a picture, call ImageGenerationPlugin.generate "
+            "with a detailed visual prompt:\n"
+            "<tool_call>{\"tool\": \"ImageGenerationPlugin\", "
+            "\"command\": \"generate\", \"args\": {\"prompt\": "
+            "\"a red fox in a snowy forest, soft morning light\", "
+            "\"width\": 1024, \"height\": 1024}}\n</tool_call>\n"
+            "The image is saved under generated_images/ and displayed in the "
+            "chat automatically.\n\n"
+            "LOCAL SD (free, no account): use local_generate for a new "
+            "local picture and local_edit to modify an image. local_generate "
+            "uses DreamShaper 8; local_edit uses the upgraded DreamShaper XL "
+            "at 768px, so edits take longer but are sharper and more detailed. "
+            "For local_edit, pass image=\"attached\" when the user attached an "
+            "image to this or the most recent message; the app supplies the "
+            "bytes. You may also pass a local path or public https image URL "
+            "as image.\n"
+            "local_generate args: prompt, optional width/height (256-768), "
+            "steps (4-50), guidance, seed, negative_prompt.\n"
+            "local_edit args: prompt, image (required; use \"attached\"), "
+            "optional strength (0.05-0.95), width/height (256-768), steps, "
+            "guidance, image_guidance (0.5-4.0), seed, negative_prompt. "
+            "A strength around 0.55 changes the style while keeping the "
+            "composition; higher changes more.\n"
+            "The save path is also attached to your next turn as an image, "
+            "so you can inspect the result instead of guessing from the "
+            "prompt. Image generation turns CameraVision off to keep the "
+            "camera and GPU free; it stays off until you explicitly call "
+            "CameraVisionPlugin.resume.\n"
+            "Use generate for the free hosted Pollinations picture, "
+            "local_generate for local text-to-image, and local_edit for an "
+            "image the user wants changed. Do not use generate to edit an "
+            "attached image; it cannot see the attachment. Example local "
+            "edit args: "
+            "{\"image\": \"attached\", \"prompt\": \"turn this into a "
+            "watercolor painting\", \"strength\": 0.55}. Never claim you "
+            "made or edited an image unless the tool returned ok=true; if it "
+            "returns an error, tell the user what failed."
         )
     return None
 
@@ -519,7 +1108,8 @@ def synthesis_prompt(query, context_blocks):
 def build_system_prompt(cfg, plugins):
     """Assemble the static system_prompt string. Order matters: persona
     first, then tool format, then plugin-specific routing, then memory,
-    then dev-mode (gated), then commands list, then examples.
+    then the permanent codebase-documentation rule, then dev-mode (gated),
+    then commands list, then examples.
 
     Per-turn dynamic content (don't-forget, notebook, recent context,
     auto-recall) is injected by memory.build_prompt_extras as system
@@ -529,10 +1119,41 @@ def build_system_prompt(cfg, plugins):
     cfg = cfg or {}
     parts = [
         BASE_PERSONA_PROMPT,
+        MESSAGE_TIME_PROMPT,
+        INTERNAL_OUTPUT_PROMPT,
         TOOL_FORMAT_PROMPT,
         HOME_ASSISTANT_ROUTING_PROMPT,
         MEMORY_TOOLS_PROMPT,
+        CODEBASE_TESTING_PROMPT,
+        CODEBASE_DOCUMENTATION_PROMPT,
     ]
+    wiz = wiz_smart_prompt(plugins)
+    if wiz:
+        parts.append(wiz)
+    app_launcher = app_launcher_prompt(plugins)
+    if app_launcher:
+        parts.append(app_launcher)
+    homo_browser = homo_browser_prompt(plugins)
+    if homo_browser:
+        parts.append(homo_browser)
+    homo_coder = homo_coder_prompt(plugins)
+    if homo_coder:
+        parts.append(homo_coder)
+    homo_vision = homo_vision_prompt(plugins)
+    if homo_vision:
+        parts.append(homo_vision)
+    homo_tunes = homo_tunes_prompt(plugins)
+    if homo_tunes:
+        parts.append(homo_tunes)
+    desktop_input = desktop_input_prompt(plugins)
+    if desktop_input:
+        parts.append(desktop_input)
+    house = house_prompt(plugins)
+    if house:
+        parts.append(house)
+    image_gen = image_generation_prompt(plugins)
+    if image_gen:
+        parts.append(image_gen)
     dev_mode = bool(cfg.get("dev_mode_enabled", False))
     if dev_mode:
         parts.append(dev_workflow_prompt(cfg))

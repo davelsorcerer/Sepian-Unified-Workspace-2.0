@@ -62,10 +62,17 @@ LIVE_DEAF = ("Volume: front-left: 13205 /  20% / -41.74 dB,   "
              "front-right: 13205 /  20% / -41.74 dB")
 LIVE_OK = ("Volume: front-left: 49152 /  75% /  -7.50 dB,   "
            "front-right: 49152 /  75% /  -7.50 dB")
+LIVE_MONO_34 = "Volume: mono: 22572 /  34% / -27.77 dB"
+LIVE_MONO_75 = "Volume: mono: 49152 /  75% / -7.50 dB"
 
 check("reads the live 20% reading", T.parse_source_volume(LIVE_DEAF) == 20,
       f"got {T.parse_source_volume(LIVE_DEAF)}")
 check("reads the healthy 75% reading", T.parse_source_volume(LIVE_OK) == 75)
+check("reads the live mono 34% reading",
+      T.parse_source_volume(LIVE_MONO_34) == 34,
+      f"got {T.parse_source_volume(LIVE_MONO_34)}")
+check("reads the healthy mono 75% reading",
+      T.parse_source_volume(LIVE_MONO_75) == 75)
 check("reads 100%",
       T.parse_source_volume("Volume: front-left: 65536 / 100% / 0.00 dB, "
                             "front-right: 65536 / 100% / 0.00 dB") == 100)
@@ -300,7 +307,7 @@ branch = src[src.find("elif mode == self.ACTIVE_LISTEN:"):
 check("the idle-timeout check is gated on (not self._in_call)",
       "(not self._in_call) and self._active_idle_start" in branch,
       f"branch was:\n{branch}")
-check("the branch still records commands", 'self._call("on_command"' in branch)
+check("the branch still records commands", 'self._dispatch_command(' in branch)
 check("set_in_call is defined on VoiceManager",
       "def set_in_call(self, active):" in src)
 check("_ensure_mic_gain is defined on VoiceManager",

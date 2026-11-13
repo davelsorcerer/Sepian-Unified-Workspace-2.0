@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">HoMo Memory Optimizer</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a1620"/>
+      <stop offset="1" stop-color="#07070c"/>
+    </linearGradient>
+    <linearGradient id="chip" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb15c"/>
+      <stop offset="1" stop-color="#ff315c"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#bg)" stroke="#ff315c" stroke-width="7"/>
+  <circle cx="128" cy="128" r="88" fill="none" stroke="#ff315c" stroke-opacity=".2" stroke-width="3"/>
+  <rect x="62" y="70" width="132" height="116" rx="16" fill="none" stroke="url(#chip)" stroke-width="9"/>
+  <path d="M84 54v16M108 54v16M132 54v16M156 54v16M180 54v16M84 186v16M108 186v16M132 186v16M156 186v16M180 186v16"
+        fill="none" stroke="#ff8a6a" stroke-width="7" stroke-linecap="round" opacity=".8"/>
+  <path d="M91 146v-24M113 146v-38M135 146v-53M157 146v-32M179 146v-46"
+        fill="none" stroke="url(#chip)" stroke-width="10" stroke-linecap="round"/>
+  <path d="M88 158h92" stroke="#ffb15c" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+</svg>

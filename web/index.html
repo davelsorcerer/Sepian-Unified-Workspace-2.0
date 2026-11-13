@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sepian">
-<link rel="stylesheet" href="/static/app.css?v=22">
+<link rel="stylesheet" href="/static/app.css?v=31">
 <link rel="stylesheet" href="/static/house.css?v=19">
 </head>
 <body>
@@ -32,6 +32,25 @@
     <button type="button" id="btn-life" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-life">Life</button>
     <button type="button" id="btn-soc" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-soc">Social</button>
     <button type="button" id="btn-adm" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-adm">Admin</button>
+    <button type="button" id="btn-inst" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-inst">Instances</button>
+    <button type="button" id="btn-homo" class="tb homo-launch" title="Launch HoMo Browser">
+      <img src="/static/homo-mark.png" alt="" aria-hidden="true"> HoMo Browser
+    </button>
+    <button type="button" id="btn-coder" class="tb homo-launch" title="Launch HoMo Coder">
+      <img src="/static/coder-mark.svg" alt="" aria-hidden="true"> HoMo Coder
+    </button>
+    <button type="button" id="btn-vision" class="tb homo-launch" title="Launch HoMo Vision">
+      <img src="/static/vision-mark.svg" alt="" aria-hidden="true"> HoMo Vision
+    </button>
+    <button type="button" id="btn-tunes" class="tb homo-launch" title="Launch HoMo Tunes">
+      <img src="/static/tunes-mark.svg" alt="" aria-hidden="true"> HoMo Tunes
+    </button>
+    <button type="button" id="btn-file-roller" class="tb homo-launch" title="Launch HoMo File Roller">
+      <img src="/static/file-roller-mark.svg" alt="" aria-hidden="true"> File Roller
+    </button>
+    <button type="button" id="btn-memory" class="tb homo-launch" title="Launch HoMo Memory Optimizer">
+      <img src="/static/memory-mark.svg" alt="" aria-hidden="true"> Memory
+    </button>
   </nav>
 
   <!-- Category Menus -->
@@ -59,6 +78,15 @@
 
   <div id="menu-adm" class="menu" role="menu" aria-labelledby="btn-adm" hidden>
     <p class="hint">Admin tools coming soon</p>
+  </div>
+
+  <div id="menu-inst" class="menu instances-menu" role="menu" aria-labelledby="btn-inst" hidden>
+    <div class="inst-head">
+      <span class="inst-title">Running instances</span>
+      <button type="button" class="btn small" id="inst-refresh">Refresh</button>
+    </div>
+    <p id="inst-status" class="hint" role="status" aria-live="polite">Open to check running instances.</p>
+    <div id="inst-list" class="inst-list"></div>
   </div>
 
   <div id="menu-main" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
@@ -152,6 +180,7 @@
         <img id="face-turn" class="face-layer" alt="">
         <img id="face-mood" class="face-layer" alt="">
         <img id="face-anim" class="face-layer" alt="">
+        <img id="face-teleport" class="face-teleport" alt="" aria-hidden="true">
       </div>
       <p id="face-missing" class="face-missing" hidden>No body art found in <code>AdamBody/</code> (or the fallback head set), so there is nothing to draw. The text below still reports what Sepian is doing.</p>
     </div>
@@ -165,11 +194,12 @@
       <label for="msg" class="composer-label">Message to Sepian</label>
       <textarea id="msg" name="msg" rows="2" spellcheck="true"
                 aria-describedby="composer-help"></textarea>
-      <p id="composer-help" class="hint">Type <code>/whoami &lt;name&gt;</code>, <code>/boundary</code> or <code>/pardon</code> for identity commands. With Terminal Chat on, a line beginning <code>T&gt;</code> runs as a shell command. <strong>Talk</strong> records from this device's microphone and sends it as a spoken turn. <strong>Computer mic</strong> switches the listening loop on the computer that runs Sepian; on a phone that button hears nothing from the phone.</p>
+      <p id="composer-help" class="hint">Type <code>/whoami &lt;name&gt;</code>, <code>/boundary</code> or <code>/pardon</code> for identity commands. With Terminal Chat on, a line beginning <code>T&gt;</code> runs as a shell command. <strong>Talk</strong> records one spoken turn from this device's microphone. <strong>Conversation</strong> keeps this device's microphone open for hands-free speech; say “Adam” when you want a reply, and it pauses while Sepian speaks. Use it on a phone over the https address. <strong>Computer mic</strong> switches the listening loop on the computer that runs Sepian; on a phone that button hears nothing from the phone.</p>
       <div class="composer-buttons">
         <button type="button" class="btn" id="btn-attach">Attach</button>
         <input type="file" id="file-input" multiple hidden>
         <button type="button" class="btn" id="btn-talk" aria-pressed="false" aria-describedby="rec-status" title="Record a spoken turn with the microphone of THIS device — the phone or laptop you are using now">Talk</button>
+        <button type="button" class="btn" id="btn-phone" aria-pressed="false" aria-describedby="rec-status" title="Keep THIS device's microphone open for continuous conversation. Sends each spoken statement; pauses while Sepian's reply is playing. Needs a secure https page and microphone permission.">Conversation</button>
         <span id="rec-status" class="rec-status" role="status" aria-live="assertive"></span>
         <button type="button" class="btn" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
         <button type="button" class="btn" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
@@ -201,6 +231,61 @@
     <div id="log" class="log" role="log" aria-live="polite" aria-relevant="additions text" aria-atomic="false" tabindex="0">
       <ol id="messages" class="messages"></ol>
     </div>
+
+    <section id="coder-panel" class="coder-panel" aria-labelledby="coder-h">
+      <div class="coder-bar">
+        <h3 id="coder-h">
+          <img src="/static/coder-mark.svg" alt="" aria-hidden="true"> HoMo Coder
+        </h3>
+        <span id="coder-current" class="coder-current">No file open</span>
+        <div class="coder-actions">
+          <button type="button" class="btn small" id="coder-files">Files</button>
+          <button type="button" class="btn small" id="coder-open-window">Open in window</button>
+          <button type="button" class="btn small" id="coder-full" aria-pressed="false">Full screen</button>
+        </div>
+      </div>
+      <p class="hint coder-note">Open any file in your home folder. Text is editable; images and other binaries get a read-only preview. Adam's requests always wait for your approval.</p>
+      <div class="coder-frame-wrap">
+        <iframe id="coder-frame" title="HoMo Coder" src="/coder"
+                loading="eager" allow="fullscreen"></iframe>
+      </div>
+    </section>
+
+    <section id="vision-panel" class="coder-panel vision-panel" aria-labelledby="vision-h" hidden>
+      <div class="coder-bar">
+        <h3 id="vision-h">
+          <img src="/static/vision-mark.svg" alt="" aria-hidden="true"> HoMo Vision
+        </h3>
+        <span id="vision-current" class="coder-current">No media open</span>
+        <div class="coder-actions">
+          <button type="button" class="btn small" id="vision-open-window">Open in window</button>
+          <button type="button" class="btn small" id="vision-close">Close</button>
+        </div>
+      </div>
+      <p class="hint coder-note">Play video, audio or images from your home folder. Adam's requests always wait for your approval.</p>
+      <div class="coder-frame-wrap vision-frame-wrap">
+        <iframe id="vision-frame" title="HoMo Vision" src="/vision"
+                loading="eager" allow="autoplay; fullscreen"></iframe>
+      </div>
+    </section>
+
+    <section id="tunes-panel" class="coder-panel tunes-panel" aria-labelledby="tunes-h" hidden>
+      <div class="coder-bar">
+        <h3 id="tunes-h">
+          <img src="/static/tunes-mark.svg" alt="" aria-hidden="true"> HoMo Tunes
+        </h3>
+        <span id="tunes-current" class="coder-current">Nothing playing</span>
+        <div class="coder-actions">
+          <button type="button" class="btn small" id="tunes-open-window">Open in window</button>
+          <button type="button" class="btn small" id="tunes-close">Close</button>
+        </div>
+      </div>
+      <p class="hint coder-note">Search the internet for a song and play it. Adam's requests always wait for your approval.</p>
+      <div class="coder-frame-wrap tunes-frame-wrap">
+        <iframe id="tunes-frame" title="HoMo Tunes" src="/tunes"
+                loading="eager" allow="autoplay; fullscreen"></iframe>
+      </div>
+    </section>
 
     <section id="terminal-panel" class="terminal" aria-labelledby="term-h" hidden>
       <div class="terminal-bar">
@@ -300,8 +385,8 @@
 <dialog id="dlg-dream-journal" class="dialog" aria-labelledby="dream-h">
   <form id="dream-form" class="dialog-body">
     <h2 id="dream-h">Dream journal</h2>
-    <p id="dream-pending" class="dream-pending" role="status" aria-live="polite">No ignored ambient turns are waiting to be dreamed.</p>
-    <p id="dream-detail" class="hint">These are side conversations Adam heard and let pass. They stay separate from chat and normal recall.</p>
+    <p id="dream-pending" class="dream-pending" role="status" aria-live="polite">No ignored ambient turns are waiting. Dream now uses today's whole conversation.</p>
+    <p id="dream-detail" class="hint">Dream now weaves today's answered conversation together with the ambient turns Adam heard and let pass. Dreams stay separate from chat and normal recall.</p>
     <p id="dream-error" class="warn" role="alert" hidden></p>
     <div id="dream-last-wrap" class="dream-last" hidden>
       <h3>Last dream</h3>
@@ -319,8 +404,8 @@
     </div>
     <p id="dream-status" class="hint" role="status" aria-live="polite"></p>
     <menu class="dialog-actions">
-      <button type="button" class="btn primary" id="dream-now">Dream now</button>
-      <button type="button" class="btn" id="dream-all">Dream all</button>
+      <button type="button" class="btn primary" id="dream-now" title="Dream from today's conversation and ignored ambient turns">Dream now</button>
+      <button type="button" class="btn" id="dream-all" title="Dream all pending ambient turns">Dream all</button>
       <button type="submit" class="btn" id="dream-save">Save retention</button>
       <button type="button" class="btn" id="dream-prune">Prune old days</button>
       <button type="button" class="btn" id="dream-close">Close</button>
@@ -464,8 +549,8 @@
   </div>
 </dialog>
 
-<script src="/static/app.js?v=25"></script>
-<script src="/static/house.js?v=19"></script>
+<script src="/static/app.js?v=46"></script>
+<script src="/static/house.js?v=20"></script>
 <script>
 // Install as a home-screen app. The worker caches only the shell; /api, /ws and
 // /login always go to the network so the UI never shows stale assistant state.

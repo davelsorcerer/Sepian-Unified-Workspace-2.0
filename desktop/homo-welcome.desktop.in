@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo Welcome
+Comment=Speak Adam's welcome after login
+Exec="@PROJECT_DIR@/welcome_homo.sh"
+Path=@PROJECT_DIR@
+Icon=@PROJECT_DIR@/web/homo-mark.png
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Phase=Applications
+OnlyShowIn=GNOME;

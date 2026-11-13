@@ -3,6 +3,8 @@ Xenon), config and chat-history persistence, and the shared
 display/status output every other mixin writes through.
 """
 
+import ambient_journal
+import chat_time
 import json
 import os
 import queue
@@ -60,12 +62,23 @@ class AppCore:
         self._shutting_down = False
         self.cancel_event = threading.Event()
         self.messages = []
+        # Messages loaded from an older history file have no send time.
+        # Remember those objects so a later save does not relabel them
+        # with today's time merely because the list is rewritten.
+        self._untimed_history_ids = set()
+        self._chat_stream_open = False
         # True while a user turn is being answered. The peer relay checks
         # this: a share that lands mid-turn joins the running answer's
         # context, but one that lands after we already spoke needs to
         # trigger its own short follow-up turn instead of being silently
         # dropped.
         self._turn_active = False
+        # Conversation Supervisor: ambient utterances are checked one at a
+        # time, off the Tk thread, and the latest addressee decision is
+        # attached to the request context.
+        self._conversation_pending = False
+        self._conversation_queue = []
+        self._conversation_decision = None
         # Set while a peer-relay follow-up turn runs, so a "NOTHING TO
         # ADD" verdict is dropped silently instead of spoken to David.
         self._relay_followup = False
@@ -105,11 +118,18 @@ class AppCore:
         self._chunk_flush_id = None
         self._thinking_buffer = ""
         self._thinking_flush_id = None
+        self._internal_buffer = ""
+        self._internal_flush_id = None
         self._ui_queue = queue.Queue()
         self._pending_image = None          # PIL.Image or None
         self._pending_image_thumb = None    # ImageTk.PhotoImage for preview
         self._pending_files = []            # regular files: [{name, size, text, truncated}]
         self._chat_image_refs = []          # keep PhotoImage refs alive in chat
+        # Last image actually sent to the model, as base64 JPEG. The local
+        # image-edit tool reads this when the model asks for "attached";
+        # keeping it here avoids re-reading browser temp files after send.
+        self._last_user_image_b64 = None
+        self._last_editable_image_b64 = None
         # Modal dedupe: when an approval request is in flight, the modal
         # Toplevel is tracked here so the Pending button / a second model
         # request can raise the existing dialog instead of opening a
@@ -148,8 +168,11 @@ class AppCore:
             face = None
         if face is not None:
             self.boundary.face_provider = face
-            print(f"[BOUNDARY] face recognition: {self.cfg.get('boundary_face_url')}",
-                  flush=True)
+            source = getattr(face, "source", None)
+            if not source:
+                source = (self.cfg.get("boundary_face_url")
+                          or "local face signal")
+            print(f"[BOUNDARY] face recognition: {source}", flush=True)
         if not self.boundary.default_user():
             print("[BOUNDARY] No user name set — Menu -> Settings, or say "
                   "'/whoami <name>' in chat.", flush=True)
@@ -164,6 +187,9 @@ class AppCore:
             cfg=self.cfg,
             state_provider=lambda: getattr(self.emotion_engine, "state", {}),
             notebook_provider=self._supervisor_notebook,
+            side_conversations_provider=lambda: ambient_journal.recent_entries(
+                getattr(self, "cfg", {}) or {},
+                max_entries=ambient_journal.MAX_CONTEXT_ENTRIES),
             inject=self._supervisor_inject,
             notify=self._supervisor_notify,
             speak=self._supervisor_speak)
@@ -199,12 +225,14 @@ class AppCore:
             self.plugin_manager.config_file = _cfg_user
         self.plugin_manager.load_from_directory()
         self.plugin_manager.load_config()
-        # Apply the saved Barge Mode state to the freshly loaded plugin.
-        # Without this, plugin config's barge_wake_check=true would
-        # override a user who had toggled Barge Mode OFF before quitting.
+        # Apply the saved Barge Mode and Barge-in state to the freshly
+        # loaded plugin. Without this, plugin config's barge_wake_check=true
+        # would override a user who turned either switch off before quitting.
         _aec = self.plugin_manager.get_plugin("AecVadPlugin")
         if _aec is not None:
-            _aec.barge_wake_check = self.barge_mode
+            _aec.barge_wake_check = (
+                self.barge_mode
+                and bool(self.cfg.get("barge_in_enabled", False)))
         if PLUGIN_MANAGER_AVAILABLE:
             # Avoid duplicate registration: only register classes whose plugin name
             # isn't already known to the manager (load_from_directory already
@@ -370,7 +398,8 @@ class AppCore:
             try:
                 self.voice = VoiceManager(self.cfg, {
                     "on_wake_word": lambda text: self._after(0, self._on_wake, text),
-                    "on_command":   lambda text: self._after(0, self._on_command, text),
+                    "on_command":   lambda text, speaker=None, direct=True: self._after(
+                        0, self._on_command, text, speaker, direct),
                     "on_status":    lambda msg:  self._after(0, self._set_status, msg),
                     "on_error":     lambda msg:  self._after(0, self._say, f"Voice Error: {msg}"),
                 })
@@ -645,6 +674,8 @@ class AppCore:
                     "stream_fallback": True,
                     "suppress_thinking": True,
                     "stream_chunk_timeout": 180,
+                    "api_key_env": self.cfg.get("api_key_env", ""),
+                    "api_key_file": self.cfg.get("api_key_file", ""),
                 }
                 content, _ = non_streaming_request(
                     self.server_url, self.model_name, self.server_type,
@@ -663,7 +694,8 @@ class AppCore:
 
     def _validate_model(self):
         def check():
-            models = list_models(self.server_url, self.server_type)
+            models = list_models(self.server_url, self.server_type,
+                                 options=self.cfg)
             if not models:
                 self._after(0, self._say, "Could not query server for model list.")
                 return
@@ -685,6 +717,19 @@ class AppCore:
             if CONFIG_FILE.exists():
                 with open(CONFIG_FILE, "r", encoding="utf-8") as f: cfg = json.load(f)
                 for k, v in DEFAULT_CONFIG.items(): cfg.setdefault(k, v)
+                # Existing installs may have saved the old 0.70/0.06
+                # calibration. It rejected David's own live-mic turns,
+                # while the winning profile still led the runner-up by a
+                # wide margin. Move that exact old pair to the calibrated
+                # defaults once; an explicit new setting is left alone.
+                if cfg.get("voice_id_calibrated") != 2:
+                    if (cfg.get("voice_id_threshold") == 0.70 and
+                            cfg.get("voice_id_margin") == 0.06):
+                        cfg["voice_id_threshold"] = DEFAULT_CONFIG[
+                            "voice_id_threshold"]
+                        cfg["voice_id_margin"] = DEFAULT_CONFIG[
+                            "voice_id_margin"]
+                    cfg["voice_id_calibrated"] = 2
                 return cfg
         except: pass
         return DEFAULT_CONFIG.copy()
@@ -783,6 +828,7 @@ class AppCore:
         # prompt, and past turns can still be reached via grep_log.
         if not self.cfg.get("inject_history_into_context", False):
             self.messages = []
+            self._untimed_history_ids = set()
             return
         try:
             if CHAT_HISTORY_FILE.exists():
@@ -800,12 +846,17 @@ class AppCore:
                 if trimmed is not self.messages:
                     self.messages = trimmed
         except: self.messages = []
+        self._untimed_history_ids = {
+            id(m) for m in self.messages
+            if isinstance(m, dict) and not m.get("ts")
+        }
 
     def _append_msg(self, msg, **log_extra):
         """
         to docs/chat_log/ (best-effort). Wraps every mutation site so
         the chat log stays in sync without each call site having to
         """
+        chat_time.stamp_message(msg)
         self.messages.append(msg)
         if MEMORY_AVAILABLE and append_chat_log is not None:
             try:
@@ -839,6 +890,18 @@ class AppCore:
 
     def _save_chat_history(self):
         try:
+            # Every newly appended message gets one wall-clock stamp. Saving
+            # happens immediately after each append, so this is the time the
+            # message was actually sent. Loaded legacy messages are remembered
+            # by identity and never relabelled with today's time.
+            self._untimed_history_ids = getattr(
+                self, "_untimed_history_ids", set())
+            live_ids = {id(m) for m in self.messages if isinstance(m, dict)}
+            self._untimed_history_ids.intersection_update(live_ids)
+            for message in self.messages:
+                if (isinstance(message, dict)
+                        and id(message) not in self._untimed_history_ids):
+                    chat_time.stamp_message(message)
             # PLAN.md: write any new messages to the append-only chat log
             # in docs/chat_log/. We tail from _last_logged_index so each
             # message is logged exactly once, regardless of which code
@@ -960,9 +1023,11 @@ class AppCore:
     def _display(self, sender, msg, system=False):
         if self._shutting_down: return
         try:
+            self._chat_stream_open = False
             self.chat.configure(state="normal")
             tag = "system" if system else ("user" if sender == "User" else "ai")
-            self.chat.insert("end", f"[{sender}] {msg}\n\n", tag)
+            stamp = chat_time.format_display()
+            self.chat.insert("end", f"[{stamp}] [{sender}] {msg}\n\n", tag)
             self.chat.configure(state="disabled")
             self.chat.see("end")
         except Exception as e:
@@ -979,15 +1044,20 @@ class AppCore:
         if self._shutting_down:
             self._chunk_buffer = ""
             self._chunk_flush_id = None
-            # Also flush any pending thinking so it doesn't get stuck in
-            # the buffer if the app is shutting down mid-stream.
+            # Also flush any pending thinking/internal text so it doesn't
+            # get stuck in the buffer if the app is shutting down mid-stream.
             self._flush_thinking()
+            self._flush_internal()
             return
         if not self._chunk_buffer:
             self._chunk_flush_id = None
         else:
             try:
                 self.chat.configure(state="normal")
+                if not getattr(self, "_chat_stream_open", False):
+                    stamp = chat_time.format_display()
+                    self.chat.insert("end", f"[{stamp}] [Adam] ", "ai")
+                    self._chat_stream_open = True
                 self.chat.insert("end", self._chunk_buffer, "ai")
                 self.chat.configure(state="disabled")
                 self.chat.see("end")
@@ -996,9 +1066,10 @@ class AppCore:
             finally:
                 self._chunk_buffer = ""
                 self._chunk_flush_id = None
-        # Always also flush any pending thinking so the two streams
-        # land on screen together.
+        # Always also flush any pending thinking/internal text so the two
+        # streams land on screen together.
         self._flush_thinking()
+        self._flush_internal()
 
     def _display_thinking_chunk(self, text):
         """
@@ -1030,6 +1101,35 @@ class AppCore:
             self._thinking_buffer = ""
             self._thinking_flush_id = None
 
+    def _display_internal_chunk(self, text):
+        """Buffer Adam's private notes for a separate, unspoken line."""
+        if self._shutting_down:
+            return
+        self._internal_buffer += text
+        if len(self._internal_buffer) >= 50:
+            self._flush_internal()
+        elif self._internal_flush_id is None:
+            self._internal_flush_id = self.master.after(
+                80, self._flush_internal)
+
+    def _flush_internal(self):
+        if self._shutting_down:
+            self._internal_buffer = ""
+            self._internal_flush_id = None
+            return
+        body = self._internal_buffer.strip()
+        self._internal_buffer = ""
+        self._internal_flush_id = None
+        if not body:
+            return
+        try:
+            self.chat.configure(state="normal")
+            self.chat.insert("end", f"[Internal] {body}\n\n", "internal")
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except Exception as e:
+            print(f"[FLUSH-INTERNAL] error: {e}", flush=True)
+
     def _set_status(self, text):
         if self._shutting_down: return
         try:
@@ -1057,6 +1157,30 @@ class AppCore:
     def _say(self, text, system=True):
         self._display("System", text, system=system)
         self.tts.speak(text)
+
+    def _handle_enrollment_reply(self, text, speaker=None):
+        """Give the manager first refusal on a name for an unknown face.
+
+        The manager asks who the person is after the detector reports an
+        unknown face.  That answer must not become a normal model turn, and
+        it must work for both typed and spoken input even though an unknown
+        speaker is normally stopped by the Boundary Layer.
+        """
+        if not text:
+            return False
+        try:
+            pm = getattr(self, "plugin_manager", None)
+            if pm is None or not hasattr(pm, "get_plugin"):
+                return False
+            manager = pm.get_plugin("manager")
+            if manager is None:
+                manager = pm.get_plugin("ManagerPlugin")
+            handler = getattr(manager, "handle_enrollment_reply", None)
+            if callable(handler):
+                return bool(handler(text, speaker))
+        except Exception as e:
+            print(f"[ENROLL] reply dispatch failed: {e}", flush=True)
+        return False
 
     def _inject_peer_text(self, text):
         """Drop a peer's volunteered information into the conversation.
@@ -1105,6 +1229,10 @@ class AppCore:
         self._after(0, self._display, "System",
                     f"{getattr(self, 'peer_name', 'peer')} added something",
                     True)
+        try:
+            self._begin_user_turn()
+        except Exception:
+            pass
         self.messages.append({"role": "user", "content": follow})
         # Marked so the "NOTHING TO ADD" reply can be dropped silently
         # instead of being spoken to David.

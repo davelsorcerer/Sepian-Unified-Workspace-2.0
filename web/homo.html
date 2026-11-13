@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070b">
+  <title>HoMo Browser</title>
+  <link rel="icon" type="image/png" href="/static/homo-mark.png">
+  <link rel="stylesheet" href="/static/homo.css?v=2">
+</head>
+<body>
+<a class="skip-link" href="#address">Skip to the address bar</a>
+
+<div class="browser">
+  <header class="chrome" aria-label="HoMo Browser controls">
+    <div class="chrome-top">
+      <a class="brand" href="/" aria-label="Back to Sepian">
+        <img class="brand-mark" src="/static/homo-mark.png" alt="">
+        <span class="brand-name">HoMo</span>
+        <span class="brand-sub">Browser</span>
+      </a>
+
+      <div class="tabs-wrap">
+        <div id="tabs" class="tabs" role="tablist" aria-label="Open tabs"></div>
+        <button type="button" id="btn-new-tab" class="icon-btn new-tab" aria-label="New tab"
+                title="New tab (Ctrl+T)">+</button>
+      </div>
+
+      <div class="chrome-actions">
+        <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+        <button type="button" id="btn-menu" class="icon-btn" aria-label="HoMo Browser menu"
+                aria-haspopup="menu" aria-expanded="false" aria-controls="homo-menu"
+                title="HoMo Browser menu">&#8943;</button>
+      </div>
+    </div>
+
+    <div class="nav-row">
+      <div class="nav-buttons" aria-label="Page navigation">
+        <button type="button" id="btn-back" class="icon-btn" aria-label="Back"
+                title="Back (Alt+Left)" disabled>&#8592;</button>
+        <button type="button" id="btn-forward" class="icon-btn" aria-label="Forward"
+                title="Forward (Alt+Right)" disabled>&#8594;</button>
+        <button type="button" id="btn-reload" class="icon-btn" aria-label="Reload page"
+                title="Reload (Ctrl+R)" disabled>&#8635;</button>
+        <button type="button" id="btn-home" class="icon-btn" aria-label="HoMo start page"
+                title="Start page">&#8962;</button>
+      </div>
+
+      <form id="address-form" class="address-form" role="search">
+        <span class="scheme-dot" aria-hidden="true"></span>
+        <label class="sr-only" for="address">Address and search</label>
+        <input id="address" type="text" inputmode="url" autocomplete="off"
+               autocapitalize="none" autocorrect="off" spellcheck="false"
+               placeholder="Search or enter an address" aria-describedby="status-text">
+        <button type="submit" class="go-btn" id="btn-go">Go</button>
+      </form>
+
+      <div class="page-tools">
+        <button type="button" id="btn-bookmark" class="icon-btn star" aria-label="Bookmark this page"
+                aria-pressed="false" title="Bookmark this page (Ctrl+D)">&#9734;</button>
+        <button type="button" id="btn-panel-bookmarks" class="chip-btn" aria-pressed="false"
+                aria-controls="side-panel">Bookmarks</button>
+        <button type="button" id="btn-panel-history" class="chip-btn" aria-pressed="false"
+                aria-controls="side-panel">History</button>
+      </div>
+    </div>
+
+    <div id="progress" class="progress" hidden aria-hidden="true"><span></span></div>
+  </header>
+
+  <main class="main">
+    <section id="start-page" class="start-page" aria-labelledby="start-title">
+      <div class="start-inner">
+        <div class="hero-mark-wrap">
+          <div class="hero-glow" aria-hidden="true"></div>
+          <img class="hero-mark" src="/static/homo-mark.png" alt="">
+        </div>
+        <p class="eyebrow">Sepian presents</p>
+        <h1 id="start-title">HoMo <span>Browser</span></h1>
+        <p class="tagline">One quiet window onto the web.</p>
+
+        <form id="start-form" class="start-search" role="search">
+          <label class="sr-only" for="start-query">Search the web</label>
+          <span class="search-glyph" aria-hidden="true">&#9906;</span>
+          <input id="start-query" type="text" autocomplete="off" autocapitalize="none"
+                 autocorrect="off" spellcheck="false"
+                 placeholder="Search the web or enter an address">
+          <button type="submit">Search</button>
+        </form>
+
+        <p class="quick-label">Jump in</p>
+        <div class="quick-grid" aria-label="Quick links">
+          <button type="button" class="quick-link" data-url="https://en.wikipedia.org/wiki/Main_Page">
+            <span class="quick-mark mark-w" aria-hidden="true">W</span>
+            <span class="quick-copy"><strong>Wikipedia</strong><small>The free encyclopedia</small></span>
+          </button>
+          <button type="button" class="quick-link" data-url="https://github.com/">
+            <span class="quick-mark mark-g" aria-hidden="true">&#9670;</span>
+            <span class="quick-copy"><strong>GitHub</strong><small>Code and projects</small></span>
+          </button>
+          <button type="button" class="quick-link" data-url="https://news.ycombinator.com/">
+            <span class="quick-mark mark-h" aria-hidden="true">Y</span>
+            <span class="quick-copy"><strong>Hacker News</strong><small>What people are building</small></span>
+          </button>
+          <button type="button" class="quick-link" data-url="https://www.youtube.com/">
+            <span class="quick-mark mark-y" aria-hidden="true">&#9654;</span>
+            <span class="quick-copy"><strong>YouTube</strong><small>Watch something</small></span>
+          </button>
+          <button type="button" class="quick-link" data-url="https://www.reddit.com/">
+            <span class="quick-mark mark-r" aria-hidden="true">r</span>
+            <span class="quick-copy"><strong>Reddit</strong><small>Communities and threads</small></span>
+          </button>
+          <button type="button" class="quick-link" data-url="https://archive.org/">
+            <span class="quick-mark mark-a" aria-hidden="true">&#8901;</span>
+            <span class="quick-copy"><strong>Internet Archive</strong><small>The long memory of the web</small></span>
+          </button>
+        </div>
+
+        <section id="recent-wrap" class="recent-wrap" aria-labelledby="recent-title" hidden>
+          <div class="recent-head">
+            <h2 id="recent-title">Recent</h2>
+            <button type="button" id="recent-clear" class="text-btn">Clear</button>
+          </div>
+          <div id="recent-list" class="recent-list"></div>
+        </section>
+
+        <p class="browse-note">
+          Pages are fetched by Sepian and rendered in a sandboxed view. Links work,
+          but sign-in and some interactive apps need a normal browser tab. Private
+          and local addresses are blocked.
+        </p>
+      </div>
+    </section>
+
+    <div id="viewport" class="viewport" hidden aria-busy="false"></div>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-text" class="status-text" role="status" aria-live="polite">Ready</span>
+    <span class="status-right">
+      <span class="safe-pill"><span class="safe-dot" aria-hidden="true"></span> Sandboxed view</span>
+      <span id="status-url" class="status-url"></span>
+    </span>
+  </footer>
+
+  <aside id="side-panel" class="side-panel" aria-labelledby="panel-title" hidden>
+    <div class="panel-head">
+      <h2 id="panel-title">Bookmarks</h2>
+      <button type="button" id="panel-close" class="icon-btn" aria-label="Close panel"
+              title="Close panel">&#215;</button>
+    </div>
+    <div id="panel-actions" class="panel-actions"></div>
+    <div id="panel-list" class="panel-list"></div>
+  </aside>
+
+  <div id="homo-menu" class="menu" role="menu" aria-labelledby="btn-menu" hidden>
+    <button type="button" role="menuitem" data-menu="new-tab">New tab <kbd>Ctrl T</kbd></button>
+    <button type="button" role="menuitem" data-menu="bookmark">Bookmark this page <kbd>Ctrl D</kbd></button>
+    <button type="button" role="menuitem" data-menu="downloads" id="menu-downloads">
+      <span>Downloads</span>
+      <span id="menu-download-count" class="menu-count" hidden></span>
+    </button>
+    <button type="button" role="menuitem" data-menu="download-page" id="menu-download-page">Download this page</button>
+    <button type="button" role="menuitem" data-menu="bookmarks">Bookmarks</button>
+    <button type="button" role="menuitem" data-menu="history">History</button>
+    <hr>
+    <button type="button" role="menuitem" data-menu="system" id="menu-system">Open page in a normal tab</button>
+    <button type="button" role="menuitem" data-menu="clear">Clear browsing data</button>
+    <hr>
+    <button type="button" role="menuitem" data-menu="about">About HoMo Browser</button>
+    <a href="/" role="menuitem">Back to Sepian</a>
+  </div>
+
+  <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
+    <form method="dialog" class="about-body">
+      <img class="about-mark" src="/static/homo-mark.png" alt="">
+      <p class="eyebrow">Sepian presents</p>
+      <h2 id="about-title">HoMo Browser</h2>
+      <p>One quiet window onto the web, built into Sepian.</p>
+      <dl>
+        <div><dt>Engine</dt><dd>Sepian compatibility view</dd></div>
+        <div><dt>Safety</dt><dd>Sandboxed pages, private addresses blocked</dd></div>
+        <div><dt>Build</dt><dd>1.0</dd></div>
+      </dl>
+      <p class="about-note">
+        Pages are fetched server-side, so sites that block embedding still render.
+        Sign-in, payments and some interactive apps should be opened in a normal tab.
+      </p>
+      <button type="submit" class="dialog-close">Close</button>
+    </form>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+</div>
+
+<script src="/static/homo.js?v=5"></script>
+</body>
+</html>

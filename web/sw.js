@@ -5,11 +5,32 @@
  * navigation is network-first so an updated UI lands as soon as it is served.
  * The one exception is being offline: then the last good shell is used.
  */
-const CACHE = "sepian-shell-v23";
+const CACHE = "sepian-shell-v49";
 const SHELL = [
   "/",
-  "/static/app.css?v=22",
-  "/static/app.js?v=23",
+  "/static/app.css?v=31",
+  "/static/app.js?v=46",
+  "/static/house.css?v=19",
+  "/static/house.js?v=20",
+  "/static/homo.css?v=2",
+  "/static/homo.js?v=5",
+  "/static/homo-mark.png",
+  "/static/files.css?v=1",
+  "/static/files.js?v=2",
+  "/static/file-roller-mark.svg",
+  "/static/coder.css?v=2",
+  "/static/coder.js?v=3",
+  "/static/coder-mark.svg",
+  "/static/vision.css?v=1",
+  "/static/vision.js?v=1",
+  "/static/vision-mark.svg",
+  "/static/tunes.css?v=1",
+  "/static/tunes.js?v=2",
+  "/static/tunes-mark.svg",
+  "/static/tunes-mark.png",
+  "/static/memory.css?v=1",
+  "/static/memory.js?v=2",
+  "/static/memory-mark.svg",
   "/static/manifest.webmanifest",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
@@ -34,7 +55,7 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
-const NETWORK_ONLY = /^\/(api|ws|login)(\/|$)/;
+const NETWORK_ONLY = /^\/(api|ws|login|homo|files|coder|vision|tunes|memory)(\/|$)/;
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;
@@ -47,8 +68,10 @@ self.addEventListener("fetch", (event) => {
     event.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        // Never cache the 401 token page as if it were the app shell.
-        if (fresh.ok) {
+        // Never cache the 401 token page as if it were the app shell. HoMo
+        // has its own page; a navigation there must not replace Sepian's
+        // cached shell at "/".
+        if (fresh.ok && url.pathname === "/") {
           const cache = await caches.open(CACHE);
           cache.put("/", fresh.clone());
         }

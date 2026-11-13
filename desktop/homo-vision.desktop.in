@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo Vision
+GenericName=Media Player
+Comment=Sepian's video, audio and image player
+Exec="@PROJECT_DIR@/launch_homo_vision.sh"
+Path=@PROJECT_DIR@
+Icon=homo-vision
+Terminal=false
+Categories=AudioVideo;Player;Audio;Video;
+Keywords=HoMo;Sepian;vision;media;player;video;audio;music;movie;
+StartupNotify=true
+StartupWMClass=HoMoVision
+X-GNOME-UsesNotifications=true

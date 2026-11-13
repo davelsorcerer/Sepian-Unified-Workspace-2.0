@@ -114,6 +114,66 @@ except ImportError:
     whisper = None  # type: ignore
     WHISPER_AVAILABLE = False
 
+
+def _cuda_available():
+    """Can the installed PyTorch build actually reach a GPU?"""
+    try:
+        import torch
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def resolve_whisper_device(device="auto"):
+    """Turn a config value into a concrete Whisper device.
+
+    "auto" chooses CUDA when PyTorch can see one, so a machine with a
+    usable GPU does not have to be configured by hand. Any explicit value
+    is returned unchanged for load_whisper_model to try.
+    """
+    value = str(device or "auto").strip().lower()
+    if value in ("", "auto"):
+        return "cuda" if _cuda_available() else "cpu"
+    return value
+
+
+def load_whisper_model(name, device="auto"):
+    """Load Whisper, falling back to CPU if the requested GPU cannot load.
+
+    Returns (model, actual_device). A CUDA load can fail for reasons that
+    have nothing to do with the model (a driver/kernel mismatch, a GPU
+    already full, or an unavailable device); losing wake-word detection
+    entirely is a worse outcome than running the same model on CPU.
+    """
+    if whisper is None:
+        raise RuntimeError("openai-whisper is not available")
+    requested = resolve_whisper_device(device)
+    attempts = [requested]
+    if requested.startswith("cuda"):
+        attempts.append("cpu")
+    last_error = None
+    for attempt in attempts:
+        if attempt.startswith("cuda") and not _cuda_available():
+            last_error = RuntimeError("CUDA is not available to PyTorch")
+            continue
+        try:
+            model = whisper.load_model(str(name), device=attempt)
+        except Exception as exc:
+            last_error = exc
+            print(f"[Whisper] load on {attempt} failed: {exc}", flush=True)
+            continue
+        if attempt != requested:
+            print(f"[Whisper] using CPU fallback after {requested} failed",
+                  flush=True)
+        return model, attempt
+    raise last_error or RuntimeError("Whisper could not be loaded")
+
+
+def whisper_fp16(model):
+    """FP16 only on CUDA; CPU Whisper requires FP32."""
+    return getattr(getattr(model, "device", None), "type", "") == "cuda"
+
+
 try:
     import pygame
     PYGAME_AVAILABLE = True

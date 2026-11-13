@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070c">
+  <title>HoMo Memory Optimizer</title>
+  <link rel="icon" type="image/svg+xml" href="/static/memory-mark.svg">
+  <link rel="stylesheet" href="/static/memory.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to memory controls</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/memory-mark.svg" alt="">
+      <span class="brand-name">HoMo</span>
+      <span class="brand-sub">Memory</span>
+    </a>
+
+    <div class="top-actions">
+      <span class="watch"><span class="watch-dot" aria-hidden="true"></span>
+        <span id="refresh-state" role="status" aria-live="polite">Watching memory</span>
+      </span>
+      <button type="button" class="chip-btn" id="refresh">Refresh</button>
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <main id="main" class="workspace">
+    <section class="hero" aria-labelledby="page-title">
+      <div class="hero-copy">
+        <p class="eyebrow">Make room for the next edit</p>
+        <h1 id="page-title">Memory, without the guesswork.</h1>
+        <p class="lede">Release Sepian's idle local image model, compact its
+          Python heap, and see exactly how much breathing room is left before
+          an image edit.</p>
+        <div class="hero-actions">
+          <button type="button" class="primary-btn" id="optimize">
+            <span class="bolt" aria-hidden="true">&#10022;</span>
+            Optimize memory
+          </button>
+          <span id="action-status" class="action-status" role="status"
+                aria-live="polite">Ready when you are.</span>
+        </div>
+        <p class="hero-advice" id="advice"></p>
+      </div>
+
+      <div class="gauge" aria-labelledby="gauge-label">
+        <div class="ring" id="ring" style="--used: 0">
+          <div class="ring-inner">
+            <strong id="available-gb">&#8212;</strong>
+            <span>GB available</span>
+          </div>
+        </div>
+        <div class="gauge-copy">
+          <p id="health" class="health"><span class="health-dot" aria-hidden="true"></span>
+            <span id="health-text">Checking memory</span></p>
+          <p id="gauge-label" class="gauge-note">Reading this machine&#8217;s memory.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="metrics" aria-label="System memory at a glance">
+      <article class="metric">
+        <p class="metric-label">Used RAM</p>
+        <p class="metric-value" id="used-ram">&#8212;</p>
+        <p class="metric-note" id="used-percent">of total</p>
+      </article>
+      <article class="metric">
+        <p class="metric-label">File cache</p>
+        <p class="metric-value" id="cached-ram">&#8212;</p>
+        <p class="metric-note">reclaimable by the kernel if needed</p>
+      </article>
+      <article class="metric">
+        <p class="metric-label">Swap in use</p>
+        <p class="metric-value" id="swap-used">&#8212;</p>
+        <p class="metric-note" id="swap-total">of swap</p>
+      </article>
+      <article class="metric">
+        <p class="metric-label">Sepian process</p>
+        <p class="metric-value" id="process-ram">&#8212;</p>
+        <p class="metric-note">RAM held by this Sepian instance</p>
+      </article>
+      <article class="metric" id="gpu-metric" hidden>
+        <p class="metric-label">GPU VRAM</p>
+        <p class="metric-value" id="gpu-ram">&#8212;</p>
+        <p class="metric-note" id="gpu-note">image-model memory</p>
+      </article>
+    </section>
+
+    <div class="split">
+      <section class="card image-card" aria-labelledby="image-title">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">Working set</p>
+            <h2 id="image-title">Local image model</h2>
+          </div>
+          <span class="pill" id="image-pill">Checking</span>
+        </div>
+        <p class="model-name" id="image-model">Looking for the local backend&#8230;</p>
+        <p class="card-note" id="image-detail">Sepian loads image models on
+          demand and keeps them ready for the next edit.</p>
+        <p class="card-foot">Optimizing releases this model only when it is
+          idle. The next image request reloads it automatically.</p>
+      </section>
+
+      <section class="card cleanup-card" aria-labelledby="cleanup-title">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">Last cleanup</p>
+            <h2 id="cleanup-title">What changed</h2>
+          </div>
+          <span class="cleanup-time" id="cleanup-time" hidden></span>
+        </div>
+        <p class="cleanup-summary" id="cleanup-summary">No cleanup has run in
+          this tab yet.</p>
+        <ul class="action-list" id="actions" aria-live="polite"></ul>
+      </section>
+    </div>
+
+    <section class="card process-card" aria-labelledby="process-title">
+      <div class="card-head">
+        <div>
+          <p class="eyebrow">Read-only view</p>
+          <h2 id="process-title">Largest memory users</h2>
+        </div>
+        <span class="count-pill">Top 7 by resident memory</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <caption class="sr-only">Processes using the most system memory</caption>
+          <thead>
+            <tr>
+              <th scope="col">Process</th>
+              <th scope="col">PID</th>
+              <th scope="col" class="num">RAM</th>
+            </tr>
+          </thead>
+          <tbody id="process-list">
+            <tr><td colspan="3" class="empty-row">Reading processes&#8230;</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="card-foot">Memory Optimizer never closes these programs. Close
+        what you no longer need yourself, then optimize again.</p>
+    </section>
+
+    <aside class="honest-note" aria-label="What the optimizer can do">
+      <strong>Safe by design.</strong>
+      This runs entirely in user space. It cannot make the kernel drop other
+      apps' caches, force a program to release memory, or magically add RAM.
+      It returns the memory Sepian owns and shows you where the rest is going.
+    </aside>
+  </main>
+
+  <div class="toast" id="toast" role="alert" aria-live="assertive" hidden></div>
+</div>
+
+<script src="/static/memory.js?v=2"></script>
+</body>
+</html>

@@ -4,9 +4,12 @@
 
 The ambient journal is intentionally kept out of the normal chat log.  This
 plugin gives that private store a small visible surface: how many ignored
-turns are waiting to be dreamed, a button to replay them in a private dream,
-how long they are kept, and a button to remove days older than that.  It
-owns no journal entries itself; the writer and reader live in
+turns are waiting to be dreamed, a button to dream the current day in a
+private dream, a batch button for the remaining pending turns, and retention
+controls for the journal. A dream is painted, spoken aloud once the image is
+ready, reflected on, and recorded in the notebook; the status view also shows
+how many days are kept and lets the user remove old days. It owns no journal
+entries itself; the writer and reader live in
 ``ambient_journal.py`` so the replay can run without depending on Tk.
 
 Commands:
@@ -14,13 +17,15 @@ Commands:
   status     Return the pending count and retention summary.
   retention  Set retention days; args: days (0 keeps every day).
   prune      Delete journal days older than the current retention.
-  dream      Replay waiting entries in a private dream and mark them dreamed.
+  dream      Dream the current day, including ambient turns, and mark them.
 """
 
 from __future__ import annotations
 
 import threading
 import tkinter as tk
+from datetime import datetime
+from pathlib import Path
 from tkinter import simpledialog, ttk
 from typing import Any, Dict, Optional
 
@@ -58,6 +63,10 @@ class DreamJournalPlugin(SepianPlugin):
         self._last_dream = None
         self._cancel_event = threading.Event()
         self._dream_lock = threading.Lock()
+        self._dream_stage = ""
+        self._dream_batch = False
+        self._dream_processed = 0
+        self._dream_total = 0
         self.on_config_update()
 
     # ------------------------------------------------------------------
@@ -65,62 +74,284 @@ class DreamJournalPlugin(SepianPlugin):
     # ------------------------------------------------------------------
 
     def get_description(self) -> str:
-        return ("Status, private replay, and retention for ambient turns "
-                "Adam heard but did not answer. The journal is separate from "
-                "chat and recall; this menu shows how many are waiting and "
-                "can dream them into a separate store.")
+        return ("Status, private replay, retention, and the full dream cycle "
+                "for today's conversation plus ambient turns Adam heard but "
+                "did not answer. A dream is "
+                "painted, reflected on, and recorded in the notebook; the "
+                "source journal stays separate from chat and recall.")
+
+    def get_commands(self) -> list:
+        return ["open", "status", "retention", "prune", "dream", "dream_all"]
+
+    def _busy_state(self) -> Dict[str, Any]:
+        state = self._status()
+        state["ok"] = False
+        state["error"] = "A dream is already in progress."
+        return state
 
     def dream_all(self, *args, **kwargs) -> Dict[str, Any]:
-        """Batch process all pending ambient fragments into dreams."""
-        if self._dreaming:
-            return {"ok": False, "error": "Already dreaming"}
-
-        def batch_worker():
-            with self._dream_lock:
-                self._dreaming = True
-            
-            try:
-                while True:
-                    count = ambient_journal.pending_count(self._cfg())
-                    if count == 0:
-                        break
-                    
-                    # We call the internal dream logic
-                    # Since start_dream handles its own thread, we need a way to 
-                    # run the core logic synchronously here in the worker thread.
-                    # I'll use the internal _run_dream method if it exists, 
-                    # or implement a synchronous call to dream_replay.
-                    self._run_dream_sync()
-            except Exception as e:
-                self._dream_error = str(e)
-            finally:
-                with self._dream_lock:
-                    self._dreaming = False
-                self._dream_thread = None
-
-        self._dream_thread = threading.Thread(target=batch_worker, daemon=True)
-        self._dream_thread.start()
-        return {"ok": True}
-
-    def _run_dream_sync(self) -> None:
-        """Synchronous wrapper for the dream generation process."""
-        try:
-            # This mimics the logic inside start_dream's thread
-            cfg = self._cfg()
-            entries = ambient_journal.get_pending(cfg)
-            if not entries:
-                return
-            
-            dream_text = dream_replay.generate_dream(self._app, entries)
-            ambient_journal.save_dream(cfg, dream_text, entries)
-            ambient_journal.mark_dreamed(cfg, entries)
-            
-            self._last_dream = {"text": dream_text}
+        """Process every pending ambient fragment through the full cycle."""
+        if self._app is None:
+            return {"ok": False, "error": "plugin is not bound to the app"}
+        if getattr(self._app, "_shutting_down", False):
+            return {"ok": False, "error": "the app is shutting down"}
+        with self._dream_lock:
+            if self._dreaming:
+                return self._busy_state()
+            total = int(ambient_journal.pending_count(self._cfg()) or 0)
+            if total <= 0:
+                state = self._status()
+                state["ok"] = False
+                state["error"] = "No ignored ambient turns are waiting to be dreamed."
+                return state
+            self._dreaming = True
             self._dream_error = ""
+            self._dream_stage = "dreaming"
+            self._dream_batch = True
+            self._dream_processed = 0
+            self._dream_total = total
+            self._cancel_event.clear()
+            thread = threading.Thread(
+                target=self._dream_all_worker, args=(total,),
+                name="sepian-dream-all", daemon=True)
+            self._dream_thread = thread
+        try:
+            thread.start()
+        except Exception as exc:
+            with self._dream_lock:
+                self._dreaming = False
+                self._dream_thread = None
+                self._dream_stage = ""
+                self._dream_batch = False
+            return {"ok": False, "error": f"could not start batch dream: {exc}"}
+        state = self._status()
+        state["started"] = True
+        state["dream_entry_count"] = total
+        state["message"] = (
+            f"Dreaming all {total} ignored ambient "
+            f"turn{'' if total == 1 else 's'}. This can take a while.")
+        return state
+
+    def _dream_all_worker(self, initial_pending: int) -> None:
+        """One dream at a time, stopping on the first failure.
+
+        The old implementation retried forever because a failed dream leaves
+        the pending count unchanged.  `remaining` is a snapshot, and one
+        failed cycle ends the batch with the source turns still pending.
+        """
+        cfg = self._cfg()
+        remaining = max(0, int(initial_pending or 0))
+        try:
+            while remaining > 0 and not self._cancel_event.is_set():
+                entries = ambient_journal.pending_entries(
+                    cfg, max_entries=ambient_journal.MAX_DREAM_ENTRIES)
+                if not entries:
+                    if remaining:
+                        self._dream_error = (
+                            "The journal has pending turns, but none could be read.")
+                    break
+                if not self._run_dream_cycle(entries):
+                    break
+                remaining -= len(entries)
+                self._dream_processed += 1
+                if not self._is_web():
+                    self._schedule_ui(self._refresh_window)
+            if self._cancel_event.is_set():
+                self._dream_error = "Dream cancelled."
+        except Exception as exc:
+            self._dream_error = str(exc) or "batch dream failed"
+            print(f"[DreamJournal] batch failed: {exc}", flush=True)
+        finally:
+            self._finish_dream()
+
+    def _run_dream_cycle(self, entries) -> bool:
+        """Dream, paint, reflect, update the notebook, then mark the sources."""
+        cfg = self._cfg()
+        daily_input = isinstance(entries, dict)
+        if daily_input:
+            source_entries = [entry for entry in (entries.get("ambient") or [])
+                              if isinstance(entry, dict)]
+            total_entries = (int(entries.get("chat_count") or 0)
+                             + len(source_entries))
+        else:
+            source_entries = list(entries or [])
+            total_entries = len(source_entries)
+        try:
+            if self._cancel_event.is_set():
+                raise dream_replay.DreamCancelled("dream cancelled")
+            self._dream_stage = "dreaming"
+            text = self._generate_dream(entries)
+            if not text or not str(text).strip():
+                raise RuntimeError("the model returned no dream text")
+
+            self._dream_stage = "painting"
+            image = self._generate_dream_image(str(text))
+            if not isinstance(image, dict) or not image.get("ok"):
+                error = (image.get("error") if isinstance(image, dict)
+                         else "image generation failed")
+                raise RuntimeError(error or "image generation failed")
+            image_path = image.get("image_path") or image.get("path")
+            if not image_path:
+                raise RuntimeError("the image plugin returned no image path")
+
+            # The dream is private, so it is spoken directly through the
+            # TTS queue rather than inserted into the normal chat transcript.
+            self._speak_dream(str(text))
+
+            self._dream_stage = "reflecting"
+            reflection = self._reflect_on_dream(str(text), image)
+            if not reflection or not str(reflection).strip():
+                raise RuntimeError("the model returned no reflection")
+
+            self._dream_stage = "notebook"
+            notebook = self._update_dream_notebook(
+                str(text), str(reflection), image)
+            if not isinstance(notebook, dict):
+                notebook = {"ok": False,
+                            "error": "the notebook returned an invalid result"}
+
+            self._dream_stage = "saving"
+            stored = ambient_journal.append_dream(
+                cfg, text, entry_count=total_entries, image=image,
+                reflection=reflection, notebook=notebook)
+            if not stored:
+                raise RuntimeError("the dream could not be saved")
+            marked = ambient_journal.mark_dreamed(cfg, source_entries)
+            if not daily_input and marked <= 0:
+                raise RuntimeError(
+                    "the dream was saved, but its source turns could not be marked")
+            self._last_dream = ambient_journal.last_dream(cfg) or {
+                "text": str(text), "entries": total_entries,
+                "reflection": str(reflection), "image": image,
+                "notebook": notebook,
+            }
+            self._dream_error = ""
+            if not notebook.get("ok", True):
+                self._dream_error = (
+                    "The dream and image were saved, but the notebook update "
+                    "failed: " + str(notebook.get("error") or "unknown error"))
+                print(f"[DreamJournal] {self._dream_error}", flush=True)
+            print(f"[DreamJournal] dreamed {marked} ambient turn(s) "
+                  f"-> {stored}", flush=True)
+            return True
         except dream_replay.DreamCancelled:
             self._dream_error = "Dream cancelled."
-        except Exception as e:
-            self._dream_error = str(e)
+            return False
+        except Exception as exc:
+            self._dream_error = str(exc) or "dream replay failed"
+            print(f"[DreamJournal] replay failed: {exc}", flush=True)
+            return False
+
+    def _finish_dream(self) -> None:
+        with self._dream_lock:
+            self._dreaming = False
+            self._dream_thread = None
+            self._dream_stage = ""
+            self._dream_batch = False
+        if not self._is_web():
+            self._schedule_ui(self._refresh_window)
+
+    def _generate_dream_image(self, dream: str) -> Dict[str, Any]:
+        """Create one image from the dream, preferring the local model."""
+        manager = getattr(self._app, "plugin_manager", None)
+        plugin = (manager.get_plugin("ImageGenerationPlugin")
+                  if manager is not None and hasattr(manager, "get_plugin")
+                  else None)
+        if plugin is None:
+            return {"ok": False,
+                    "error": "ImageGenerationPlugin is not loaded"}
+        if not getattr(plugin, "enabled", True):
+            return {"ok": False,
+                    "error": "ImageGenerationPlugin is disabled"}
+        try:
+            prompt = dream_replay.build_image_prompt(dream)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        local_error = ""
+        try:
+            local = plugin.execute("local_generate", {
+                "prompt": prompt, "width": 512, "height": 512, "steps": 24,
+            })
+        except Exception as exc:
+            local = {"ok": False, "error": str(exc)}
+        if isinstance(local, dict) and local.get("ok"):
+            local["dream_prompt"] = prompt
+            return local
+        local_error = str((local or {}).get("error")
+                          or "local dream image failed")
+        print(f"[DreamJournal] local image failed: {local_error}; "
+              "trying hosted image", flush=True)
+        try:
+            hosted = plugin.execute("generate", {
+                "prompt": prompt, "width": 768, "height": 768,
+            })
+        except Exception as exc:
+            hosted = {"ok": False, "error": str(exc)}
+        if isinstance(hosted, dict) and hosted.get("ok"):
+            hosted["dream_prompt"] = prompt
+            hosted["note"] = ("Local dream image failed; used hosted "
+                              "generation instead.")
+            return hosted
+        hosted_error = str((hosted or {}).get("error")
+                           or "hosted image generation failed")
+        return {"ok": False,
+                "error": f"image generation failed: {local_error}; {hosted_error}"}
+
+    def _reflect_on_dream(self, dream: str, image: Dict[str, Any]) -> str:
+        return dream_replay.generate_reflection(
+            self._app, dream,
+            image.get("image_path") or image.get("path"),
+            cancel_event=self._cancel_event)
+
+    def _speak_dream(self, dream: str) -> bool:
+        """Queue the finished dream for speech without changing chat."""
+        app = self._app
+        tts = getattr(app, "tts", None) if app is not None else None
+        speak = getattr(tts, "speak", None)
+        if not callable(speak) or not dream:
+            return False
+        try:
+            speak(dream)
+            return True
+        except Exception as exc:
+            print(f"[DreamJournal] dream speech failed: {exc}", flush=True)
+            return False
+
+    def _update_dream_notebook(self, dream: str, reflection: str,
+                               image: Dict[str, Any]) -> Dict[str, Any]:
+        """Append the dream and reflection under a dedicated notebook section."""
+        cfg = self._cfg()
+        section = str(cfg.get("dream_notebook_section") or "Dreams").strip()
+        if not section:
+            section = "Dreams"
+        today = datetime.now().astimezone().strftime("%Y-%m-%d")
+        lines = [
+            f"- [{today}] Dream: {dream}",
+            f"- [{today}] Reflection: {reflection}",
+        ]
+        image_path = image.get("path") or image.get("image_path")
+        if image_path:
+            lines.append(f"- [{today}] Dream image: {image_path}")
+        content = "\n".join(lines)
+        manager = getattr(self._app, "plugin_manager", None)
+        memory_plugin = (manager.get_plugin("MemoryPlugin")
+                         if manager is not None and hasattr(manager, "get_plugin")
+                         else None)
+        try:
+            if memory_plugin is not None:
+                return memory_plugin.execute("update_notebook", {
+                    "section": section, "content": content, "mode": "append",
+                })
+        except Exception as exc:
+            print(f"[DreamJournal] MemoryPlugin notebook write failed: {exc}",
+                  flush=True)
+        try:
+            from memory import tool_update_notebook
+            return tool_update_notebook(
+                cfg, section, content, mode="append")
+        except Exception as exc:
+            return {"ok": False, "error": str(exc),
+                    "section": section}
 
     def get_default_config(self) -> Dict[str, Any]:
         return {}
@@ -168,6 +399,8 @@ class DreamJournalPlugin(SepianPlugin):
             return self.web_prune()
         if cmd in ("dream", "replay", "dream_now", "dream-now"):
             return self.start_dream()
+        if cmd in ("dream_all", "dream-all", "dream_everything"):
+            return self.dream_all()
         return {"ok": False, "error": f"unknown command: {command!r}"}
 
     def handle_voice_command(self, text: str) -> Optional[str]:
@@ -192,6 +425,12 @@ class DreamJournalPlugin(SepianPlugin):
             if result.get("ok") is False:
                 return result.get("error") or "I could not dream right now."
             return result.get("message") or "I'm dreaming about what I heard."
+        if t in ("dream all", "dream everything", "dream about everything",
+                 "dream about all the ambient turns"):
+            result = self.dream_all()
+            if result.get("ok") is False:
+                return result.get("error") or "I could not start the batch dream."
+            return result.get("message") or "I'm dreaming through the journal."
         return None
 
     # ------------------------------------------------------------------
@@ -209,6 +448,10 @@ class DreamJournalPlugin(SepianPlugin):
         state = ambient_journal.status(self._cfg())
         state["ok"] = True
         state["dreaming"] = bool(self._dreaming)
+        state["dream_stage"] = self._dream_stage
+        state["dream_batch"] = bool(self._dream_batch)
+        state["dream_processed"] = int(self._dream_processed or 0)
+        state["dream_total"] = int(self._dream_total or 0)
         state["last_dream"] = self._last_dream
         state["dream_error"] = self._dream_error
         return state
@@ -240,6 +483,25 @@ class DreamJournalPlugin(SepianPlugin):
         """JSON-safe state for the web toolbar and status dialog."""
         return self._status()
 
+    def web_image_path(self) -> str:
+        """Absolute path to the newest dream image, if it is safe to serve."""
+        image = (self._last_dream or {}).get("image") or {}
+        if not isinstance(image, dict):
+            return ""
+        raw = image.get("image_path") or image.get("path") or ""
+        if not raw:
+            return ""
+        try:
+            path = Path(str(raw)).expanduser().resolve()
+            root = Path(__file__).resolve().parent.parent
+            path.relative_to(root)
+        except (OSError, ValueError):
+            return ""
+        if not path.is_file() or path.suffix.lower() not in (
+                ".jpg", ".jpeg", ".png", ".webp", ".gif"):
+            return ""
+        return str(path)
+
     def web_save(self, days: Any) -> Dict[str, Any]:
         """Save retention and immediately prune anything now too old."""
         value = self._coerce_days(days)
@@ -268,43 +530,62 @@ class DreamJournalPlugin(SepianPlugin):
         return state
 
     def start_dream(self) -> Dict[str, Any]:
-        """Start a background replay of all waiting ambient entries."""
+        """Start one complete dream cycle in the background."""
         if self._app is None:
             return {"ok": False, "error": "plugin is not bound to the app"}
         if getattr(self._app, "_shutting_down", False):
             return {"ok": False, "error": "the app is shutting down"}
         with self._dream_lock:
             if self._dreaming:
+                return self._busy_state()
+            day_input = dream_replay.read_day_input(self._cfg())
+            total = (int(day_input.get("chat_count") or 0)
+                     + int(day_input.get("ambient_count") or 0))
+            if total <= 0:
                 state = self._status()
                 state["ok"] = False
-                state["error"] = "A dream is already in progress."
-                return state
-            entries = ambient_journal.pending_entries(
-                self._cfg(), max_entries=ambient_journal.MAX_DREAM_ENTRIES)
-            if not entries:
-                state = self._status()
-                state["ok"] = False
-                state["error"] = "No ignored ambient turns are waiting to be dreamed."
+                state["error"] = "Nothing from today is available to dream about yet."
                 return state
             self._dreaming = True
             self._dream_error = ""
+            self._dream_stage = "dreaming"
+            self._dream_batch = False
+            self._dream_processed = 0
+            self._dream_total = total
             self._cancel_event.clear()
             thread = threading.Thread(
-                target=self._dream_worker, args=(entries,),
+                target=self._dream_worker, args=(day_input,),
                 name="sepian-dream", daemon=True)
             self._dream_thread = thread
-        thread.start()
+        try:
+            thread.start()
+        except Exception as exc:
+            with self._dream_lock:
+                self._dreaming = False
+                self._dream_thread = None
+                self._dream_stage = ""
+            return {"ok": False, "error": f"could not start dream: {exc}"}
         state = self._status()
         state["started"] = True
-        state["dream_entry_count"] = len(entries)
+        state["dream_entry_count"] = total
+        state["dream_chat_count"] = int(day_input.get("chat_count") or 0)
+        state["dream_ambient_count"] = int(day_input.get("ambient_count") or 0)
+        state["dream_day"] = day_input.get("day")
         state["message"] = (
-            f"Dreaming about {len(entries)} ignored ambient "
-            f"turn{'' if len(entries) == 1 else 's'}…")
+            f"Dreaming about today's {state['dream_chat_count']} conversation "
+            f"turn{'' if state['dream_chat_count'] == 1 else 's'} and "
+            f"{state['dream_ambient_count']} ignored ambient "
+            f"turn{'' if state['dream_ambient_count'] == 1 else 's'}; "
+            "painting, reflecting, and updating the notebook.")
         return state
 
     def web_dream(self) -> Dict[str, Any]:
-        """Browser bridge for starting a replay."""
+        """Browser bridge for starting one complete dream cycle."""
         return self.start_dream()
+
+    def web_dream_all(self) -> Dict[str, Any]:
+        """Browser bridge for the sequential batch dream cycle."""
+        return self.dream_all()
 
     def _generate_dream(self, entries) -> str:
         """Model call kept separate so tests can provide a fake dream."""
@@ -312,36 +593,11 @@ class DreamJournalPlugin(SepianPlugin):
             self._app, entries, cancel_event=self._cancel_event)
 
     def _dream_worker(self, entries) -> None:
-        """Generate, store, and only then mark the source entries dreamed."""
-        cfg = self._cfg()
+        """Run one full cycle, then release the batch/single-dream state."""
         try:
-            text = self._generate_dream(entries)
-            if not text or not str(text).strip():
-                raise RuntimeError("the model returned no dream text")
-            stored = ambient_journal.append_dream(
-                cfg, text, entry_count=len(entries))
-            if not stored:
-                raise RuntimeError("the dream could not be saved")
-            marked = ambient_journal.mark_dreamed(cfg, entries)
-            if marked <= 0:
-                raise RuntimeError(
-                    "the dream was saved, but its source turns could not be marked")
-            self._last_dream = ambient_journal.last_dream(cfg) or {
-                "text": str(text), "entries": len(entries)}
-            self._dream_error = ""
-            print(f"[DreamJournal] dreamed {marked} ambient turn(s) "
-                  f"-> {stored}", flush=True)
-        except dream_replay.DreamCancelled:
-            self._dream_error = "Dream cancelled."
-        except Exception as exc:
-            self._dream_error = str(exc) or "dream replay failed"
-            print(f"[DreamJournal] replay failed: {exc}", flush=True)
+            self._run_dream_cycle(entries)
         finally:
-            with self._dream_lock:
-                self._dreaming = False
-                self._dream_thread = None
-            if not self._is_web():
-                self._schedule_ui(self._refresh_window)
+            self._finish_dream()
 
     def web_prune(self) -> Dict[str, Any]:
         """Remove whole journal days older than the configured retention."""
@@ -499,7 +755,15 @@ class DreamJournalPlugin(SepianPlugin):
         count = int(state.get("pending") or 0)
         noun = "turn" if count == 1 else "turns"
         if state.get("dreaming"):
-            self._window_status.set("Dreaming about what Adam overheard…")
+            stage = state.get("dream_stage") or "dreaming"
+            labels = {
+                "dreaming": "Weaving the dream…",
+                "painting": "Painting the dream…",
+                "reflecting": "Reflecting on the image…",
+                "notebook": "Updating the notebook…",
+                "saving": "Saving the dream…",
+            }
+            self._window_status.set(labels.get(stage, "Dreaming…"))
         else:
             self._window_status.set(
                 f"{count} ignored ambient {noun} waiting to be dreamed.")
@@ -518,7 +782,14 @@ class DreamJournalPlugin(SepianPlugin):
             self._window_days.set(str(days))
         except Exception:
             pass
-        dream = (state.get("last_dream") or {}).get("text") or "No dream yet."
+        last = state.get("last_dream") or {}
+        dream = last.get("text") or "No dream yet."
+        if last.get("reflection"):
+            dream += "\n\nReflection:\n" + str(last["reflection"])
+        image = last.get("image") or {}
+        if image.get("path") or image.get("image_path"):
+            dream += ("\n\nImage: "
+                      + str(image.get("path") or image.get("image_path")))
         widget = self._window_dream
         if widget is not None:
             try:

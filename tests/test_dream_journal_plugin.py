@@ -10,7 +10,8 @@ import json
 import os
 import sys
 import tempfile
-from datetime import date
+import threading
+from datetime import date, datetime, timezone
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
@@ -44,6 +45,29 @@ def write_day(cfg, day, texts):
     return path
 
 
+class FakeImageManager:
+    def __init__(self, plugin):
+        self.plugin = plugin
+
+    def get_plugin(self, name):
+        return self.plugin if name == "ImageGenerationPlugin" else None
+
+
+class FakeImages:
+    enabled = True
+
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, command, args):
+        self.calls.append((command, args))
+        if command == "local_generate":
+            return {"ok": False, "error": "local model unavailable"}
+        return {"ok": True, "path": "generated_images/dream.jpg",
+                "image_path": os.path.join(os.getcwd(), "dream.jpg"),
+                "provider": "pollinations"}
+
+
 class FakeApp:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -56,6 +80,14 @@ class FakeApp:
 
     def _display(self, sender, message, system=False):
         self.messages.append((sender, message, system))
+
+
+class FakeTTS:
+    def __init__(self):
+        self.spoken = []
+
+    def speak(self, text, *args, **kwargs):
+        self.spoken.append(text)
 
 
 print("Dream journal: pending count covers every retained day")
@@ -149,8 +181,9 @@ with tempfile.TemporaryDirectory() as work:
     }
     app = FakeApp(cfg)
     plugin = DreamJournalPlugin()
-    check(plugin.get_commands() == ["open", "status", "retention", "prune", "dream"],
-          "the plugin exposes status, retention, prune, and dream commands",
+    check(plugin.get_commands() == ["open", "status", "retention", "prune",
+                                     "dream", "dream_all"],
+          "the plugin exposes status, retention, prune, dream, and batch commands",
           plugin.get_commands())
     plugin.set_app(app)
     state = plugin.web_state()
@@ -206,6 +239,7 @@ with tempfile.TemporaryDirectory() as work:
     }
     write_day(cfg, "2026-11-08", ["side one", "side two"])
     app = FakeApp(cfg)
+    app.tts = FakeTTS()
     plugin = DreamJournalPlugin()
     plugin.set_app(app)
     check(plugin.web_state().get("pending") == 2,
@@ -213,13 +247,36 @@ with tempfile.TemporaryDirectory() as work:
           plugin.web_state())
 
     plugin._generate_dream = lambda entries: "A table under a garden moon."
+    plugin._generate_dream_image = lambda dream: {
+        "ok": True,
+        "path": "generated_images/dream.jpg",
+        "image_path": os.path.join(work, "dream.jpg"),
+        "provider": "local-sd15",
+        "width": 512,
+        "height": 512,
+    }
+    plugin._reflect_on_dream = lambda dream, image: (
+        "The garden feels like a promise I have not kept yet.")
+    plugin._update_dream_notebook = lambda dream, reflection, image: {
+        "ok": True, "section": "Dreams",
+    }
     plugin._dream_worker(journal.pending_entries(cfg))
     state = plugin.web_state()
+    last = state.get("last_dream") or {}
     check(state.get("pending") == 0,
-          "a successful replay consumes both entries", state)
-    check((state.get("last_dream") or {}).get("text") ==
-          "A table under a garden moon.",
+          "a successful cycle consumes both entries", state)
+    check(last.get("text") == "A table under a garden moon.",
           "the dream is available to the status view", state)
+    check(app.tts.spoken == ["A table under a garden moon."],
+          "the dream is spoken once after the image is made", app.tts.spoken)
+    check(last.get("reflection") ==
+          "The garden feels like a promise I have not kept yet.",
+          "the reflection is stored with the dream", last)
+    check((last.get("image") or {}).get("path") ==
+          "generated_images/dream.jpg",
+          "the dream image is stored with the dream", last)
+    check((last.get("notebook") or {}).get("ok") is True,
+          "the notebook result is stored with the dream", last)
     check(state.get("dreaming") is False and state.get("dream_error") == "",
           "the replay state returns to idle", state)
     check(journal.dream_path(cfg).exists(),
@@ -232,18 +289,99 @@ with tempfile.TemporaryDirectory() as work:
 
     write_day(cfg, "2026-11-08", ["another side conversation"])
     before = journal.pending_count(cfg)
+    app.tts.spoken.clear()
 
-    def fail(_entries):
-        raise RuntimeError("model down")
+    def fail_image(_dream):
+        return {"ok": False, "error": "no dream image"}
 
-    plugin._generate_dream = fail
+    plugin._generate_dream_image = fail_image
     plugin._dream_worker(journal.pending_entries(cfg))
     state = plugin.web_state()
     check(journal.pending_count(cfg) == before,
-          "a failed dream leaves its source entries pending",
+          "a failed image leaves its source entries pending",
           (before, journal.pending_count(cfg)))
-    check("model down" in (state.get("dream_error") or ""),
-          "the failure is visible to the UI", state)
+    check("no dream image" in (state.get("dream_error") or ""),
+          "the image failure is visible to the UI", state)
+    check(app.tts.spoken == [],
+          "a failed image does not speak the dream", app.tts.spoken)
+
+    calls = []
+    plugin._run_dream_cycle = lambda entries: (calls.append(entries) or False)
+    plugin._dreaming = True
+    plugin._dream_all_worker(1)
+    check(len(calls) == 1,
+          "a failed batch stops after one attempt instead of spinning", calls)
+    check(plugin.web_state().get("dreaming") is False,
+          "a failed batch releases the dreaming state")
+    plugin.shutdown()
+
+print("Dream journal plugin: Dream now reads the whole day")
+
+with tempfile.TemporaryDirectory() as work:
+    cfg = {
+        "ambient_journal_enabled": True,
+        "ambient_journal_dir": os.path.join(work, "ambient"),
+        "ambient_journal_retention_days": 30,
+        "log_path": os.path.join(work, "chat"),
+    }
+    os.makedirs(cfg["log_path"])
+    now = datetime.now(timezone.utc)
+    local_day = datetime.now().astimezone().strftime("%Y-%m-%d")
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    log_day = now.date().isoformat()
+    with open(os.path.join(cfg["log_path"], f"chat-{log_day}.jsonl"),
+              "w", encoding="utf-8") as handle:
+        for entry in (
+                {"ts": stamp, "role": "user",
+                 "content": "We planned the garden."},
+                {"ts": stamp, "role": "assistant",
+                 "content": "I remembered the table."}):
+            handle.write(json.dumps(entry) + "\n")
+    write_day(cfg, local_day, ["ambient today"])
+    app = FakeApp(cfg)
+    plugin = DreamJournalPlugin()
+    plugin.set_app(app)
+    seen = []
+    done = threading.Event()
+
+    def fake_worker(entries):
+        seen.append(entries)
+        plugin._finish_dream()
+        done.set()
+
+    plugin._dream_worker = fake_worker
+    result = plugin.start_dream()
+    check(result.get("started") is True,
+          "Dream now starts without waiting for an ambient backlog", result)
+    check(result.get("dream_chat_count") == 2
+          and result.get("dream_ambient_count") == 1,
+          "Dream now reports the whole-day input", result)
+    check(done.wait(3),
+          "the whole-day input reaches the dream worker", seen)
+    check(seen and isinstance(seen[0], dict)
+          and len(seen[0].get("dialogue") or []) == 2,
+          "the worker receives answered conversation", seen)
+    plugin.shutdown()
+
+print("Dream journal plugin: dream image uses a hosted fallback")
+
+with tempfile.TemporaryDirectory() as work:
+    cfg = {
+        "ambient_journal_enabled": True,
+        "ambient_journal_dir": os.path.join(work, "ambient"),
+    }
+    app = FakeApp(cfg)
+    images = FakeImages()
+    app.plugin_manager = FakeImageManager(images)
+    plugin = DreamJournalPlugin()
+    plugin._app = app
+    result = plugin._generate_dream_image("A table under a garden moon.")
+    check(result.get("ok") is True and result.get("provider") == "pollinations",
+          "a failed local image falls back to the hosted image", result)
+    check([call[0] for call in images.calls] == ["local_generate", "generate"],
+          "both image paths are attempted in order", images.calls)
+    check("garden moon" in images.calls[0][1].get("prompt", ""),
+          "the dream is passed to the image plugin", images.calls)
     plugin.shutdown()
 
 print("Dream journal plugin: startup cleanup")

@@ -89,6 +89,10 @@ class BoundaryLayer:
         self._lock = threading.Lock()
         self._store = None          # lazily loaded
         self._speaker = None        # per-turn override (peer relay)
+        self._speaker_source = "turn"
+        self._speaker_confidence = ""
+        self._voice_unmatched = False  # voice ID ran but matched nobody
+        self._face_evidence = None     # face seen near this voice turn
 
     # -- config helpers -------------------------------------------------
     @property
@@ -115,13 +119,19 @@ class BoundaryLayer:
             return ""
         self.cfg["boundary_user"] = name
         self._speaker = None
+        self._speaker_source = "turn"
+        self._speaker_confidence = ""
+        self._voice_unmatched = False
+        self._face_evidence = None
         return name
 
     def resolve_speaker(self):
         """Who is in front of the mic/camera right now, or "" if unknown.
 
-        Order: face recognition (when wired), then the name claimed with
-        "/whoami" or set in Settings, then nothing.
+        Order: face recognition (when wired), then an explicit voice-ID
+        result, then the name claimed with "/whoami" or set in Settings.
+        An unmatched voice stays unknown instead of inheriting the
+        configured user's name.
         """
         if self._speaker:
             return self._speaker
@@ -133,12 +143,118 @@ class BoundaryLayer:
                 seen = None
             if seen:
                 return str(seen).strip()
+        if self._voice_unmatched:
+            return ""
         return self.default_user()
 
     # -- speaker attribution -------------------------------------------
-    def for_user(self, user_id):
-        """Set the speaker for the next check, and return self (chainable)."""
+    def for_user(self, user_id, confidence=None, source="turn",
+                 face_max_age_s=None):
+        """Set the speaker for the next check, and return self (chainable).
+
+        ``confidence`` is the voiceprint confidence for a voice turn
+        (``high`` or ``tentative``); ``source`` records whether the name
+        came from the voiceprint or the speaker's own words.
+
+        A voice match is corroborated by a face seen in the recent window.
+        Agreement upgrades a tentative voice match to high; disagreement
+        never changes the speaker and is recorded as a conflict. The face
+        does not get a vote of its own here: it may belong to someone else
+        in the camera's field of view.
+        """
         self._speaker = str(user_id).strip() if user_id else None
+        self._speaker_source = str(source or "turn").strip().lower() or "turn"
+        self._speaker_confidence = str(confidence or "").strip().lower()
+        self._voice_unmatched = False
+        self._face_evidence = None
+
+        if self._speaker and self._speaker_source == "turn" \
+                and self._speaker_confidence in {"high", "tentative"}:
+            window = face_max_age_s
+            if window is None:
+                window = self.cfg.get("boundary_face_witness_s", 10.0)
+            try:
+                window = max(0.1, float(window))
+            except (TypeError, ValueError):
+                window = 10.0
+            face = self._recent_face_witness(window)
+            if face:
+                same = face["name"].casefold() == self._speaker.casefold()
+                self._face_evidence = {
+                    "face": face,
+                    "agreement": "match" if same else "mismatch",
+                    "corroborated": bool(same),
+                    "voice_confidence": self._speaker_confidence,
+                }
+                if same:
+                    # A second independent signal raises a tentative
+                    # voiceprint to a confirmed identity. A high match is
+                    # already high; it is only marked as corroborated.
+                    self._speaker_confidence = "high"
+                    print(f"[BOUNDARY] face agrees with voice: "
+                          f"{self._speaker} (face {face['age_s']:.1f}s old)",
+                          flush=True)
+                else:
+                    print(f"[BOUNDARY] face/voice mismatch: voice="
+                          f"{self._speaker}, face={face['name']} "
+                          f"({face['age_s']:.1f}s old); voice remains speaker",
+                          flush=True)
+        return self
+
+    def _recent_face_witness(self, max_age_s):
+        """Return the latest face observation within *max_age_s*.
+
+        The local provider remembers a face for a short window. A remote
+        or test provider that has no ``recent`` method is treated as a
+        current observation. Any provider failure is a soft miss, never a
+        reason to drop a recognized voice turn.
+        """
+        provider = self.face_provider
+        if provider is None:
+            return None
+        try:
+            if hasattr(provider, "recent"):
+                observation = provider.recent(max_age_s)
+            else:
+                name = provider()
+                observation = ({"name": name, "confidence": None,
+                                "age_s": 0.0} if name else None)
+        except Exception as e:
+            print(f"[BOUNDARY] face witness failed: {e}", flush=True)
+            return None
+        if isinstance(observation, str):
+            observation = {"name": observation, "confidence": None,
+                           "age_s": 0.0}
+        if not isinstance(observation, dict):
+            return None
+        name = " ".join(str(observation.get("name") or "").split())
+        if not name or name.lower() in {"unknown", "none", "null", "stranger"}:
+            return None
+        try:
+            age = max(0.0, float(observation.get("age_s") or 0.0))
+        except (TypeError, ValueError):
+            age = 0.0
+        confidence = observation.get("confidence")
+        try:
+            confidence = (round(float(confidence), 3)
+                          if confidence is not None else None)
+        except (TypeError, ValueError):
+            confidence = None
+        return {"name": name, "confidence": confidence, "age_s": round(age, 2)}
+
+    def for_unknown_speaker(self):
+        """Mark this turn as an explicit voice-ID miss.
+
+        The configured ``boundary_user`` is a convenience for typed
+        turns, not evidence that an unrecognized voice belongs to that
+        person. Keeping the miss separate makes the gate, badge and
+        prompt all agree that this turn is unidentified.
+        """
+        self._speaker = None
+        self._speaker_source = "turn"
+        self._speaker_confidence = ""
+        self._voice_unmatched = True
+        self._face_evidence = None
         return self
 
     def current_user(self):
@@ -146,6 +262,10 @@ class BoundaryLayer:
 
     def clear_speaker(self):
         self._speaker = None
+        self._speaker_source = "turn"
+        self._speaker_confidence = ""
+        self._voice_unmatched = False
+        self._face_evidence = None
 
     # -- persistence ----------------------------------------------------
     def _load(self):
@@ -439,7 +559,7 @@ class BoundaryLayer:
     def identity_state(self):
         """(source, name) for the UI: where the current name came from."""
         if self._speaker:
-            return "turn", self._speaker
+            return self._speaker_source or "turn", self._speaker
         if self.face_provider is not None:
             try:
                 seen = self.face_provider()
@@ -447,8 +567,26 @@ class BoundaryLayer:
                 seen = None
             if seen:
                 return "face", str(seen).strip()
+        if self._voice_unmatched:
+            return "voice_unknown", ""
         named = self.default_user()
         return ("named", named) if named else ("unknown", "")
+
+    def speaker_confidence(self):
+        """Confidence of the current speaker override, when there is one."""
+        return self._speaker_confidence if self._speaker else ""
+
+    def speaker_evidence(self):
+        """Return the voice/face evidence behind the current speaker.
+
+        ``speaker_confidence()`` already reflects an agreement upgrade.
+        This method keeps the original voice confidence and the face's
+        timestamp/confidence for the prompt, logs, and tests. It is empty
+        for typed turns and for turns without a voice/face pair.
+        """
+        if not self._face_evidence:
+            return {}
+        return dict(self._face_evidence)
 
     def snapshot(self):
         """Human-readable affinity map, for /boundary and tests."""

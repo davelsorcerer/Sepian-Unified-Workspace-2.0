@@ -15,7 +15,8 @@ BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE)
 
 from ambient_journal import (append_unanswered, journal_dir, journal_path,
-                             read_day)
+                             mark_dreamed, pending_entries, read_day,
+                             recent_entries)
 from sepian_app_llm import AppLLM
 
 FAILURES = []
@@ -173,6 +174,32 @@ with tempfile.TemporaryDirectory() as work:
         handle.write("not json\n")
     check(len(read_day(cfg, max_entries=10)) >= 1,
           "a malformed line is skipped")
+
+print("Ambient journal: recent side conversations include dreamed entries")
+
+with tempfile.TemporaryDirectory() as work:
+    cfg = {
+        "ambient_journal_enabled": True,
+        "ambient_journal_dir": os.path.join(work, "ambient"),
+    }
+    for i in range(4):
+        append_unanswered(cfg, text=f"side conversation {i}",
+                          speaker="Alex",
+                          decision={"respond": False, "topic": "testing"})
+    recent = recent_entries(cfg, max_entries=2)
+    check([e.get("text") for e in recent] == [
+        "side conversation 2", "side conversation 3"],
+        "recent side conversations keep the newest turns", recent)
+    all_entries = recent_entries(cfg, max_entries=10)
+    check(len(all_entries) == 4, "the recent map can see all retained turns",
+          all_entries)
+    mark_dreamed(cfg, all_entries[:1])
+    check(len(recent_entries(cfg, max_entries=10)) == 4,
+          "a dreamed turn remains available as side context")
+    check(len(pending_entries(cfg, max_entries=10)) == 3,
+          "dreaming still advances the pending queue")
+    check(recent_entries({**cfg, "ambient_journal_enabled": False}) == [],
+          "disabled journals expose no side context")
 
 print("Ambient journal: the chat log is untouched")
 

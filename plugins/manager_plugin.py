@@ -56,6 +56,32 @@ class ManagerPlugin:
         # Expression state
         self._last_expression = None
 
+        # Latest identity published by the detector's presence signal.
+        self._last_face_name = None
+        self._last_face_confidence = None
+
+        # Automatic unknown-person enrollment.  The coordinator asks for a
+        # name, then briefly owns the camera and microphone so it can capture
+        # 20 face samples and three voice samples.  _enrolling is the
+        # monitor's guard: while it is set, the absent signal file means "the
+        # detector was deliberately stopped", not "the person walked away".
+        self._enrolling = False
+        self._camera_was_suspended = True
+        self._enrollment_suppress_until = 0.0
+        self._enrollment_restart_grace_until = 0.0
+        self._unknown_since = None
+        self._auto_enroll_unknown = True
+        self._enrollment = None
+        try:
+            try:
+                from .unknown_enrollment import UnknownEnrollmentCoordinator
+            except ImportError:
+                from unknown_enrollment import UnknownEnrollmentCoordinator
+            self._enrollment = UnknownEnrollmentCoordinator(self)
+        except Exception as e:
+            print(f"[MANAGER] enrollment coordinator unavailable: {e}",
+                  flush=True)
+
         # Detector mode:
         #   "wake"   -> a detected person greets, wakes the voice into
         #               active listen and triggers a camera description
@@ -87,6 +113,11 @@ class ManagerPlugin:
     # Detector mode: "wake" (original behaviour) vs "follow"
     # ------------------------------------------------------------------ #
     MODES = ("wake", "follow")
+    # The detector needs a few identity votes before it publishes a name.
+    # Asking on the first unknown frame would interrogate David every time
+    # the recogniser was still settling, so an unknown face must stay
+    # unknown for this long before the enrollment question is allowed.
+    UNKNOWN_STABLE_SECONDS = 3.0
 
     def get_mode(self):
         """Current detector mode: 'wake' or 'follow'."""
@@ -131,12 +162,15 @@ class ManagerPlugin:
     # Required by plugin_manager.py
     # ------------------------------------------------------------------ #
     def get_description(self):
-        return ("Manage the external person detector: wake and greet on "
-                "detection (mode 'wake') or only follow the person with "
-                "the avatar's eyes/head (mode 'follow')")
+        return ("Manage the external person detector/face recognizer: wake "
+                "and greet on detection (mode 'wake') or only follow the "
+                "person with the avatar's eyes/head (mode 'follow'). "
+                "Unknown faces are asked for a name and enrolled with 20 "
+                "face samples and three voice samples. "
+                "manager:who_is_here reports the recognized face.")
 
     def get_commands(self):
-        return ["manager:status", "manager:reset_greet", "manager:stop", "manager:describe_camera", "manager:get_last_description", "manager:set_mode", "manager:get_mode", "manager:set_enabled", "manager:get_enabled"]
+        return ["manager:status", "manager:reset_greet", "manager:stop", "manager:describe_camera", "manager:get_last_description", "manager:who_is_here", "manager:set_mode", "manager:get_mode", "manager:set_enabled", "manager:get_enabled", "manager:enrollment_status"]
 
     def execute(self, command, args=None):
         """Main entry point for plugin commands."""
@@ -170,27 +204,50 @@ class ManagerPlugin:
     def _get_status(self):
         """Internal helper to get status."""
         status = "Running" if self._detector_proc and self._detector_proc.poll() is None else "Stopped"
-        return {"ok": True, "status": status}
+        face = self.who_is_here()
+        return {"ok": True, "status": status,
+                "face_present": face.get("present"),
+                "face_name": face.get("name"),
+                "face_confidence": face.get("confidence")}
 
     def _stop_detector(self):
-        """Stop the external detector process."""
-        if self._detector_proc:
+        """Stop the external detector process and wait for the camera.
+
+        Waiting matters for enrollment: the OpenCV enrollment capture opens
+        the same /dev/video node, so returning before the detector has exited
+        leaves the camera busy and the capture fails.  SIGTERM also skips
+        person_detector's own finally block, so the stale presence signal is
+        removed here.
+        """
+        proc = self._detector_proc
+        self._detector_proc = None
+        if proc is not None:
             print("[MANAGER] Stopping detector process...", flush=True)
-            self._detector_proc.terminate()
-            self._detector_proc = None
-            # SIGTERM skips person_detector's own `finally` cleanup, so
-            # the presence file it wrote stays on disk. Left there the
-            # monitor reads a phantom "person is still standing in front
-            # of him" forever: gaze frozen, greeting state stuck, and
-            # (in wake mode) the voice held in ACTIVE_LISTEN. Deleting
-            # it here is what makes OFF actually mean "no person".
             try:
-                if os.path.exists(self._signal_file):
-                    os.remove(self._signal_file)
-            except OSError:
+                proc.terminate()
+            except Exception:
                 pass
-            return True
-        return False
+            wait = getattr(proc, "wait", None)
+            if callable(wait):
+                try:
+                    wait(timeout=2)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                    try:
+                        wait(timeout=1)
+                    except Exception:
+                        pass
+        # Always clean the file, even when the process had already died.
+        try:
+            if os.path.exists(self._signal_file):
+                os.remove(self._signal_file)
+        except OSError:
+            pass
+        self._clear_face()
+        return proc is not None
 
     # ------------------------------------------------------------------ #
     # On/off switch (Detector menu -> "Person detector")
@@ -252,6 +309,8 @@ class ManagerPlugin:
                 return {"ok": True, "message": "Camera description triggered in background."}
             elif command == "manager:get_last_description":
                 return self._get_last_description()
+            elif command == "manager:who_is_here":
+                return self.who_is_here()
             elif command == "manager:set_enabled":
                 return self.set_enabled((args or {}).get("enabled", True))
             elif command == "manager:get_enabled":
@@ -261,6 +320,14 @@ class ManagerPlugin:
             elif command == "manager:get_mode":
                 return {"ok": True, "mode": self.get_mode(),
                         "modes": list(self.MODES)}
+            elif command == "manager:enrollment_status":
+                status = (self._enrollment.status()
+                          if self._enrollment is not None else {})
+                return {"ok": True, "auto_enroll_unknown":
+                        self._auto_enroll_unknown,
+                        "enrolling_resources": self._enrolling,
+                        "suppress_until": self._enrollment_suppress_until,
+                        **status}
             else:
                 return {"ok": False, "error": f"Unknown command: {command}"}
         except Exception as e:
@@ -285,6 +352,15 @@ class ManagerPlugin:
             if saved in self.MODES:
                 self._mode = saved
                 print(f"[MANAGER] mode from config -> {saved}", flush=True)
+        except Exception:
+            pass
+        try:
+            cfg = getattr(app, "cfg", None) or {}
+            self._auto_enroll_unknown = bool(
+                cfg.get("auto_enroll_unknown", True))
+            print(f"[MANAGER] auto-enroll unknown faces: "
+                  f"{'ON' if self._auto_enroll_unknown else 'OFF'}",
+                  flush=True)
         except Exception:
             pass
 
@@ -319,6 +395,7 @@ class ManagerPlugin:
         # If we had a detection while we were unbound, handle it now.
         if self._pending_detection:
             self._pending_detection = False
+            self._update_face(self._read_signal())
             self._greet_and_listen()
 
     def get_all_commands(self):
@@ -439,6 +516,10 @@ class ManagerPlugin:
         can't open a camera, and nothing else in the app notices — person
         detection would quietly stay off for the rest of the session.
         poll() also reaps the dead child so it doesn't linger as a zombie."""
+        if getattr(self, "_enrolling", False):
+            # Enrollment deliberately stops the detector; the watchdog must
+            # not open the camera underneath the face capture.
+            return
         proc = self._detector_proc
         if not getattr(self, "_user_enabled", True):
             # Deliberate off via the Detector menu. The watchdog exists
@@ -492,6 +573,7 @@ class ManagerPlugin:
                             )
                             if self._pending_detection:
                                 self._pending_detection = False
+                                self._update_face(self._read_signal())
                                 self._greet_and_listen()
                         return bound_success
                 except Exception as e:
@@ -529,6 +611,7 @@ class ManagerPlugin:
             self._late_bound_logged = True
             if self._pending_detection:
                 self._pending_detection = False
+                self._update_face(self._read_signal())
                 self._greet_and_listen()
 
         return True
@@ -558,9 +641,29 @@ class ManagerPlugin:
                     last_exists = exists
 
                 if not exists:
+                    if getattr(self, "_enrolling", False):
+                        # The detector is off because enrollment owns the
+                        # camera.  Do not clear the face/greeting state: the
+                        # person is still here, waiting to be enrolled.
+                        time.sleep(0.2)
+                        continue
+                    if time.time() < self._enrollment_restart_grace_until:
+                        # The detector was just restarted after enrollment;
+                        # the signal file is briefly absent.  Do not mistake
+                        # that startup gap for the person leaving.
+                        time.sleep(0.2)
+                        continue
+                    # A real departure ends the post-enrollment grace, so
+                    # the next unknown face is asked about even if it arrives
+                    # within the suppression window.
+                    self._enrollment_suppress_until = 0.0
+                    if self._enrollment is not None:
+                        self._enrollment.person_left()
+                    self._unknown_since = None
                     # No signal → person left. Reset state; in wake mode
                     # also drop the voice back to wake loop. Follow mode
                     # never owns the voice, so it is left alone.
+                    self._clear_face()
                     with self._lock:
                         was_active = self._greeted or self._pending_detection
                         self._greeted = False
@@ -593,22 +696,41 @@ class ManagerPlugin:
                     time.sleep(0.4)
                     continue
 
-                # We are bound and person is here
+                # We are bound and person is here. Update the identity
+                # before the gaze so status/who_is_here is current even
+                # when the app is still finishing its startup binding.
+                self._update_face(self._read_signal())
+
                 # Eyes/head follow the person in BOTH modes — only the
                 # wake-up side effects belong to "wake".
                 self._set_gaze(self._read_gaze())
                 with self._lock:
+                    if self._last_face_name:
+                        self._unknown_since = None
+                    elif self._unknown_since is None:
+                        self._unknown_since = time.time()
+                    unknown_for = (time.time() - self._unknown_since
+                                   if self._unknown_since else 0.0)
                     greeted = self._greeted
 
                 if not greeted:
-                    with self._lock:
-                        self._greeted = True
-                    if self.get_mode() == "follow":
-                        print("[MONITOR] NEW detection → follow mode: "
-                              "tracking only (no wake)", flush=True)
+                    # Let LBPH collect its identity votes before asking a
+                    # stranger's name.  Without this, every known person
+                    # would be asked who they are during the first frames
+                    # after a restart.
+                    if (not self._last_face_name
+                            and unknown_for < self.UNKNOWN_STABLE_SECONDS):
+                        pass
                     else:
-                        print("[MONITOR] NEW detection → greeting", flush=True)
-                        self._greet_and_listen()
+                        with self._lock:
+                            self._greeted = True
+                        if self.get_mode() == "follow":
+                            print("[MONITOR] NEW detection → follow mode: "
+                                  "tracking only (no wake)", flush=True)
+                        else:
+                            print("[MONITOR] NEW detection → greeting",
+                                  flush=True)
+                            self._greet_and_listen()
                 elif self.get_mode() == "wake" and self._voice and \
                         self._voice.get_mode() == self._voice.WAKE_LOOP:
                     # Voice might have just come online - try to put it in active listen
@@ -661,13 +783,90 @@ class ManagerPlugin:
         except (OSError, ValueError, TypeError) as e:
             print(f"[MONITOR] Expression signal error: {e}", flush=True)
 
-    def _read_gaze(self):
+    def _read_signal(self):
+        """Read the detector's presence/identity payload."""
         try:
             with open(self._signal_file, encoding="utf-8") as signal:
                 payload = json.load(signal)
-            return payload.get("gaze", "center")
+            return payload if isinstance(payload, dict) else {}
         except (OSError, ValueError, TypeError):
-            return "center"
+            return {}
+
+    @staticmethod
+    def _signal_name(payload):
+        if not isinstance(payload, dict) or payload.get("known") is False:
+            return None
+        name = payload.get("name") or payload.get("face_name")
+        name = str(name).strip() if name else ""
+        if name.lower() in {"", "unknown", "none", "null", "stranger"}:
+            return None
+        return name
+
+    def who_is_here(self):
+        """Return the current recognized face, if the detector sees one."""
+        payload = self._read_signal()
+        name = self._signal_name(payload)
+        confidence = payload.get("confidence")
+        try:
+            confidence = round(float(confidence), 3) \
+                if confidence is not None else None
+        except (TypeError, ValueError):
+            confidence = None
+        return {
+            "ok": True,
+            "present": bool(payload),
+            "name": name,
+            "confidence": confidence,
+            "known": bool(name),
+            "gaze": payload.get("gaze", "center") if payload else "center",
+        }
+
+    def _update_face(self, payload):
+        name = self._signal_name(payload)
+        confidence = payload.get("confidence") if isinstance(payload, dict) else None
+        try:
+            confidence = round(float(confidence), 3) \
+                if confidence is not None else None
+        except (TypeError, ValueError):
+            confidence = None
+        with self._lock:
+            changed = name != self._last_face_name
+            self._last_face_name = name
+            self._last_face_confidence = confidence
+        if name:
+            # The new profile is live and the detector has recognized it;
+            # there is no reason to keep suppressing enrollment prompts.
+            self._enrollment_suppress_until = 0.0
+        if changed:
+            if name:
+                print(f"[MONITOR] face -> {name}"
+                      + (f" ({confidence:.0%})" if confidence is not None else ""),
+                      flush=True)
+            else:
+                print("[MONITOR] face -> unknown", flush=True)
+        if self._app is not None:
+            try:
+                self._app.last_face_name = name or ""
+                self._app.last_face_confidence = confidence
+            except Exception:
+                pass
+
+    def _clear_face(self):
+        with self._lock:
+            changed = self._last_face_name is not None
+            self._last_face_name = None
+            self._last_face_confidence = None
+        if self._app is not None:
+            try:
+                self._app.last_face_name = ""
+                self._app.last_face_confidence = None
+            except Exception:
+                pass
+        if changed:
+            print("[MONITOR] face -> none (person left)", flush=True)
+
+    def _read_gaze(self):
+        return self._read_signal().get("gaze", "center")
 
     def _set_gaze(self, gaze):
         if gaze not in ("center", "middleleft", "middleright", "left", "right"):
@@ -687,6 +886,11 @@ class ManagerPlugin:
     def _greet_and_listen(self):
         """Speak a greeting and kick the voice engine into active command mode."""
         print("[HANDLE] _greet_and_listen entered", flush=True)
+        if self._last_face_name:
+            print(f"[HANDLE] recognized face: {self._last_face_name}",
+                  flush=True)
+        else:
+            print("[HANDLE] recognized face: unknown", flush=True)
 
         # "follow" mode only watches: no greeting, no camera description,
         # and the voice is never touched.
@@ -705,7 +909,24 @@ class ManagerPlugin:
 
         # Don't speak if TTS is already busy (e.g., mid-sentence)
         if self._tts.busy.is_set():
-            print("[HANDLE] TTS is busy â skipping", flush=True)
+            # Do not burn the one greeting on a busy TTS queue: when the
+            # current sentence finishes, the monitor can try again and ask
+            # the unknown person's name.
+            print("[HANDLE] TTS is busy â will retry", flush=True)
+            with self._lock:
+                self._greeted = False
+            return
+
+        # An unknown face gets one question: who are you?  The coordinator
+        # owns that question and the subsequent 20-picture/voice capture.
+        # A recent successful enrollment suppresses this for a while so the
+        # detector's first few uncertain frames cannot start a second one.
+        if (not self._last_face_name
+                and self._auto_enroll_unknown
+                and self._enrollment is not None
+                and time.time() >= self._enrollment_suppress_until
+                and self._enrollment.start()):
+            print("[HANDLE] unknown face -> enrollment question", flush=True)
             return
 
         # Trigger camera description in background (non-blocking)
@@ -735,6 +956,81 @@ class ManagerPlugin:
             with self._lock:
                 self._greeted = False
                 self._pending_detection = True
+
+    def handle_enrollment_reply(self, text, speaker=None):
+        """Consume a name answer before normal voice/chat processing.
+
+        Called from AppVoice._on_command and AppLLM._send.  Returning True
+        tells those paths that the enrollment coordinator owns this turn.
+        """
+        if self._enrollment is None:
+            return False
+        try:
+            return bool(self._enrollment.handle_text(text, speaker=speaker))
+        except Exception as e:
+            print(f"[MANAGER] enrollment reply failed: {e}", flush=True)
+            return False
+
+    def _enrollment_accepted(self, name):
+        """Mark the monitor as enrollment-owned before the worker stops it."""
+        self._enrolling = True
+        print(f"[MANAGER] enrollment started for {name!r}", flush=True)
+
+    def _begin_enrollment_capture(self):
+        """Free the camera for the 20-sample face capture."""
+        self._enrolling = True
+        self._stop_detector()
+        self._camera_was_suspended = True
+        camera = self._camera_vision
+        if camera is None and self._app is not None:
+            pm = getattr(self._app, "plugin_manager", None)
+            if pm is not None and hasattr(pm, "get_plugin"):
+                camera = pm.get_plugin("CameraVisionPlugin")
+                self._camera_vision = camera
+        if camera is not None and hasattr(camera, "suspend"):
+            try:
+                result = camera.suspend("unknown person enrollment")
+                if isinstance(result, dict):
+                    self._camera_was_suspended = bool(
+                        result.get("was_suspended", False))
+                else:
+                    self._camera_was_suspended = False
+            except Exception as e:
+                print(f"[MANAGER] camera suspend failed: {e}", flush=True)
+                self._camera_was_suspended = False
+        # Leave a beat for the UVC node to be released by both processes.
+        time.sleep(0.5)
+        print("[MANAGER] camera free for enrollment", flush=True)
+
+    def _enrollment_start_failed(self):
+        """Release the monitor guard when the capture thread cannot start."""
+        self._enrolling = False
+        self._enrollment_suppress_until = 0.0
+
+    def _end_enrollment_capture(self, success=True):
+        """Restore the camera vision plugin and detector after enrollment."""
+        camera = self._camera_vision
+        if camera is not None and not self._camera_was_suspended:
+            try:
+                if hasattr(camera, "resume"):
+                    camera.resume()
+            except Exception as e:
+                print(f"[MANAGER] camera resume failed: {e}", flush=True)
+        self._camera_was_suspended = True
+        if getattr(self, "_user_enabled", True):
+            if (self._detector_proc is None
+                    or self._detector_proc.poll() is not None):
+                self._start_detector()
+        # On success, give the detector's first uncertain frames a grace
+        # period.  On failure nothing was enrolled, so allow a retry as soon
+        # as the person leaves and comes back.
+        self._enrollment_suppress_until = (
+            time.time() + 300.0 if success else 0.0)
+        self._enrollment_restart_grace_until = time.time() + 5.0
+        with self._lock:
+            self._greeted = True
+        self._enrolling = False
+        print("[MANAGER] enrollment resources restored", flush=True)
 
     def _describe_camera_scene(self):
         """Capture camera frame and send to moonbeam for description (non-blocking)."""
@@ -766,6 +1062,8 @@ class ManagerPlugin:
         """Called when the plugin is unloaded or the app exits."""
         print("[MANAGER] Shutdown requested", flush=True)
         self._running = False
+        if self._enrollment is not None:
+            self._enrollment.cancel("manager shutdown")
         if self._detector_proc:
             try:
                 self._detector_proc.terminate()
@@ -781,6 +1079,7 @@ class ManagerPlugin:
                 os.remove(self._signal_file)
             except Exception:
                 pass
+        self._clear_face()
         self._set_gaze("center")
 
 

@@ -626,6 +626,12 @@ class EvaChannelPlugin(SepianPlugin):
         ptype = (meta or {}).get("type") or "MESSAGE"
         content = (f"[Message from Eva via {os.path.basename(source)} — "
                    f"type={ptype}, id={msgid}]\n{spoken}")
+        # Eva's message is an incoming turn like any other; it must not be
+        # mistaken for the tail of Adam's own unprompted turn.
+        try:
+            app._begin_user_turn()
+        except Exception:
+            pass
         try:
             app.messages.append({"role": "user", "content": content})
         except Exception as e:

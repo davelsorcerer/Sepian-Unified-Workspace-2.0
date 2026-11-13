@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070c">
+  <title>HoMo Vision</title>
+  <link rel="icon" type="image/svg+xml" href="/static/vision-mark.svg">
+  <link rel="stylesheet" href="/static/vision.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#stage">Skip to the player</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/vision-mark.svg" alt="">
+      <span class="brand-name">HoMo</span>
+      <span class="brand-sub">Vision</span>
+    </a>
+
+    <form id="path-form" class="path-form" role="search">
+      <span class="path-glyph" aria-hidden="true">&#9654;</span>
+      <label class="sr-only" for="path-input">Media file path</label>
+      <input id="path-input" type="text" autocomplete="off" autocapitalize="none"
+             autocorrect="off" spellcheck="false"
+             placeholder="~/Videos/movie.mp4" aria-describedby="status">
+      <button type="submit" class="go-btn">Play</button>
+    </form>
+
+    <div class="top-actions">
+      <button type="button" id="btn-library" class="chip-btn library-toggle"
+              aria-controls="library" aria-expanded="false">Library</button>
+      <button type="button" id="btn-full" class="chip-btn" title="Full screen">Full screen</button>
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside id="library" class="library" aria-labelledby="library-title">
+      <div class="library-head">
+        <h2 id="library-title">Library</h2>
+        <button type="button" id="btn-refresh" class="icon-btn" aria-label="Refresh folder"
+                title="Refresh folder">&#8635;</button>
+      </div>
+
+      <div id="places" class="places" aria-label="Places"></div>
+
+      <form id="folder-form" class="folder-form">
+        <label class="sr-only" for="folder-input">Folder path</label>
+        <input id="folder-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Folder path">
+        <button type="submit" class="icon-btn" aria-label="Open folder"
+                title="Open folder">&#8594;</button>
+      </form>
+
+      <div id="entries" class="entries" role="list" aria-label="Media in this folder"></div>
+      <div class="library-foot"><span class="safe-dot" aria-hidden="true"></span> Home folder only</div>
+    </aside>
+
+    <main class="player-main" aria-labelledby="media-name">
+      <div class="now-bar">
+        <div class="now-copy">
+          <strong id="media-name">No media open</strong>
+          <span id="media-path" class="media-path">Choose a video, audio file or image.</span>
+        </div>
+        <span id="media-kind" class="kind-pill" hidden></span>
+      </div>
+
+      <div id="stage" class="stage" data-mode="empty">
+        <div id="empty" class="empty">
+          <img class="empty-mark" src="/static/vision-mark.svg" alt="">
+          <h2>HoMo Vision</h2>
+          <p>Drop a path above, pick something from the library, or ask Adam to play media for you.</p>
+          <p class="empty-note">Adam's requests always wait for your approval.</p>
+        </div>
+
+        <video id="video" class="video" controls playsinline preload="metadata" hidden></video>
+
+        <div id="image-view" class="image-view" hidden>
+          <img id="image" class="image" alt="">
+        </div>
+
+        <div id="audio-view" class="audio-view" hidden>
+          <div class="audio-art" aria-hidden="true">
+            <span class="audio-note">&#9835;</span>
+            <div class="audio-bars"><i></i><i></i><i></i><i></i><i></i></div>
+          </div>
+          <div class="audio-copy">
+            <strong id="audio-title">Audio</strong>
+            <span id="audio-meta" class="audio-meta"></span>
+          </div>
+          <audio id="audio" class="audio" controls preload="metadata"></audio>
+        </div>
+
+        <div id="player-error" class="player-error" role="alert" hidden></div>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status" class="status" role="status" aria-live="polite">Ready</span>
+        <span id="media-size" class="media-size"></span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
+</div>
+
+<script src="/static/vision.js?v=1"></script>
+</body>
+</html>

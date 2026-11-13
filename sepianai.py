@@ -9,7 +9,8 @@ This used to be a single 7,616-line file. It is now a thin shell:
 
     sepian_env.py        import-time side effects, optional deps, paths
     sepian_defaults.py   DEFAULT_CONFIG + terminal command lists
-    sepian_text.py       tool-call parsing, truncation, wire format
+    sepian_text.py       tool-call parsing, internal-note splitting, truncation,
+                         wire format
     sepian_llm.py        streaming/non-streaming requests, discovery
     sepian_audio.py      microphone / audio-device probing
     sepian_tts.py        visemes, TTSManager, VoiceManager

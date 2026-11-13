@@ -6,12 +6,77 @@ import json
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlparse
 
 from sepian_env import REQUESTS_AVAILABLE, requests
+from llm_auth import auth_headers, is_google, missing_key_message
 
-def non_streaming_request(url, model, server_type, messages, system, timeout, options):
-    endpoint = url.rstrip("/") + ("/api/chat" if server_type == "ollama" else "/v1/chat/completions")
+
+GOOGLE_OPENAI_HOST = "generativelanguage.googleapis.com"
+
+
+def _is_google_openai_base(base):
+    """True for Gemini's OpenAI-compatible base, which has no /v1."""
+    base = str(base or "").rstrip("/")
+    try:
+        host = (urlparse(base).hostname or "").lower()
+    except ValueError:
+        return False
+    return host == GOOGLE_OPENAI_HOST and base.endswith("/openai")
+
+
+def _openai_endpoint(base, suffix):
+    """Append an OpenAI-compatible path without doubling /v1."""
+    base = str(base or "").rstrip("/")
+    if _is_google_openai_base(base):
+        return base + suffix
+    if base.endswith("/v1"):
+        return base + suffix
+    return base + "/v1" + suffix
+
+
+def _ensure_openai_user_tail(messages):
+    """Gemini rejects histories whose last turn is not a user turn.
+
+    Sepian can append supervisor/system notes after the current user
+    message.  Keep those notes, but give the provider a final user turn so
+    the request is valid for both Gemini and OpenAI-compatible servers.
+    """
+    if not messages:
+        return messages
+    if str(messages[-1].get("role", "")).lower() == "user":
+        return messages
+    out = list(messages)
+    out.append({
+        "role": "user",
+        "content": "Continue the response to the most recent user message.",
+    })
+    return out
+
+
+def _chat_endpoint(url, server_type):
+    base = str(url or "").rstrip("/")
+    if str(server_type or "ollama").lower() == "ollama":
+        return base + "/api/chat"
+    return _openai_endpoint(base, "/chat/completions")
+
+
+def _models_endpoint(url, server_type):
+    base = str(url or "").rstrip("/")
+    if str(server_type or "ollama").lower() == "ollama":
+        return base + "/api/tags"
+    return _openai_endpoint(base, "/models")
+
+
+def non_streaming_request(url, model, server_type, messages, system, timeout, options=None):
+    options = options if isinstance(options, dict) else {}
+    server_type = str(server_type or "ollama").lower()
+    endpoint = _chat_endpoint(url, server_type)
+    headers = {"Content-Type": "application/json"}
+    headers.update(auth_headers(url, options))
     all_msgs = [{"role": "system", "content": system}] + list(messages)
+    if server_type != "ollama":
+        all_msgs = _ensure_openai_user_tail(all_msgs)
 
     if server_type == "ollama":
         payload = {
@@ -33,14 +98,15 @@ def non_streaming_request(url, model, server_type, messages, system, timeout, op
         }
 
     if REQUESTS_AVAILABLE:
-        r = requests.post(endpoint, json=payload, timeout=timeout)
+        r = requests.post(endpoint, json=payload, headers=headers,
+                          timeout=timeout)
         r.raise_for_status()
         data = r.json()
     else:
         req = urllib.request.Request(
             endpoint,
             data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -70,6 +136,7 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
         max_retries = int(options.get("max_retries", 2))
         backoff = float(options.get("retry_backoff", 2.0))
         fallback_timeout = min(float(timeout), 600.0)
+        got_content = False
         for attempt in range(max_retries + 1):
             try:
                 content, thinking = non_streaming_request(
@@ -81,6 +148,7 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
                     yield thinking, "thinking"
                 if content:
                     yield content, "content"
+                    got_content = True
                     return
             except Exception as e:
                 if attempt < max_retries:
@@ -90,10 +158,17 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
                 else:
                     yield f" Error: non-streaming failed after retries: {e} ", "error"
                     return
+        if not got_content:
+            yield " Error: non-streaming returned no content. ", "error"
         return
 
-    endpoint = url.rstrip("/") + ("/api/chat" if server_type == "ollama" else "/v1/chat/completions")
+    server_type = str(server_type or "ollama").lower()
+    endpoint = _chat_endpoint(url, server_type)
+    headers = {"Content-Type": "application/json"}
+    headers.update(auth_headers(url, options))
     all_msgs = [{"role": "system", "content": system}] + list(messages)
+    if server_type != "ollama":
+        all_msgs = _ensure_openai_user_tail(all_msgs)
 
     if server_type == "ollama":
         payload = {
@@ -128,6 +203,11 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
             chunk = json.loads(line)
         except json.JSONDecodeError:
             return []
+        if isinstance(chunk, dict) and chunk.get("error"):
+            err = chunk.get("error")
+            if isinstance(err, dict):
+                err = err.get("message") or json.dumps(err)
+            raise RuntimeError(f"stream error: {err}")
         out = []
         if server_type == "ollama":
             msg = chunk.get("message", {}) or {}
@@ -168,7 +248,7 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
         if REQUESTS_AVAILABLE:
             buffer = ""
             with requests.post(
-                endpoint, json=payload, stream=True,
+                endpoint, json=payload, headers=headers, stream=True,
                 timeout=(connect_to, chunk_to)
             ) as resp:
                 resp.raise_for_status()
@@ -208,7 +288,7 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
             req = urllib.request.Request(
                 endpoint,
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers=headers,
                 method="POST",
             )
             with urllib.request.urlopen(req, timeout=fallback_timeout) as resp:
@@ -253,11 +333,13 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
         yield None, "cancelled"
         return
 
-    if stream_failed and not accumulated_content.strip():
+    stream_empty = not accumulated_content.strip()
+    if (stream_failed or stream_empty) and not cancelled:
         if options.get("stream_fallback", True):
             max_retries = int(options.get("max_retries", 2))
             backoff = float(options.get("retry_backoff", 2.0))
-            print(f"[LLM] Stream failed, trying non-streaming (timeout={fallback_timeout:.0f}s)...", flush=True)
+            reason = fail_reason if stream_failed else "stream ended with no content"
+            print(f"[LLM] {reason}, trying non-streaming (timeout={fallback_timeout:.0f}s)...", flush=True)
             for attempt in range(max_retries + 1):
                 try:
                     content, thinking = non_streaming_request(
@@ -270,22 +352,30 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
                         yield content, "content"
                         print(f"[LLM] Non-streaming fallback returned {len(content)} chars (attempt {attempt+1})", flush=True)
                         return
+                    fail_reason += f" | fallback#{attempt+1}: empty content"
+                    print(f"[LLM] Non-stream attempt {attempt+1} returned no content", flush=True)
                 except Exception as e2:
                     fail_reason += f" | fallback#{attempt+1}: {e2}"
                     if attempt < max_retries:
                         wait = backoff * (attempt + 1)
                         print(f"[LLM] Non-stream attempt {attempt+1} failed: {e2}, retry in {wait}s", flush=True)
                         time.sleep(wait)
-            yield f" Error: stream failed, fallback also failed: {fail_reason} ", "error"
+            yield f" Error: {reason}; non-streaming fallback also failed: {fail_reason} ", "error"
         else:
-            yield f" Error: {fail_reason} ", "error"
+            reason = fail_reason if stream_failed else "stream ended with no content"
+            yield f" Error: {reason} ", "error"
     elif stream_failed and accumulated_content.strip():
         print(f"[LLM] Stream interrupted after {len(accumulated_content)} chars: {fail_reason}", flush=True)
 
-def test_server_connection(url, server_type, timeout=5):
+def test_server_connection(url, server_type, timeout=5, options=None):
+    options = options if isinstance(options, dict) else {}
+    missing = missing_key_message(url, options)
+    if missing:
+        return False, missing
     try:
-        test_url = url.rstrip("/") + ("/api/tags" if server_type == "ollama" else "/v1/models")
-        req = urllib.request.Request(test_url, method="GET")
+        test_url = _models_endpoint(url, server_type)
+        req = urllib.request.Request(
+            test_url, headers=auth_headers(url, options), method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return True, "Server reachable"
     except Exception as e:
@@ -343,21 +433,32 @@ def _scan_for_ollama(timeout_per_host=0.4, ports=(11434,)):
     found.sort()
     return found
 
-def list_models(url, server_type, timeout=5):
+def list_models(url, server_type, timeout=5, options=None):
+    options = options if isinstance(options, dict) else {}
+    missing = missing_key_message(url, options)
+    if missing:
+        print(f"[Sepian] list_models: {missing}", flush=True)
+        return []
     try:
-        test_url = url.rstrip("/") + ("/api/tags" if server_type == "ollama" else "/v1/models")
+        test_url = _models_endpoint(url, server_type)
+        headers = auth_headers(url, options)
         if REQUESTS_AVAILABLE:
-            r = requests.get(test_url, timeout=timeout)
+            r = requests.get(test_url, headers=headers, timeout=timeout)
             r.raise_for_status()
             data = r.json()
         else:
-            req = urllib.request.Request(test_url, method="GET")
+            req = urllib.request.Request(test_url, headers=headers, method="GET")
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         if server_type == "ollama":
             return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
-        else:
-            return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+        ids = [m.get("id", "") for m in data.get("data", []) if m.get("id")]
+        if is_google(url):
+            # Gemini's OpenAI model list prefixes IDs with "models/".
+            # Sepian's configured model names and request payloads do not.
+            ids = [i[len("models/"):] if i.startswith("models/") else i
+                   for i in ids]
+        return ids
     except Exception as e:
         print(f"[Sepian] list_models error: {e}")
         return []

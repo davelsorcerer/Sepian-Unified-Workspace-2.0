@@ -16,7 +16,8 @@ import time
 
 from difflib import SequenceMatcher
 from sepian_audio import _audio_tools, get_audio_duration
-from sepian_env import (    EDGE_TTS_AVAILABLE, NeuralVAD, WHISPER_AVAILABLE, edge_tts, whisper,
+from sepian_env import (    EDGE_TTS_AVAILABLE, NeuralVAD, WHISPER_AVAILABLE, edge_tts,
+    load_whisper_model, whisper, whisper_fp16,
 )
 
 LETTER_TO_VISEME = {
@@ -54,7 +55,11 @@ def parse_source_volume(pactl_output):
     is not recognized — a caller deciding whether to raise the gain must
     never act on a guess.
     """
-    m = re.search(r"front-left:\s*\d+\s*/\s*(\d+)\s*%", str(pactl_output or ""))
+    # Mono USB microphones report `mono:`, not `front-left:`; the old
+    # pattern returned None for them, so _ensure_mic_gain silently left a
+    # 34% source untouched. Accept both shapes.
+    m = re.search(r"(?:front-left|mono):\s*\d+\s*/\s*(\d+)\s*%",
+                  str(pactl_output or ""))
     return int(m.group(1)) if m else None
 
 
@@ -534,6 +539,10 @@ class VoiceManager:
         self._frames_lock = threading.Lock()
         self._reader_thread = None
         self._reader_stop = threading.Event()
+        # A dead arecord child used to leave the wake loop running with no
+        # audio at all. Track the restart delay so a missing device cannot
+        # turn into a tight spawn loop.
+        self._capture_restart_delay = 0.0
         self._tts_active = threading.Event()
         self._post_tts_until = 0.0
         self._playback_start_time = 0.0
@@ -550,6 +559,11 @@ class VoiceManager:
         self._energy_threshold = int(config.get("energy_threshold", 300))
         self._active_idle_start = None
         self._active_idle_timeout = 300.0
+        # Last result from optional local speaker identification. It is
+        # consumed by the app's _on_command handler for the current turn.
+        self.last_speaker = None
+        self._speaker_identifier = None
+        self._speaker_id_error = ""
 
     # Class-level default so the flag is readable even on an instance that
     # never ran __init__ (tests build VoiceManager with __new__).
@@ -587,6 +601,19 @@ class VoiceManager:
         if cb:
             try: cb(*args)
             except: pass
+
+    def _dispatch_command(self, cmd_text, direct=True):
+        """Ship a transcript with the speaker result captured with it.
+
+        The app schedules ``_on_command`` on the Tk thread. Reading
+        ``last_speaker`` there races the next capture, whose first action
+        is to clear it; that is how a matched Alex became "speaker
+        unavailable". Capture the result now and pass it by value.
+        """
+        if not cmd_text:
+            return
+        self._call("on_command", cmd_text.strip(), self.last_speaker or {},
+                   bool(direct))
 
     def on_tts_event(self, event, duration=0.0, playback_start_time=None):
         if event == "start":
@@ -667,8 +694,9 @@ class VoiceManager:
             model_name = self.config.get("whisper_model", "tiny")
             self._call("on_status", f"Loading whisper '{model_name}'...")
             try:
-                whisper_device = self.config.get("whisper_device", "cpu")
-                self.whisper_model = whisper.load_model(model_name, device=whisper_device)
+                whisper_device = self.config.get("whisper_device", "auto")
+                self.whisper_model, whisper_device = load_whisper_model(
+                    model_name, whisper_device)
                 whisper_msg = f"loaded '{model_name}' on {whisper_device}"
             except Exception as e:
                 # Log loudly so the user knows why wake-word / STT is disabled.
@@ -749,6 +777,7 @@ class VoiceManager:
         self.running = True
         self._stop_event.clear()
         self._reader_stop.clear()
+        self._capture_restart_delay = 0.0
         self._start_recorder()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -759,6 +788,8 @@ class VoiceManager:
         self._stop_recorder()
 
     def _start_recorder(self):
+        if not self.running or self._reader_stop.is_set():
+            return
         try:
             cmd = ["arecord", "-D", self._mic_device, "-f", "S16_LE", "-r", str(self._sample_rate), "-c", str(self._channels), "-q"]
             self._arecord_proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
@@ -768,22 +799,44 @@ class VoiceManager:
             print(f"[Voice] arecord start error: {e}")
 
     def _stop_recorder(self):
-        if self._arecord_proc:
+        proc = self._arecord_proc
+        self._arecord_proc = None
+        if proc:
             try:
-                self._arecord_proc.terminate()
-                self._arecord_proc = None
-            except: pass
+                proc.terminate()
+                try:
+                    proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=1)
+            except Exception:
+                pass
+            try:
+                if proc.stdout:
+                    proc.stdout.close()
+            except Exception:
+                pass
 
     def _read_audio(self):
+        proc = self._arecord_proc
+        if proc is None or proc.stdout is None:
+            return
         chunk_bytes = self._chunk * self._channels * 2
         try:
-            while not self._reader_stop.is_set() and self._arecord_proc and self._arecord_proc.poll() is None:
-                data = self._arecord_proc.stdout.read(chunk_bytes)
+            while (not self._reader_stop.is_set()
+                   and proc is self._arecord_proc
+                   and proc.poll() is None):
+                data = proc.stdout.read(chunk_bytes)
                 if not data: break
-                
+
+                # A working pipe resets the backoff, so a one-off device
+                # reconnect does not make the next retry unnecessarily slow.
+                self._capture_restart_delay = 0.0
+
                 # Barge-in detection: Even if muted (AI speaking), check for user speech
                 if self._echo_suppression and self._is_muted():
-                    if self._barge_in_enabled and self._tts_active.is_set():
+                    if (self._barge_in_enabled and self.barge_mode
+                            and self._tts_active.is_set()):
                         try:
                             samples = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
                             # Check a few windows for speech
@@ -806,6 +859,30 @@ class VoiceManager:
                         self._current_frames = self._current_frames[-max_frames:]
         except Exception as e:
             print(f"[Voice] read error: {e}")
+        finally:
+            # arecord can exit on its own when PipeWire re-routes the default
+            # source (for example while the camera initialises). Without
+            # this, the wake loop keeps running and Adam is silently deaf.
+            # Restart only while the listener is meant to be running; a
+            # deliberate stop must not resurrect the capture process.
+            if (proc is self._arecord_proc and self.running
+                    and not self._reader_stop.is_set()):
+                try:
+                    code = proc.wait(timeout=2)
+                except Exception:
+                    code = proc.poll()
+                try:
+                    if proc.stdout:
+                        proc.stdout.close()
+                except Exception:
+                    pass
+                delay = min(8.0, max(1.0, self._capture_restart_delay * 2))
+                self._capture_restart_delay = delay
+                print(f"[Voice] arecord exited (code={code}); restarting "
+                      f"in {delay:.0f}s", flush=True)
+                time.sleep(delay)
+                if self.running and not self._reader_stop.is_set():
+                    self._start_recorder()
 
     def _is_muted(self):
         return self._tts_active.is_set() or time.time() < self._post_tts_until
@@ -1118,6 +1195,80 @@ class VoiceManager:
         except Exception: return None
         return wav_path
 
+    def identify_wav(self, wav_path):
+        """Identify one WAV with the shared, lazily loaded speaker model.
+
+        Returns None when speaker ID is disabled; otherwise the result from
+        SpeakerIdentifier (which may be an unavailable/no-profile result).
+        """
+        if not bool(self.config.get("voice_id_enabled", True)):
+            return None
+        if self._speaker_identifier is None:
+            from sepian_speaker import SpeakerIdentifier
+            self._speaker_identifier = SpeakerIdentifier(self.config)
+        return self._speaker_identifier.identify(wav_path)
+
+    def known_speaker_names(self):
+        """Return enrolled profile names without loading the model."""
+        if not bool(self.config.get("voice_id_enabled", True)):
+            return []
+        if self._speaker_identifier is None:
+            from sepian_speaker import SpeakerIdentifier
+            self._speaker_identifier = SpeakerIdentifier(self.config)
+        try:
+            return list(self._speaker_identifier.list_profiles())
+        except Exception:
+            return []
+
+    def _identify_speaker(self, frames):
+        """Best-effort known-voice lookup for one captured utterance.
+
+        This must never stop speech recognition: missing model weights,
+        pyannote import errors, and an unenrolled profile store all degrade
+        to no speaker label. The audio is written only long enough for the
+        embedding model and deleted immediately afterwards.
+        """
+        self.last_speaker = None
+        if not frames or not bool(self.config.get("voice_id_enabled", True)):
+            return
+        if sum(len(f) for f in frames) < self._sample_rate * 2 * 0.8:
+            return
+        try:
+            wav_path = self._frames_to_wav(frames)
+            if not wav_path:
+                return
+            try:
+                result = self.identify_wav(wav_path)
+            finally:
+                try:
+                    os.unlink(wav_path)
+                except OSError:
+                    pass
+            if result is None:
+                return
+            self.last_speaker = result
+            score = float(result.get("score") or 0)
+            second = float(result.get("second_score") or 0)
+            margin = float(result.get("margin") or 0)
+            if result.get("name"):
+                print(f"[VOICE] speaker: {result['name']} "
+                      f"(score={score:.2f}, second={second:.2f} "
+                      f"{result.get('second_name') or 'none'}, margin={margin:.2f}, "
+                      f"confidence={result.get('confidence') or 'unknown'}, "
+                      f"low={bool(result.get('low_confidence'))})",
+                      flush=True)
+            elif result.get("available"):
+                print(f"[VOICE] speaker: unknown "
+                      f"(best={score:.2f} {result.get('best_name') or '?'}, "
+                      f"second={second:.2f} {result.get('second_name') or 'none'}, "
+                      f"margin={margin:.2f}, "
+                      f"threshold={float(result.get('threshold') or 0):.2f})",
+                      flush=True)
+        except Exception as e:
+            if not self._speaker_id_error:
+                self._speaker_id_error = str(e)
+                print(f"[VOICE] speaker ID unavailable: {e}", flush=True)
+
     def _transcribe_frames(self, frames):
         if not self.whisper_model or not frames:
             return None
@@ -1132,7 +1283,7 @@ class VoiceManager:
             return None
         try:
             result = self.whisper_model.transcribe(
-                wav_path, fp16=False, language="en",
+                wav_path, fp16=whisper_fp16(self.whisper_model), language="en",
                 # Each wake window is an isolated utterance. Letting tiny
                 # condition on the previous window is the classic
                 # short-clip hallucination loop: it repeats itself, and a
@@ -1196,6 +1347,15 @@ class VoiceManager:
         return self._calc_rms(chunk_data) > rms_threshold
 
     def _record_one_command(self):
+        self.last_speaker = None
+        # A command capture can already be running when a reply starts
+        # playing. The shared frame reader goes quiet during TTS, but the
+        # local buffer still holds audio captured before/at playback start;
+        # returning it makes the node answer its own first words and cuts
+        # the reply off when the new query stops TTS. Drop the capture.
+        if self._tts_active.is_set():
+            self._drain_frames()
+            return None
         chunks_per_second = self._sample_rate / self._chunk
         rms_threshold = max(300, self._energy_threshold // 2)
         silence_chunks_needed = int(self._pause_threshold * chunks_per_second)
@@ -1227,6 +1387,12 @@ class VoiceManager:
         start_time = time.time()
 
         while not self._stop_event.is_set():
+            # TTS may start after this capture began. Its first word can
+            # already be in frames_buffer; do not transcribe a fragment of
+            # our own reply as a user command.
+            if self._tts_active.is_set():
+                self._drain_frames()
+                return None
 
             with self._frames_lock:
                 chunk_data = self._current_frames.pop(0) if self._current_frames else None
@@ -1255,6 +1421,10 @@ class VoiceManager:
                         break
             if time.time() - start_time > self._phrase_time_limit_cmd: break
 
+        if self._tts_active.is_set():
+            self._drain_frames()
+            return None
+        self._identify_speaker(frames_buffer)
         return self._transcribe_frames(frames_buffer)
 
     def _run(self):
@@ -1318,7 +1488,7 @@ class VoiceManager:
                 elif mode == self.COMMAND_RECORD:
                     cmd_text = self._record_one_command()
                     if cmd_text:
-                        self._call("on_command", cmd_text.strip())
+                        self._dispatch_command(cmd_text)
                     self.set_mode(self.WAKE_LOOP)
                     self._call("on_status", f"Say '{wake}'...")
 
@@ -1332,7 +1502,10 @@ class VoiceManager:
                         break
 
                     if cmd_text:
-                        self._call("on_command", cmd_text.strip())
+                        # A live call keeps every turn direct. Ordinary
+                        # conversation mode is ambient: the Supervisor decides
+                        # whether Adam was addressed before he answers.
+                        self._dispatch_command(cmd_text, direct=self._in_call)
                         self._active_idle_start = time.time()
                     else:
                         # While a video call is live the caller is the

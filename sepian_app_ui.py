@@ -7,9 +7,10 @@ import subprocess
 import threading
 import tkinter as tk
 
+import chat_time
 from sepian_audio import _safe_enumerate_microphones
 from sepian_env import (    BASE_DIR, Image, ImageGrab, ImageTk, PIL_AVAILABLE, WHISPER_AVAILABLE,
-    whisper,
+    load_whisper_model, whisper, whisper_fp16,
 )
 from sepian_head import VisualHead
 from sepian_llm import (    _scan_for_ollama, list_models, non_streaming_request,
@@ -176,6 +177,8 @@ class AppUI:
         self.chat.tag_config("ai", foreground=self.ai_col)
         self.chat.tag_config("system", foreground=self.sys_col)
         self.chat.tag_config("thinking", foreground="#888888")
+        # Private model notes: visible to David, never spoken by TTS.
+        self.chat.tag_config("internal", foreground="#6fa8dc")
         # Terminal chat output: monospace green, like a console.
         self.chat.tag_config("terminal", foreground="#4af626",
                              font=("monospace", 9))
@@ -209,9 +212,12 @@ class AppUI:
         # a reply. OFF = only Stop / Ctrl+Space interrupt. (The separate
         # one-shot "Barge" button was removed: Stop already does exactly
         # that, and six buttons pushed Stop off the edge of the window.)
+        _barge_in = bool(self.cfg.get("barge_in_enabled", False))
+        _barge_on = bool(self.barge_mode) and _barge_in
         self._barge_mode_btn = ttk.Button(
-            bottom, text="Barge: " + ("On" if self.barge_mode else "Off"),
-            command=self._toggle_barge_mode)
+            bottom, text="Barge: " + ("On" if _barge_on else "Off"),
+            command=self._toggle_barge_mode,
+            state=("normal" if _barge_in else "disabled"))
         self._barge_mode_btn.grid(row=2, column=2, padx=2)
         ttk.Button(bottom, text="Send",   command=self._send).grid(row=2, column=3, padx=1)
         ttk.Button(bottom, text="Stop",   command=self._interrupt).grid(row=2, column=4, padx=1)
@@ -316,7 +322,8 @@ class AppUI:
         if self._shutting_down: return
         url = self.server_url
         try:
-            ok, msg = test_server_connection(url, self.server_type)
+            ok, msg = test_server_connection(
+                url, self.server_type, options=self.cfg)
         except Exception as e:
             ok, msg = False, str(e)
         if ok:
@@ -393,7 +400,7 @@ class AppUI:
             result_var.set("Testing...")
             win.update_idletasks()
             try:
-                ok, msg = test_server_connection(url, stype)
+                ok, msg = test_server_connection(url, stype, options=self.cfg)
             except Exception as e:
                 ok, msg = False, str(e)
             if ok:
@@ -543,10 +550,16 @@ class AppUI:
                 cmd = ["arecord", "-D", self.cfg.get("mic_device", "pulse"), "-f", "S16_LE", "-r", str(self.cfg.get("sample_rate", 16000)), "-c", str(self.cfg.get("channels", 1)), "-d", "3", "/tmp/sepiantest.wav"]
                 subprocess.run(cmd, capture_output=True, timeout=10)
                 if WHISPER_AVAILABLE:
-                    # Use the already-resolved whisper module from module scope
-                    # (avoids re-importing a shadowed top-level `whisper` package).
-                    model = whisper.load_model(self.cfg.get("whisper_model", "tiny"), device=self.cfg.get("whisper_device", "cpu"))
-                    result = model.transcribe("/tmp/sepiantest.wav", fp16=False)
+                    # Reuse the listener's loaded model; loading a second copy
+                    # costs seconds and another slice of VRAM for no gain.
+                    model = getattr(getattr(self, "voice", None),
+                                    "whisper_model", None)
+                    if model is None:
+                        model, _device = load_whisper_model(
+                            self.cfg.get("whisper_model", "base"),
+                            self.cfg.get("whisper_device", "auto"))
+                    result = model.transcribe("/tmp/sepiantest.wav",
+                                              fp16=whisper_fp16(model))
                     self._after(0, self._say, f"Heard: '{result['text']}'")
                 os.unlink("/tmp/sepiantest.wav")
             except Exception as e: self._after(0, self._say, f"Mic test error: {e}")
@@ -556,10 +569,12 @@ class AppUI:
     def _test_connection(self):
         self._set_status("Testing...")
         def do_test():
-            ok, msg = test_server_connection(self.server_url, self.server_type)
+            ok, msg = test_server_connection(
+                self.server_url, self.server_type, options=self.cfg)
             self._after(0, self._say, f"Connection {'OK' if ok else 'FAILED'}: {msg}")
             if ok:
-                models = list_models(self.server_url, self.server_type)
+                models = list_models(self.server_url, self.server_type,
+                                     options=self.cfg)
                 if models:
                     self._after(0, self._say, f"Available models: {', '.join(models[:10])}")
             self._after(0, self._set_status, "Ready")
@@ -575,6 +590,8 @@ class AppUI:
                     "keep_alive": self.cfg.get("keep_alive", "30m"),
                     "stream_fallback": True,
                     "suppress_thinking": False,
+                    "api_key_env": self.cfg.get("api_key_env", ""),
+                    "api_key_file": self.cfg.get("api_key_file", ""),
                 }
                 content, thinking = non_streaming_request(
                     self.server_url, self.model_name, self.server_type,
@@ -622,7 +639,11 @@ class AppUI:
             self.chat.delete("1.0", "end")
             self.chat.configure(state="disabled")
             self.messages = []
+            self._untimed_history_ids = set()
+            self._chat_stream_open = False
             self._chat_image_refs = []
+            self._last_user_image_b64 = None
+            self._last_editable_image_b64 = None
             self._save_chat_history()
             self._clear_pending_image()
         except: pass
@@ -839,9 +860,19 @@ class AppUI:
             self.server_type = self.cfg["server_type"]
             self.wake_word = self.cfg["wake_word"]
             self.tts.voice = self.cfg["tts_voice"]
+            barge_in = bool(self.cfg.get("barge_in_enabled", False))
             if self.voice:
                 self.voice._mic_device = self.cfg.get("mic_device", "pulse")
                 self.voice._energy_threshold = int(self.cfg.get("energy_threshold", 300))
+                self.voice.barge_mode = self.barge_mode
+                self.voice._barge_in_enabled = barge_in
+            plug = self.plugin_manager.get_plugin("AecVadPlugin")
+            if plug is not None:
+                plug.barge_wake_check = self.barge_mode and barge_in
+            _barge_on = self.barge_mode and barge_in
+            self._barge_mode_btn.config(
+                text="Barge: " + ("On" if _barge_on else "Off"),
+                state=("normal" if barge_in else "disabled"))
             state = ("ENABLED" if self.cfg["dev_mode_enabled"] else "disabled")
             self._say(f"Settings saved. SelfDevPlugin {state}.")
             # `win` was reassigned to the inner `container` frame above so
@@ -1330,9 +1361,12 @@ class AppUI:
         if self._shutting_down:
             return
         try:
+            self._chat_stream_open = False
             self.chat.configure(state="normal")
             tag = "user"
-            self.chat.insert("end", f"[User] {text or '(image attached)'}\n", tag)
+            stamp = chat_time.format_display()
+            self.chat.insert(
+                "end", f"[{stamp}] [User] {text or '(image attached)'}\n", tag)
             if PIL_AVAILABLE and img is not None:
                 thumb = img.copy()
                 thumb.thumbnail((220, 220))
@@ -1344,3 +1378,38 @@ class AppUI:
             self.chat.see("end")
         except Exception as e:
             print(f"[DISPLAY] user+image error: {e}", flush=True)
+
+    def _show_generated_image(self, path, prompt="", edited=False, caption=""):
+        """Show an image created, captured, or edited by a plugin in chat.
+
+        The model's tool result contains the path; this is the human-facing
+        half of that result. PIL failures still leave the saved path visible
+        rather than making the image disappear silently.
+        """
+        if self._shutting_down:
+            return
+        prefix = "Edited image: " if edited else "Generated image: "
+        label = (str(caption).strip()[:240] if caption else
+                 (prefix + str(prompt).strip()[:240]
+                  if prompt else ("Edited image" if edited else "Generated image")))
+        if not PIL_AVAILABLE:
+            self._display("Adam", f"{label} (saved at {path})")
+            return
+        try:
+            with Image.open(path) as source:
+                source.load()
+                thumb = source.copy()
+            thumb.thumbnail((480, 480))
+            photo = ImageTk.PhotoImage(thumb)
+            self._chat_image_refs.append(photo)
+            self._chat_stream_open = False
+            self.chat.configure(state="normal")
+            stamp = chat_time.format_display()
+            self.chat.insert("end", f"[{stamp}] [Adam] {label}\n", "ai")
+            self.chat.image_create("end", image=photo)
+            self.chat.insert("end", "\n\n")
+            self.chat.configure(state="disabled")
+            self.chat.see("end")
+        except Exception as e:
+            print(f"[DISPLAY] generated image error: {e}", flush=True)
+            self._display("Adam", f"{label} (saved at {path})")

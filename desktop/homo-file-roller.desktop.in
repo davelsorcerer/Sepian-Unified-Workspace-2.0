@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo File Roller
+GenericName=File Browser
+Comment=Sepian's read-only file browser
+Exec="@PROJECT_DIR@/launch_file_roller.sh"
+Path=@PROJECT_DIR@
+Icon=@PROJECT_DIR@/web/file-roller-mark.svg
+Terminal=false
+Categories=System;FileManager;FileTools;
+Keywords=HoMo;Sepian;files;file manager;browser;
+StartupNotify=true
+StartupWMClass=HoMoFileRoller
+X-GNOME-UsesNotifications=true

@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070c">
+  <title>HoMo Tunes</title>
+  <link rel="icon" type="image/svg+xml" href="/static/tunes-mark.svg">
+  <link rel="stylesheet" href="/static/tunes.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#player">Skip to the player</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/tunes-mark.svg" alt="">
+      <span class="brand-name">HoMo</span>
+      <span class="brand-sub">Tunes</span>
+    </a>
+
+    <form id="search-form" class="search-form" role="search">
+      <span class="search-glyph" aria-hidden="true">♪</span>
+      <label class="sr-only" for="search-input">Search for a song or artist</label>
+      <input id="search-input" type="search" autocomplete="off" autocapitalize="none"
+             autocorrect="off" spellcheck="false"
+             placeholder="Song or artist — e.g. Get Lucky" aria-describedby="status">
+      <button type="submit" class="go-btn">Search</button>
+    </form>
+
+    <div class="top-actions">
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <section class="results-pane" aria-labelledby="results-title">
+      <div class="pane-head">
+        <div>
+          <p class="eyebrow">Internet radio, on demand</p>
+          <h1 id="results-title">Find a song</h1>
+        </div>
+        <span id="results-count" class="count-pill" hidden></span>
+      </div>
+
+      <p id="search-hint" class="hint">Adam can also find a song for you. Ask him to play it in HoMo Tunes; he will wait for your approval.</p>
+
+      <div id="results" class="results" role="list" aria-label="Song results"></div>
+      <p id="empty-results" class="empty-results">Search for a track, or ask Adam to play one.</p>
+    </section>
+
+    <main id="player" class="player-pane" aria-labelledby="now-title">
+      <div class="now-card">
+        <div class="art-wrap">
+          <img id="art" class="art" alt="" hidden>
+          <div id="art-fallback" class="art-fallback" aria-hidden="true">♪</div>
+        </div>
+        <div class="now-copy">
+          <p class="eyebrow" id="now-source">Now playing</p>
+          <h2 id="now-title">Nothing playing</h2>
+          <p id="now-artist" class="now-artist">Pick a song from the search results.</p>
+          <p id="now-album" class="now-album"></p>
+        </div>
+
+        <audio id="audio" class="audio" controls preload="metadata" hidden></audio>
+        <p id="player-note" class="player-note">YouTube gives full playback. If YouTube is unavailable, iTunes previews keep the music going.</p>
+      </div>
+
+      <div class="queue-card">
+        <div class="queue-head">
+          <h2>Recently found</h2>
+          <span class="queue-note">Click a result to play it</span>
+        </div>
+        <div id="recent" class="recent" role="list" aria-label="Recently found songs"></div>
+        <p id="recent-empty" class="empty-results">No songs found yet.</p>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status" class="status" role="status" aria-live="polite">Ready</span>
+        <span id="status-source" class="status-source"></span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
+</div>
+
+<script src="/static/tunes.js?v=2"></script>
+</body>
+</html>

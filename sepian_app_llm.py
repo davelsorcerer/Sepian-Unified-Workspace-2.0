@@ -3,20 +3,66 @@ call loop, tool execution (with face-mood calls forced last),
 and the system prompt.
 """
 
+import difflib
+import io
 import json
 import os
+import re
 import threading
 
 from ambient_journal import append_unanswered
-
 from llm_utils import _trim_leading_non_user, _truncate_messages_for_persistence, convert_messages_for_server, parse_tool_calls
 from sepian_env import (    MEMORY_AVAILABLE, PIL_AVAILABLE, PROMPTS_AVAILABLE, _prompts,
     build_prompt_extras,
 )
 from sepian_llm import stream_llm_response
-from sepian_text import (    _reply_claims_action_without_call, convert_messages_for_server,
+from chat_time import context_note, strip_leading_timestamp
+from sepian_text import (    InternalStreamSplitter,
+    _reply_claims_action_without_call,
+    _strip_tool_calls_from_messages,
     image_to_base64,
+    model_accepts_images,
+    split_internal_blocks,
 )
+
+_IMAGE_EDIT_INTENT = re.compile(
+    r"\b(edit|change|modify|alter|retouch|fix|remove|replace)\b",
+    re.IGNORECASE,
+)
+_IMAGE_EDIT_ACTION = re.compile(
+    r"\b(make|turn|give|put|add)\b.*"
+    r"\b(smile|smiling|mouth|eyes?|hair|background|colou?r|"
+    r"blue|red|green|brown|black|white|yellow|purple|pink|"
+    r"shirt|clothes|outfit|expression|look)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _attach_speaker_metadata(messages, tag):
+    """Copy messages and put *tag* at the start of the latest user turn.
+
+    The system prompt can be truncated or outweighed by older assistant
+    messages that claimed there was no speaker metadata. The current user
+    message is the one place the model cannot miss, so the same fact is
+    repeated there. The stored conversation is never mutated.
+    """
+    if not tag or not messages:
+        return messages
+    if messages[-1].get("role") != "user":
+        return messages
+    tagged = [dict(m) for m in messages]
+    msg = tagged[-1]
+    content = msg.get("content")
+    if isinstance(content, list):
+        parts = [dict(part) if isinstance(part, dict) else part
+                 for part in content]
+        parts.insert(0, {"type": "text", "text": tag})
+        msg["content"] = parts
+    else:
+        text = "" if content is None else str(content)
+        msg["content"] = tag + (f"\n{text}" if text else "")
+    return tagged
+
 
 class AppLLM:
     """SepianApp mixin: the send path -- prompt assembly, the LLM
@@ -33,12 +79,31 @@ class AppLLM:
         if self._turn_active:
             return  # Query already in progress, ignore duplicate send
 
+        # A pending unknown-person question owns the next typed turn.  This
+        # has to run before the Boundary Layer so an unidentified person may
+        # answer "I'm David" without being treated as a model query first.
+        enrollment_reply = getattr(self, "_handle_enrollment_reply", None)
+        if callable(enrollment_reply) and enrollment_reply(text):
+            self.input_entry.delete(0, "end")
+            return
+
+        # Typed text has no voice identity of its own. Clear the previous
+        # voice turn's override so this message is not attributed to
+        # whoever spoke last. A voice turn sets it again in _on_command.
+        try:
+            self.boundary.clear_speaker()
+        except Exception:
+            pass
+
         # Any real user turn resets the Supervisor's silence clock, so the
         # countdown only ever runs while nobody is talking to Adam.
         try:
             self.supervisor.mark_user_turn(text)
         except Exception:
             pass
+        # A real user turn ends any unprompted turn in progress, so the
+        # duplicate guard can never swallow an answer someone asked for.
+        self._begin_user_turn()
 
         # Terminal chat (menu toggle): a line beginning with "T>" runs as
         # a shell command instead of going to the model. Everything else
@@ -146,6 +211,14 @@ class AppLLM:
         if self._boundary_gate(text):
             self.input_entry.delete(0, "end")
             return
+        # Typed text is unambiguously for Adam, but the Supervisor still maps
+        # it so a later ambient voice turn has the thread. No model call is
+        # made for a direct turn.
+        try:
+            self._observe_conversation(text or "(image attached)",
+                                       source="typed", direct=True)
+        except Exception as e:
+            print(f"[SUPERVISOR] typed map failed: {e}", flush=True)
         # --------------------------
         # --- Mood Engine Update ---
         if text:
@@ -188,6 +261,11 @@ class AppLLM:
                 self._say("Failed to encode image.")
                 return
             user_msg["images"] = [b64]
+            # Retain the exact bytes for a local image-edit tool call later
+            # in this turn. The browser deletes its temp upload immediately,
+            # so the plugin cannot recover the source from disk.
+            self._last_user_image_b64 = b64
+            self._last_editable_image_b64 = b64
             shown = text
             if files:
                 note = "[attached: " + ", ".join(f["name"] for f in files) + "]"
@@ -206,6 +284,54 @@ class AppLLM:
         self._save_chat_history()
         self._clear_pending_image()
         self._query_llm()
+
+    def _latest_user_image_b64(self):
+        """Return the newest image bytes retained in conversation history.
+
+        An upload can outlive the turn that first attached it, especially
+        after a restart. The plugin still needs those bytes for a later
+        local_edit, so history is the durable fallback.
+        """
+        for msg in reversed(getattr(self, "messages", None) or []):
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            images = msg.get("images") or []
+            if isinstance(images, list) and images:
+                return images[-1]
+        return None
+
+    def _current_image_edit_request(self):
+        """Return (prompt, image_b64) for the current edit request, if any.
+
+        The latest user turn is authoritative. If it has no picture but
+        asks to change the picture from the preceding turn, reuse that
+        most recent attachment. Tool-result reinforcement messages are
+        deliberately ignored so the automatic fallback cannot re-fire in
+        a loop.
+        """
+        saw_latest_user = False
+        latest_text = ""
+        for msg in reversed(getattr(self, "messages", None) or []):
+            if not isinstance(msg, dict) or msg.get("role") != "user":
+                continue
+            content = msg.get("content") or ""
+            if not isinstance(content, str):
+                content = str(content)
+            stripped = content.strip()
+            if stripped.startswith("[system note]"):
+                return None
+            if not saw_latest_user:
+                saw_latest_user = True
+                latest_text = stripped
+                if not stripped:
+                    return None
+                if not (_IMAGE_EDIT_INTENT.search(stripped)
+                        or _IMAGE_EDIT_ACTION.search(stripped)):
+                    return None
+            images = msg.get("images") or []
+            if isinstance(images, list) and images:
+                return latest_text, images[-1]
+        return None
 
     def _boundary_gate(self, text):
         """Decide whether this turn is allowed to reach the model.
@@ -264,6 +390,157 @@ class AppLLM:
                 user_id or self.boundary.current_user(), vectors=vectors)
         except Exception as e:
             print(f"[BOUNDARY] background score failed: {e}", flush=True)
+
+    def _speaker_identity(self):
+        """Return (source, name) for this turn, or None if unavailable."""
+        try:
+            source, name = self.boundary.identity_state()
+        except Exception:
+            return None
+        source = str(source or "").strip().lower()
+        name = " ".join(str(name or "").split())[:80]
+        return source, name
+
+    def _speaker_confidence(self):
+        """Return the voiceprint confidence for this turn, if any."""
+        try:
+            value = self.boundary.speaker_confidence()
+        except Exception:
+            return ""
+        return str(value or "").strip().lower()
+
+    def _speaker_evidence(self):
+        """Return the Boundary Layer's voice/face corroboration, if any."""
+        try:
+            evidence = self.boundary.speaker_evidence()
+        except Exception:
+            return {}
+        return evidence if isinstance(evidence, dict) else {}
+
+    def _speaker_metadata_tag(self):
+        """One-line metadata label for the latest user message.
+
+        This is deliberately explicit JSON-ish metadata. Models that ignore
+        an appended system block, or that continue an earlier "I receive no
+        metadata" answer, still see this as part of the message they are
+        answering.
+        """
+        ident = self._speaker_identity()
+        if ident is None:
+            return ""
+        source, name = ident
+        source_label = {
+            "turn": "recognized_voice",
+            "self_id": "self_identified",
+            "face": "camera",
+            "named": "configured_local_user",
+            "voice_unknown": "voice_unmatched",
+            "unknown": "unknown",
+        }.get(source, "current_user")
+        confidence = self._speaker_confidence()
+        evidence = self._speaker_evidence()
+        meta = {
+            "name": name or "unidentified",
+            "source": source_label,
+            "current_turn": True,
+        }
+        if confidence:
+            meta["confidence"] = confidence
+        face = evidence.get("face") if isinstance(evidence, dict) else None
+        if isinstance(face, dict) and face.get("name"):
+            face_meta = {"name": face["name"]}
+            if face.get("confidence") is not None:
+                face_meta["confidence"] = face["confidence"]
+            if face.get("age_s") is not None:
+                face_meta["age_s"] = face["age_s"]
+            meta["face"] = face_meta
+            if evidence.get("agreement"):
+                meta["face_agreement"] = evidence["agreement"]
+            meta["corroborated"] = bool(evidence.get("corroborated"))
+            if evidence.get("voice_confidence"):
+                meta["voice_confidence"] = evidence["voice_confidence"]
+        return "[SPEAKER METADATA] " + json.dumps(meta, ensure_ascii=True)
+
+    def _speaker_context_note(self):
+        """Return a per-turn system-prompt block naming the current speaker.
+
+        The Boundary Layer knows who is at the microphone, but that name
+        used to stop at the gate and the web badge. The model only sees
+        role/content messages, so a voice-recognized "David" was invisible
+        to it and Adam would ask who he was talking to. This block is
+        appended to the request only; it never mutates the static prompt
+        or the stored conversation, and the name is flattened to one line
+        so a profile label cannot inject prompt structure.
+        """
+        ident = self._speaker_identity()
+        if ident is None:
+            return ""
+        source, name = ident
+        confidence = self._speaker_confidence()
+        evidence = self._speaker_evidence()
+        face = evidence.get("face") if isinstance(evidence, dict) else None
+        agreement = evidence.get("agreement") if isinstance(evidence, dict) else ""
+        if not name:
+            extra = (" No enrolled voice matched this turn; do not reuse "
+                     "the configured user's name."
+                     if source == "voice_unknown" else "")
+            return ("\n\nCURRENT SPEAKER: not identified. The current "
+                    "user message is from an unidentified speaker and "
+                    "carries a SPEAKER METADATA tag. Do not guess or "
+                    "invent a name for them." + extra)
+        if source == "self_id":
+            return (f"\n\nCURRENT SPEAKER: {name} (stated their name in "
+                    f"this message). The current user message is from "
+                    f"{name} and carries a SPEAKER METADATA tag. This "
+                    f"explicit self-identification overrides the "
+                    f"voiceprint. Address them by name when it is natural.")
+        if source == "turn" and agreement == "match" \
+                and evidence.get("corroborated"):
+            face_name = str((face or {}).get("name") or name)
+            return (f"\n\nCURRENT SPEAKER: {name} (recognized from voice "
+                    f"and corroborated by the camera; the face also reads "
+                    f"{face_name}). The current user message carries a "
+                    f"SPEAKER METADATA tag marked corroborated. Treat this "
+                    f"as a high-confidence identity. Address them by name "
+                    f"when it is natural; never say you cannot tell who is "
+                    f"speaking. Do not mention the camera unless the user "
+                    f"asks how you know. If they explicitly correct the "
+                    f"name, accept the correction.")
+        if source == "turn" and agreement == "mismatch":
+            face_name = str((face or {}).get("name") or "someone else")
+            extra = (" The voiceprint was only tentative, so keep the name "
+                     "as a hint." if confidence == "tentative" else "")
+            return (f"\n\nCURRENT SPEAKER: {name} (recognized from voice "
+                    f"for this turn). The camera sees {face_name}, which "
+                    f"does not match. The voice is authoritative for who is "
+                    f"speaking; the face may be someone else in frame. Do "
+                    f"not merge the names, do not transfer confidence to "
+                    f"{face_name}, and do not call the speaker {face_name}."
+                    + extra)
+        if source == "turn" and confidence == "tentative":
+            return (f"\n\nCURRENT SPEAKER: probably {name} (a tentative "
+                    f"voiceprint match; not certain). The current user "
+                    f"message carries a SPEAKER METADATA tag with "
+                    f"confidence \"tentative\". Treat the name as a hint, "
+                    f"not a fact. Do not assert it or insist on it. If the "
+                    f"speaker states or implies a different name, accept "
+                    f"that correction and use it. If you are unsure, ask "
+                    f"instead of guessing.")
+        if source == "turn":
+            how = "recognized from voice for this turn"
+        elif source == "face":
+            how = "recognized from the camera"
+        elif source == "named":
+            how = "the configured local user"
+        else:
+            how = "the current known user"
+        return (f"\n\nCURRENT SPEAKER: {name} ({how}). "
+                f"The current user message is from {name} and carries a "
+                f"SPEAKER METADATA tag. Address them by name when it is "
+                f"natural. Never say you cannot tell who is speaking or "
+                f"that you receive no metadata; do not quote the tag unless "
+                f"the user asks about it. If they explicitly correct the "
+                f"name, accept the correction.")
 
 
     # ------------------------------------------------------------------
@@ -378,8 +655,8 @@ class AppLLM:
         """Notebook text for the Context Auditor. Never raises.
 
         The notebook already records what was meant to happen, so the
-        supervisor only has to read it -- there is no second memory store
-        to keep in sync.
+        supervisor only has to read it for open loops. The Supervisor's own
+        operating brief is read separately by supervisor.py.
         """
         try:
             path = ""
@@ -464,23 +741,182 @@ class AppLLM:
             return
         if not str(whisper or "").strip():
             return
+        # The trigger note belongs to THIS turn alone. The first version
+        # left it in `messages` for good, so after three unprompted turns
+        # every request carried three copies of "you are speaking first"
+        # -- which is how he opened with the same line three times.
+        self._drop_supervisor_turn_notes()
         try:
             self.messages.append({
                 "role": "system",
-                "content": "[supervisor] Nobody has spoken. You are "
+                "content": "[supervisor-turn] Nobody has spoken. You are "
                            "speaking first, on your own initiative: say "
                            "this in your own words, briefly."})
         except Exception:
             pass
+        self._supervisor_turn = True
+        # An unprompted turn is not a reply to the last ambient utterance.
+        # Do not attach a stale "respond=no" decision to it.
+        self._conversation_decision = None
         self._query_llm()
+
+    # ------------------------------------------------------------------
+    # Unprompted turns: keeping them one-off
+    # ------------------------------------------------------------------
+    _TRIGGER_PREFIX = "[supervisor-turn]"
+
+    def _begin_user_turn(self):
+        """Someone other than the supervisor drives the next turn.
+
+        Clears the unprompted marker and removes its one-turn trigger, so
+        the duplicate guard can never swallow an answer to a real request
+        and the model is not re-told to open the conversation. It also
+        discards waiting Supervisor whispers: those are instructions for
+        an unprompted turn, not permanent system rules that may override
+        what the user is asking now.
+        """
+        self._supervisor_turn = False
+        self._drop_supervisor_turn_notes()
+        self._drop_supervisor_notes()
+
+    def _drop_supervisor_notes(self):
+        """Remove stale Supervisor whispers before a direct user turn.
+
+        A whisper is advisory context for one unprompted turn. Leaving it
+        in ``messages`` made it a durable instruction: a test whisper
+        ("Respond with 'APP_OK'.") then overrode every later user
+        question. User turns are authoritative, so their context must not
+        contain an older background directive.
+
+        Only ``[supervisor]`` notes are removed; the separate one-turn
+        trigger is handled by ``_drop_supervisor_turn_notes`` and normal
+        system notes are left untouched.
+        """
+        try:
+            msgs = getattr(self, "messages", None)
+            if not msgs:
+                return 0
+            mark = getattr(self, "_last_logged_index", 0)
+            keep = []
+            removed_before_mark = 0
+            for i, message in enumerate(msgs):
+                if (message.get("role") == "system"
+                        and str(message.get("content", "")).startswith(
+                            "[supervisor]")):
+                    if isinstance(mark, int) and i < mark:
+                        removed_before_mark += 1
+                    continue
+                keep.append(message)
+            dropped = len(msgs) - len(keep)
+            if dropped:
+                self.messages = keep
+                if isinstance(mark, int) and removed_before_mark:
+                    self._last_logged_index = max(
+                        0, mark - removed_before_mark)
+            return dropped
+        except Exception:
+            return 0
+
+    def _discard_supervisor_notes_for_user_turn(self):
+        """Drop background whispers unless this is an unprompted turn."""
+        if getattr(self, "_supervisor_turn", False):
+            return 0
+        return self._drop_supervisor_notes()
+
+    def _drop_supervisor_turn_notes(self):
+        """Remove the one-turn trigger from the conversation.
+
+        It is an instruction, not part of the transcript, and a stale
+        copy re-tells the model to open the conversation unprompted.
+        """
+        try:
+            msgs = getattr(self, "messages", None)
+            if not msgs:
+                return 0
+            keep = [m for m in msgs
+                    if not str(m.get("content", "")).startswith(
+                        self._TRIGGER_PREFIX)]
+            dropped = len(msgs) - len(keep)
+            if dropped:
+                # Notes are appended after the logged mark, so earlier
+                # indices stay valid and only the list shrinks.
+                self.messages = keep
+            return dropped
+        except Exception:
+            return 0
+
+    @staticmethod
+    def _norm_reply(text):
+        """Loose normalisation of a spoken reply, for repeat testing."""
+        return " ".join(str(text or "").lower().split())[:400]
+
+    def _supervisor_reply_is_repeat(self, reply):
+        """Did he already say this on his own?
+
+        The Supervisor compares whispers, but the model reworded the
+        whisper and then produced the same sentence anyway, so what
+        matters is the reply text itself.
+        """
+        prev = getattr(self, "_supervisor_reply_norm", "")
+        if not prev:
+            return False
+        cur = self._norm_reply(reply)
+        if not cur:
+            return True
+        try:
+            ratio = difflib.SequenceMatcher(None, cur, prev).ratio()
+        except Exception:
+            return False
+        try:
+            window = float(self.cfg.get("supervisor_repeat_s", 6 * 3600.0))
+        except Exception:
+            window = 6 * 3600.0
+        try:
+            age = self.supervisor.clock() - getattr(
+                self, "_supervisor_reply_ts", 0.0)
+        except Exception:
+            age = 0.0
+        return age < window and ratio >= 0.9
+
+    def _supervisor_said(self, reply):
+        """Remember the last unprompted line that actually got spoken."""
+        self._supervisor_reply_norm = self._norm_reply(reply)
+        try:
+            self._supervisor_reply_ts = self.supervisor.clock()
+        except Exception:
+            self._supervisor_reply_ts = 0.0
+
+    def _model_accepts_images(self):
+        """Whether the active model can receive image content in a request.
+
+        Text-only cloud models reject image_url parts outright, and a history
+        containing an old attachment otherwise poisons every later turn. The
+        stored conversation still keeps the bytes for local image editing;
+        the request is flattened when this returns False. An explicit
+        ``supports_vision`` config flag wins for models whose names do not
+        advertise their capability.
+        """
+        return bool(model_accepts_images(
+            getattr(self, "model_name", ""), self.cfg))
 
     def _query_llm(self):
         if self._turn_active:
             print("[QUERY] Query already in progress, ignoring duplicate call",
                   flush=True)
             return
+        # Defensive second gate: every direct user path calls
+        # _begin_user_turn first, but a background whisper can arrive in
+        # the gap before the request is built. It must never outrank the
+        # user's current message, so drop it for every non-supervisor
+        # query regardless of which role happens to be last.
+        dropped = self._discard_supervisor_notes_for_user_turn()
+        if dropped:
+            print(f"[SUPERVISOR] dropped {dropped} stale whisper(s) "
+                  "before user turn", flush=True)
         self.cancel_event.clear()
         self._turn_active = True
+        # A new model call starts a new timestamped reply block in Tk chat.
+        self._chat_stream_open = False
         self._relay_followup = False
         self._set_status("Thinking...")
         self._set_head_state("THINKING")
@@ -497,6 +933,8 @@ class AppLLM:
             "force_non_streaming": self.cfg.get("force_non_streaming", False),
             "max_retries": self.cfg.get("max_retries", 2),
             "retry_backoff": self.cfg.get("retry_backoff", 2.0),
+            "api_key_env": self.cfg.get("api_key_env", ""),
+            "api_key_file": self.cfg.get("api_key_file", ""),
         }
 
         def do_query():
@@ -515,6 +953,14 @@ class AppLLM:
                     "max_history_messages": int(self.cfg.get("max_history_messages", 24)),
                     "max_history_chars": int(self.cfg.get("max_history_chars", 50_000)),
                 }
+                # Remove malformed/empty tool markers before every request.
+                # A bare marker left in history teaches the model to repeat
+                # it and can crowd out the real call JSON.
+                try:
+                    self.messages = _strip_tool_calls_from_messages(self.messages)
+                except Exception as _tool_clean_err:
+                    print(f"[LLM] tool history cleanup failed: {_tool_clean_err}",
+                          flush=True)
                 # PLAN.md: inject persistent-notebook system messages ahead
                 # of the conversation so the model sees its curated notes
                 # and the load-bearing Don't Forget facts every turn.
@@ -564,8 +1010,32 @@ class AppLLM:
                     except Exception as _nb_err:
                         print(f"[Sepian] notebook injection failed: {_nb_err}",
                               flush=True)
+                # Give the model the picture of the room Adam is in (or
+                # walking into) before the request goes out, so he can
+                # speak about the room instead of asking for a photo.
+                try:
+                    self._house_inject_room()
+                except Exception as _house_err:
+                    print(f"[House] context injection failed: {_house_err}",
+                          flush=True)
                 msgs_to_send = convert_messages_for_server(
-                    self.messages, self.server_type, cap_cfg)
+                    self.messages, self.server_type, cap_cfg,
+                    include_images=self._model_accepts_images())
+
+                # Put the speaker label on the turn itself as well as in
+                # the system prompt. This is the copy the model is least
+                # able to miss and the one that contradicts older turns
+                # where Adam said he had no speaker metadata.
+                try:
+                    speaker_tag = self._speaker_metadata_tag()
+                    if speaker_tag:
+                        msgs_to_send = _attach_speaker_metadata(
+                            msgs_to_send, speaker_tag)
+                        print(f"[QUERY] speaker metadata: {speaker_tag}",
+                              flush=True)
+                except Exception as e:
+                    print(f"[QUERY] speaker metadata failed: {e}",
+                          flush=True)
 
                 # DEBUG: dump exact request summary so we can see what the
                 # model actually receives. Logs msg count, total char count,
@@ -594,15 +1064,84 @@ class AppLLM:
                 # Stop any current TTS playback before starting a new response
                 self.tts.stop()
 
+                system_prompt = self.system_prompt or ""
+                try:
+                    time_note = context_note()
+                    if time_note:
+                        system_prompt += time_note
+                except Exception as e:
+                    print(f"[QUERY] time context failed: {e}", flush=True)
+                try:
+                    speaker_note = self._speaker_context_note()
+                    if speaker_note:
+                        system_prompt += speaker_note
+                        print(f"[QUERY] speaker context: "
+                              f"{speaker_note.strip()}", flush=True)
+                except Exception as e:
+                    print(f"[QUERY] speaker context failed: {e}", flush=True)
+                try:
+                    conversation_note = self._conversation_context_note()
+                    if conversation_note:
+                        system_prompt += conversation_note
+                        print("[QUERY] conversation map attached to request",
+                              flush=True)
+                except Exception as e:
+                    print(f"[QUERY] conversation context failed: {e}",
+                          flush=True)
+                try:
+                    system_prompt += self._house_location_note()
+                except Exception:
+                    pass
+                try:
+                    _resp = self.plugin_manager.get_plugin(
+                        "ResponsibilitiesPlugin")
+                    _resp_note = _resp.context_note() if _resp else ""
+                    if _resp_note:
+                        system_prompt += _resp_note
+                        print("[QUERY] responsibilities context attached",
+                              flush=True)
+                except Exception as _resp_err:
+                    print(f"[QUERY] responsibilities context failed: "
+                          f"{_resp_err}", flush=True)
+                try:
+                    edit_request = self._current_image_edit_request()
+                except Exception:
+                    edit_request = None
+                if edit_request:
+                    requested = edit_request[0].replace("\n", " ")[:400]
+                    system_prompt += (
+                        "\n\nIMAGE EDIT NOW: The current user message includes "
+                        "an attached image and asks for an edit. Call "
+                        "ImageGenerationPlugin.local_edit in this response "
+                        "with image=\"attached\" and a prompt describing the "
+                        "desired final image. Do not say you are waiting for "
+                        "an image generator, do not ask for the picture, and "
+                        "do not call generate. Preserve the subject, pose, "
+                        "lighting, background and details; change only what "
+                        "the user asked. The request: " + requested
+                    )
+
+                stream_splitter = InternalStreamSplitter()
+
+                def _show_stream_events(events):
+                    for kind, piece in events:
+                        if not piece:
+                            continue
+                        if kind == "internal":
+                            self._after(0, self._display_internal_chunk, piece)
+                        else:
+                            self._after(0, self._display_chunk, piece)
+
                 for text_chunk, chunk_type in stream_llm_response(
                     self.server_url, self.model_name, self.server_type,
-                    msgs_to_send, self.system_prompt,
+                    msgs_to_send, system_prompt,
                     int(self.cfg.get("request_timeout", 300)),
                     self.cancel_event,
                     opts,
                 ):
                     chunk_count += 1
                     if chunk_type == "cancelled":
+                        _show_stream_events(stream_splitter.flush())
                         self._after(0, self._flush_chunks)
                         self._after(0, self._set_status, "Interrupted")
                         return
@@ -616,11 +1155,15 @@ class AppLLM:
                             self._after(0, self._display_thinking_chunk, text_chunk)
                     elif chunk_type == "content":
                         full_reply += text_chunk
-                        self._after(0, self._display_chunk, text_chunk)
+                        _show_stream_events(stream_splitter.feed(text_chunk))
                     elif chunk_type == "error":
+                        _show_stream_events(stream_splitter.flush())
                         self._after(0, self._flush_chunks)
                         self._after(0, self._say, text_chunk)
                         return
+
+                _show_stream_events(stream_splitter.flush())
+                full_reply = strip_leading_timestamp(full_reply)
 
                 if not full_reply.strip():
                     if thinking_block:
@@ -663,14 +1206,16 @@ class AppLLM:
                         # loop if we recurse without making progress.
                         full_reply = ""
                         self._empty_replies += 1
+                else:
+                    self._empty_replies = 0
 
                 print(f"[QUERY] Done. Chunks: {chunk_count}, Reply: {len(full_reply)} chars", flush=True)
 
-                # Hard guard: if the model has now produced two or more
-                # empty replies in a row, the cloud endpoint is wedged.
-                # Stop recursing — finalise the turn with a clear error
-                # so the user sees what happened instead of a hang.
-                if self._empty_replies >= 2:
+                # Hard guard: an empty reply means the cloud endpoint
+                # returned nothing usable. Finalise the turn with a clear
+                # error so the user sees what happened instead of a hang
+                # (and never reaches the silent internal-only branch).
+                if self._empty_replies >= 1:
                     print(
                         f"[QUERY] ABORT: {self._empty_replies} consecutive empty "
                         f"replies from model. Bailing out of recursion.",
@@ -679,13 +1224,27 @@ class AppLLM:
                     self._after(0, self._flush_chunks)
                     self._after(
                         0, self._say,
-                        "The model returned no content multiple times in a "
-                        "row. The cloud endpoint may be having issues. Try "
-                        "again or switch models in Settings.",
+                        "The model returned an empty response. The cloud "
+                        "endpoint may be having issues. Try again or switch "
+                        "models in Settings.",
                     )
                     return
 
-                clean, calls = parse_tool_calls(full_reply)
+                public_reply, internal_notes = split_internal_blocks(full_reply)
+                if internal_notes:
+                    print(
+                        f"[QUERY] Internal note(s): {len(internal_notes)} "
+                        f"({sum(len(n) for n in internal_notes)} chars); "
+                        f"kept out of TTS",
+                        flush=True,
+                    )
+                clean, calls = parse_tool_calls(public_reply)
+                # Detect the marker in the ORIGINAL reply: the parser now
+                # strips every tool tag from `clean`, so checking `clean`
+                # would hide an unparseable call and skip the retry.
+                malformed_tool_call = bool(re.search(
+                    r"<[\u200b\u200c\u200d\ufeff]*\s*tool_call\b",
+                    public_reply, re.IGNORECASE))
                 # Log what we found so dev-mode issues are debuggable
                 if calls:
                     print(f"[QUERY] Detected {len(calls)} tool call(s): "
@@ -699,11 +1258,17 @@ class AppLLM:
                     # model lies again, accept the second reply as-is
                     # (recursion-safe: we tag the next call with
                     # _claim_retry_used so we only retry once).
-                    if _reply_claims_action_without_call(full_reply):
+                    if (_reply_claims_action_without_call(clean)
+                            or malformed_tool_call):
                         snippet = full_reply.replace("\n", " ")[:240]
-                        print(f"[QUERY] WARNING: model claims action but "
-                              f"emitted no tool call. Reply: {snippet!r}",
-                              flush=True)
+                        if malformed_tool_call:
+                            print(f"[QUERY] WARNING: model emitted an "
+                                  f"unparseable tool_call marker. Reply: "
+                                  f"{snippet!r}", flush=True)
+                        else:
+                            print(f"[QUERY] WARNING: model claims action but "
+                                  f"emitted no tool call. Reply: {snippet!r}",
+                                  flush=True)
                         if self._claim_retry_used >= 1:
                             # Already retried once and the model lied again.
                             # Accept the second reply as-is and let the
@@ -729,20 +1294,30 @@ class AppLLM:
                             self.messages.append(
                                 {"role": "assistant", "content": full_reply})
                             refusal = (
-                                "⚠ I described taking an action but didn't "
-                                "actually call a tool, so nothing was done. "
+                                "⚠ I tried to call a tool but the call "
+                                "was incomplete, so nothing was done. "
                                 "Re-issuing with the proper tool_call format."
                             )
                             self._after(0, self._display, "System", refusal, True)
+                            retry_problem = (
+                                "Your previous reply contained a tool_call "
+                                "marker but no usable JSON inside it."
+                                if malformed_tool_call else
+                                "Your previous reply claimed to take an "
+                                "action but contained no tool_call block."
+                            )
                             # Ask the model to try again with a real tool call.
                             self.messages.append({
                                 "role": "system",
                                 "content": (
-                                    "Your previous reply claimed to save/edit/"
-                                    "run something but contained no tool_call "
-                                    "block. That action did NOT happen. You MUST "
-                                    "either emit a proper tool_call now "
-                                    "(SelfDevPlugin.propose_edit with "
+                                    retry_problem + " That action did NOT "
+                                    "happen. You MUST either emit a complete "
+                                    "tool_call block now, with a single valid "
+                                    "JSON object inside the tags, for the "
+                                    "action you actually claimed (for a "
+                                    "camera snapshot use "
+                                    "CameraVisionPlugin.send_snapshot; "
+                                    "SelfDevPlugin.propose_edit with "
                                     "create_if_missing=True for new files, "
                                     "or run_command on ApprovedShellPlugin "
                                     "for shell ops, etc.) or tell the user "
@@ -762,6 +1337,24 @@ class AppLLM:
                                         "(refused — retrying)", system=True)
                             self._after(0, self._query_llm)
                             return
+                if (not calls and not getattr(self, "_supervisor_turn", False)
+                        and not getattr(self, "_relay_followup", False)):
+                    edit_request = self._current_image_edit_request()
+                    if edit_request:
+                        edit_prompt, _edit_source = edit_request
+                        print(
+                            "[QUERY] Model emitted no tool call for an image "
+                            "edit; dispatching local_edit fallback",
+                            flush=True,
+                        )
+                        calls = [{
+                            "plugin": "ImageGenerationPlugin",
+                            "command": "local_edit",
+                            "args": {
+                                "image": "attached",
+                                "prompt": edit_prompt,
+                            },
+                        }]
                 if calls and tool_calls < max_tools:
                     tool_calls += 1
                     # Only append the assistant turn if it has content.
@@ -801,6 +1394,7 @@ class AppLLM:
                     calls = self._mood_calls_last(calls)
                     for tc in calls:
                         self._after(0, self._display, "System", f"Tool: {tc['plugin']}.{tc['command']}", True)
+                        vision_image_b64 = None
                         # --- Auto-enable hint for SelfDevPlugin when off ---
                         if (tc.get("plugin") == "SelfDevPlugin"
                                 and not bool(self.cfg.get("dev_mode_enabled", False))):
@@ -815,8 +1409,67 @@ class AppLLM:
                                    "dev_mode_required": True}
                             self._after(0, self._display, "System", hint, True)
                         else:
+                            tool_args = dict(tc.get("args") or {})
+                            # The model can see that an image is attached, but
+                            # the app owns its bytes. Supply them when the
+                            # plugin asks for "attached" or when a local edit
+                            # omitted the image argument.
+                            if tc.get("plugin") == "ImageGenerationPlugin":
+                                image_ref = str(
+                                    tool_args.get("image") or "").strip().lower()
+                                attached_refs = (
+                                    "attached", "current", "this", "uploaded",
+                                    "attachment",
+                                )
+                                needs_attached = image_ref in attached_refs
+                                needs_implicit = (
+                                    tc.get("command") in (
+                                        "local_edit", "local_img2img",
+                                        "local_image_edit")
+                                    and not tool_args.get("image")
+                                    and not tool_args.get("image_path")
+                                    and not tool_args.get("image_b64")
+                                )
+                                if needs_attached or needs_implicit:
+                                    image_b64 = (
+                                        self._latest_user_image_b64()
+                                        or getattr(self, "_last_editable_image_b64",
+                                                   None)
+                                        or getattr(self, "_last_user_image_b64",
+                                                   None))
+                                    if image_b64:
+                                        tool_args["image_b64"] = image_b64
+                            if tc.get("plugin") == "ImageGenerationPlugin":
+                                # Keep the camera released while the local
+                                # image model is loading/running. This is a
+                                # deliberate one-way pause: Adam must call
+                                # CameraVisionPlugin.resume when he wants the
+                                # camera back.
+                                self._suspend_camera_for_imagegen()
                             res = self.plugin_manager.execute_command(
-                                tc["plugin"], tc["command"], tc.get("args", {}))
+                                tc["plugin"], tc["command"], tool_args)
+                        vision_image_b64 = self._tool_vision_image(res)
+                        if vision_image_b64:
+                            # Reuse the image Adam just saw for a follow-up
+                            # local_edit, whether it came from an upload, the
+                            # camera, or an earlier generated image.
+                            self._last_editable_image_b64 = vision_image_b64
+                        # A generated image is a real chat artifact, not just
+                        # a path in the tool-result JSON. Dispatch it to the
+                        # view before the model re-queries so the user sees
+                        # the picture alongside the assistant's reply.
+                        try:
+                            if (isinstance(res, dict) and res.get("ok")
+                                    and res.get("image_path")):
+                                self._after(
+                                    0, self._show_generated_image,
+                                    res["image_path"],
+                                    res.get("prompt") or "",
+                                    bool(res.get("edited")),
+                                    res.get("caption") or "")
+                        except Exception as _img_err:
+                            print(f"[ImageGen] display failed: {_img_err}",
+                                  flush=True)
                         # Format shell command results as readable text so
                         # the model can interpret them as actual command
                         # output. Other plugins keep their JSON structure.
@@ -915,7 +1568,7 @@ class AppLLM:
                             )
                         else:
                             inline = content if isinstance(content, str) else str(content)
-                        self.messages.append({
+                        reinforcement = {
                             "role": "user",
                             "content": (
                                 f"[system note] The tool `{tool_call_label}` "
@@ -928,7 +1581,12 @@ class AppLLM:
                                 f"{inline}\n"
                                 f"</tool_result>"
                             ),
-                        })
+                        }
+                        if vision_image_b64:
+                            reinforcement["content"] += (
+                                "\n\n" + self._tool_vision_note(res))
+                            reinforcement["images"] = [vision_image_b64]
+                        self.messages.append(reinforcement)
                         # If this tool result is a SelfDevPlugin apply that
                         # touched the running script, surface the restart offer.
                         try:
@@ -966,6 +1624,15 @@ class AppLLM:
                         return
 
                     self._after(0, self._query_llm)
+                    return
+
+                if not clean.strip() and not calls:
+                    print("[QUERY] Internal-only reply; staying silent.",
+                          flush=True)
+                    self.messages.append({"role": "assistant",
+                                          "content": full_reply})
+                    self._save_chat_history()
+                    self._after(0, self._flush_chunks)
                     return
 
                 # His next turn is starting (final answer, no more
@@ -1019,7 +1686,7 @@ class AppLLM:
                 # "NOTHING TO ADD" out loud, which is worse than saying
                 # nothing at all.
                 if (getattr(self, "_relay_followup", False)
-                        and full_reply.strip().upper().rstrip(".!")
+                        and clean.strip().upper().rstrip(".!")
                         == "NOTHING TO ADD"):
                     print("[QUERY] Peer relay had nothing to add; staying "
                           "silent.", flush=True)
@@ -1030,10 +1697,23 @@ class AppLLM:
                     self._after(0, self._flush_chunks)
                     return
 
+                if (getattr(self, "_supervisor_turn", False)
+                        and self._supervisor_reply_is_repeat(clean)):
+                    # Saying it again is not initiative; a second voicing
+                    # of the same line is the loop being complained about.
+                    print("[SUPERVISOR] reply repeated the previous "
+                          "unprompted turn; staying silent", flush=True)
+                    self._supervisor_turn = False
+                    self._drop_supervisor_turn_notes()
+                    self._after(0, self._flush_chunks)
+                    return
                 self.messages.append({"role": "assistant", "content": full_reply})
+                if getattr(self, "_supervisor_turn", False):
+                    self._supervisor_said(clean)
+                    self._supervisor_turn = False
                 self._save_chat_history()
                 self._after(0, self._flush_chunks)
-                self._after(0, self._speak_reply, full_reply)
+                self._after(0, self._speak_reply, clean)
             except Exception as e:
                 import traceback
                 print(f"[QUERY] EXCEPTION: {e}", flush=True)
@@ -1044,6 +1724,9 @@ class AppLLM:
                     pass
                 self._after(0, self._say, f"Query error: {e}")
             finally:
+                # A crashed or finished turn must not leave the trigger
+                # behind for the next request to read.
+                self._drop_supervisor_turn_notes()
                 self._turn_active = False
                 self._after(0, self._set_status, "Ready")
 
@@ -1131,6 +1814,177 @@ class AppLLM:
         if box and isinstance(box[0], Exception):
             raise box[0]
         return box[0] if box else None
+
+    # ------------------------------------------------------------------
+    # House context: where Adam is, and the picture of that room.
+    # The house is shared with the web floor plan, so a move clicked in
+    # the browser lands here too, and a walk asked for here shows up on
+    # the plan in the browser.
+    # ------------------------------------------------------------------
+    def _house_model(self):
+        try:
+            from house import get_house
+            return get_house()
+        except Exception as e:
+            print(f"[House] model unavailable: {e}", flush=True)
+            return None
+
+    def _house_focus(self):
+        try:
+            house = self._house_model()
+            return house.focus() if house is not None else None
+        except Exception as e:
+            print(f"[House] location unavailable: {e}", flush=True)
+            return None
+
+    def _suspend_camera_for_imagegen(self):
+        """Turn CameraVision off for an image-generation tool call.
+
+        The pause is intentionally one-way. Image generation can take long
+        enough that the camera should not be held, but auto-resuming it would
+        surprise the user. Adam can call CameraVisionPlugin.resume explicitly
+        when he wants camera vision back.
+        """
+        try:
+            manager = getattr(self, "plugin_manager", None)
+            camera = (manager.get_plugin("CameraVisionPlugin")
+                      if manager is not None else None)
+            if camera is None or not hasattr(camera, "suspend"):
+                return
+            result = camera.suspend("image generation")
+            if not result.get("was_suspended"):
+                self._after(0, self._display, "System",
+                            "Camera vision paused while the image is made. "
+                            "It will stay off until Adam resumes it.", True)
+        except Exception as exc:
+            print(f"[CameraVision] could not suspend for image generation: "
+                  f"{exc}", flush=True)
+
+    def _tool_vision_note(self, result):
+        """Model-facing description of an attached tool-result image."""
+        kind = (str(result.get("image_kind") or "").strip().lower()
+                if isinstance(result, dict) else "")
+        if kind == "camera_snapshot":
+            detail = "camera snapshot"
+        elif kind == "desktop_screenshot":
+            detail = "screenshot of the local desktop"
+        elif kind == "edited_image":
+            detail = "edited image produced by the image tool"
+        elif kind == "generated_image":
+            detail = "generated image produced by the image tool"
+        else:
+            detail = "image returned by the tool"
+        return ("[An image is attached to this message. It is the " + detail +
+                " from the tool above; look at it and use what you actually "
+                "see when you reply. It is not a separate user upload.]")
+
+    def _tool_vision_image(self, result):
+        """Encode a tool-result image so Adam sees it on the next model turn.
+
+        Tool results are text/JSON, so a plugin marks the result with
+        `show_to_model`; the JPEG then rides on the reinforcement user
+        message exactly like a user attachment.
+        """
+        if not self._model_accepts_images():
+            return None
+        if not (isinstance(result, dict) and result.get("show_to_model")
+                and result.get("image_path") and PIL_AVAILABLE):
+            return None
+        try:
+            from PIL import Image
+            with Image.open(result["image_path"]) as img:
+                img.load()
+                return image_to_base64(
+                    img,
+                    max_size=int(self.cfg.get("image_max_size", 1024)),
+                    quality=int(self.cfg.get("image_jpeg_quality", 85)),
+                )
+        except Exception as e:
+            print(f"[Vision] could not attach tool image: {e}", flush=True)
+            return None
+
+    def _house_room_base64(self, room_id):
+        if not PIL_AVAILABLE:
+            return None
+        try:
+            house = self._house_model()
+            raw, _mime = (house.room_image_bytes(room_id)
+                          if house is not None else (None, None))
+            if not raw:
+                return None
+            from PIL import Image
+            with Image.open(io.BytesIO(raw)) as img:
+                img.load()
+                return image_to_base64(
+                    img,
+                    max_size=int(self.cfg.get("image_max_size", 1024)),
+                    quality=int(self.cfg.get("image_jpeg_quality", 85)),
+                )
+        except Exception as e:
+            print(f"[House] could not attach the {room_id!r} picture: {e}",
+                  flush=True)
+            return None
+
+    def _house_location_note(self):
+        """One line for the system prompt: where he is right now."""
+        focus = self._house_focus()
+        if not focus:
+            return ""
+        if focus.get("walking"):
+            return (f"\n\nYOUR LOCATION: you are walking from the "
+                    f"{focus.get('name')} to the {focus.get('focus_name')}, "
+                    f"about {float(focus.get('eta') or 0):.0f} seconds away.")
+        return f"\n\nYOUR LOCATION: you are in the {focus.get('focus_name')}."
+
+    def _house_inject_room(self):
+        """Attach the current room's picture to the turn being sent.
+
+        Once per room: Adam should be able to talk about the room he is
+        standing in without the user handing him a photo. The picture
+        rides on the last user turn instead of adding a picture-only
+        turn, because chat models tend to answer such a turn instead of
+        the question that came with it.
+        """
+        focus = self._house_focus()
+        if not focus:
+            return
+        room_id = focus.get("focus")
+        if not room_id or not focus.get("image"):
+            return
+        for msg in self.messages:
+            if msg.get("_house_room") == room_id and msg.get("images"):
+                return
+        b64 = self._house_room_base64(room_id)
+        if not b64:
+            return
+        target = None
+        for msg in reversed(self.messages):
+            if msg.get("role") == "user":
+                target = msg
+                break
+        if target is None:
+            target = {"role": "user", "content": ""}
+            self.messages.append(target)
+        name = focus.get("focus_name") or room_id
+        if focus.get("walking"):
+            note = (f"[location] Adam is walking into the {name}; the "
+                    f"attached picture is the {name} he is heading into.")
+        else:
+            note = (f"[location] Adam is in the {name}; the attached "
+                    f"picture is that room.")
+        content = target.get("content")
+        if isinstance(content, list):
+            content.append({"type": "text", "text": note})
+        else:
+            content = content if isinstance(content, str) else ""
+            target["content"] = (content + "\n\n" + note) if content else note
+        images = target.get("images")
+        if not isinstance(images, list):
+            images = []
+        images.append(b64)
+        target["images"] = images
+        target["_house_room"] = room_id
+        print(f"[House] attached the {name} picture to the turn.", flush=True)
 
     def _rebuild_system_prompt(self):
         """

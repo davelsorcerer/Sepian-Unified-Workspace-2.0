@@ -47,12 +47,15 @@ const view = {
   baseTurn: 0,          // chat turn counter for base swaps
   baseTurnPicked: 0,    // last turn whose base was picked
   basePreloaded: new Set(),
+  teleportPreloaded: new Set(),
+  teleportTimer: null,
   baseTimer: null,      // idle-only body swap timer
   lastHead: null,
   blinkOn: false,
   blinkStarted: false,
   animKey: null,
   animIdx: 0,
+  animHold: false,
   faceRatio: 1380 / 752,
   cameraActive: false,
   cameraStarting: false,
@@ -61,6 +64,33 @@ const view = {
   respAutoShown: false,
   dreamJournal: null,
   dreamPollTimer: null,
+};
+
+/* Continuous microphone mode for the device viewing the page.
+   The phone records one utterance at a time (a complete WebM/Ogg/MP4 clip),
+   posts it to the same /api/voice path as Talk, and pauses while Sepian's
+   reply audio is playing so the microphone does not hear the speaker. */
+const phone = {
+  active: false,
+  stream: null,
+  ctx: null,
+  analyser: null,
+  source: null,
+  recorder: null,
+  chunks: [],
+  recording: false,
+  discard: false,
+  mime: "",
+  speechSince: 0,
+  silenceSince: 0,
+  noiseFloor: 0.01,
+  monitorTimer: null,
+  maxTimer: null,
+  queue: [],
+  busy: false,
+  hold: false,
+  holdToken: 0,
+  restartTimer: null,
 };
 
 const REDUCE_MOTION = !!(window.matchMedia
@@ -114,12 +144,37 @@ function toast(text, isError = false) {
 /* transcript                                                          */
 /* ------------------------------------------------------------------ */
 
+function formatWhen(ts) {
+  const seconds = Number(ts);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const date = new Date(seconds * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  const opts = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+  if (date.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return new Intl.DateTimeFormat(undefined, opts).format(date);
+}
+
+function timeNode(ts) {
+  const seconds = Number(ts);
+  const label = formatWhen(ts);
+  if (!label) return null;
+  const date = new Date(seconds * 1000);
+  return el("time", {
+    class: "msg-when",
+    datetime: date.toISOString(),
+    title: date.toLocaleString(),
+    text: label,
+  });
+}
+
 function buildItem(item) {
   const li = el("li", {
     class: "msg " + (TAG_CLASS[item.tag] || "system"),
     dataset: { id: String(item.id) },
   });
-  const head = el("div", { class: "msg-head" }, el("span", { class: "who", text: item.sender || "" }));
+  const head = el("div", { class: "msg-head" },
+    el("span", { class: "who", text: item.sender || "" }),
+    timeNode(item.ts));
   const body = el("p", { class: "msg-body", text: item.text || "" });
   li.append(head, body);
   if (item.img) {
@@ -248,6 +303,45 @@ function setLayer(id, url) {
   img.classList.add("on");
 }
 
+/* A room switch plays the teleport frames once: A, B, A for one second
+   each. The frames are full-canvas art, so this covers the stage while the
+   new room settles in underneath. */
+const TELEPORT_STEP_MS = 1000;
+
+function playRoomTeleport() {
+  const overlay = $("#face-teleport");
+  if (view.teleportTimer) {
+    clearTimeout(view.teleportTimer);
+    view.teleportTimer = null;
+  }
+  if (overlay) {
+    overlay.classList.remove("on");
+    overlay.removeAttribute("src");
+  }
+  if (!overlay || REDUCE_MOTION ||
+      document.body.classList.contains("no-motion")) return;
+  const frames = (view.face && Array.isArray(view.face.teleport))
+    ? view.face.teleport.filter(Boolean) : [];
+  if (frames.length < 2) return;
+  const sequence = [frames[0], frames[1], frames[0]];
+  let index = 0;
+  const show = () => {
+    if (index >= sequence.length) {
+      overlay.classList.remove("on");
+      overlay.removeAttribute("src");
+      view.teleportTimer = null;
+      return;
+    }
+    overlay.src = sequence[index];
+    overlay.classList.add("on");
+    index += 1;
+    view.teleportTimer = setTimeout(show, TELEPORT_STEP_MS);
+  };
+  show();
+}
+
+document.addEventListener("sepian:roomchange", playRoomTeleport);
+
 function baseChoices() {
   const face = view.face;
   if (!face) return [];
@@ -339,6 +433,12 @@ function setFace(face) {
     const preload = new Image();
     preload.src = url;
   }
+  for (const url of (Array.isArray(face.teleport) ? face.teleport : [])) {
+    if (!url || view.teleportPreloaded.has(url)) continue;
+    view.teleportPreloaded.add(url);
+    const preload = new Image();
+    preload.src = url;
+  }
   if (!view.baseUrl || !choices.includes(view.baseUrl)) {
     view.baseUrl = face.base.center;
   }
@@ -383,11 +483,14 @@ function scheduleBlink() {
 
 /* Folder animations (sepianfacemood/wave) step one frame at a time. A
    combo folder swaps or overlays the base body; an ordinary folder is an
-   overlay. */
+   overlay. A clip here plays once when that animation starts. */
+const ANIM_SOUNDS = { laugh: "/static/audio/laugh-edge.mp3" };
+
 setInterval(() => {
   if (!view.animKey || !view.face || !view.lastHead) return;
   const frames = (view.face.anims || {})[view.animKey] || [];
   if (frames.length < 2) return;
+  if (view.animHold && view.animIdx >= frames.length - 1) return;
   view.animIdx = (view.animIdx + 1) % frames.length;
   applyHead(view.lastHead);
 }, 700);
@@ -424,8 +527,9 @@ function applyHead(h) {
 
   /* A base combo (wave/shrug) replaces the body itself; a combo with a
      named base paints that base and treats its frames as overlays. A
-     normal folder is an overlay. Keep the frame counter on the key so a
-     new mood starts at frame one. */
+     normal folder is an overlay. `still` hides the shared face, but a
+     named-base still combo still needs its overlay frames. Keep the frame
+     counter on the key so a new mood starts at frame one. */
   const key = String(h.anim || h.mood || "").toLowerCase();
   const frames = key ? (face.anims || {})[key] || [] : [];
   const baseAnims = Array.isArray(face.base_anims) ? face.base_anims : [];
@@ -464,14 +568,20 @@ function applyHead(h) {
     : (face.base[variant] || view.baseUrl || face.base.center);
   if (frames.length) {
     if (view.animKey !== key) {
+      if (view.animKey) stopAnimationAudio();
       view.animKey = key;
       view.animIdx = 0;
+      if (ANIM_SOUNDS[key]) playAnimationAudio(ANIM_SOUNDS[key]);
     }
+    view.animHold = (Array.isArray(face.combo_once)
+      ? face.combo_once : []).includes(key);
     if (isBaseAnim) {
       baseUrl = comboBase || frames[view.animIdx % frames.length] || baseUrl;
     }
   } else {
+    if (view.animKey) stopAnimationAudio();
     view.animKey = null;
+    view.animHold = false;
     setLayer("face-anim", "");
   }
   setLayer("face-base", baseUrl);
@@ -507,7 +617,8 @@ function applyHead(h) {
   setLayer("face-mood",
     (moodUrl && !liveViseme && !isBaseAnim && !freezeFace) ? moodUrl : "");
 
-  if (frames.length && !freezeFace && (!isBaseAnim || comboBase)) {
+  if (frames.length && (!isBaseAnim || comboBase) &&
+      (!freezeFace || comboBase)) {
     setLayer("face-anim", frames[view.animIdx % frames.length]);
   } else {
     setLayer("face-anim", "");
@@ -526,26 +637,112 @@ function applyHead(h) {
    computer's speakers. */
 let hostAudio = null;
 
+/* Animation audio has its own player so a spoken reply cannot replace the
+   laugh halfway through. If the browser blocks autoplay, retry on the next
+   real user gesture while that animation is still active. */
+let animationAudio = null;
+let pendingAnimationSound = "";
+
+function playAnimationAudio(url) {
+  if (!url || !$("#opt-speak").checked) return;
+  try {
+    if (!animationAudio) {
+      animationAudio = new Audio();
+      animationAudio.preload = "auto";
+    }
+    animationAudio.pause();
+    animationAudio.currentTime = 0;
+    animationAudio.src = url;
+    const started = animationAudio.play();
+    if (started && typeof started.catch === "function") {
+      started.catch(() => { pendingAnimationSound = url; });
+    }
+  } catch (e) {
+    pendingAnimationSound = url;
+  }
+}
+
+function stopAnimationAudio() {
+  try {
+    if (animationAudio) {
+      animationAudio.pause();
+      animationAudio.currentTime = 0;
+    }
+  } catch (e) { /* ignore */ }
+}
+
+function retryPendingAnimationSound() {
+  const url = pendingAnimationSound;
+  pendingAnimationSound = "";
+  if (url && view.animKey && ANIM_SOUNDS[view.animKey] === url) {
+    playAnimationAudio(url);
+  }
+}
+
+for (const gesture of ["pointerdown", "keydown", "touchstart"]) {
+  document.addEventListener(gesture, retryPendingAnimationSound,
+                            { passive: true });
+}
+
+function phoneHoldForReply() {
+  if (!phone.active) return;
+  phone.holdToken += 1;
+  phone.hold = true;
+  clearTimeout(phone.restartTimer);
+  if (phone.recording) stopPhoneUtterance(true);
+  setPhoneUI(true, "Phone conversation paused while Sepian speaks…");
+}
+
+function phoneReleaseReply() {
+  if (!phone.active) return;
+  const token = phone.holdToken;
+  clearTimeout(phone.restartTimer);
+  const tryRelease = () => {
+    if (!phone.active || phone.holdToken !== token) return;
+    // Keep the microphone closed until the last reply sound has finished.
+    if (hostAudio && !hostAudio.paused && !hostAudio.ended) {
+      phone.restartTimer = setTimeout(tryRelease, 500);
+      return;
+    }
+    if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
+      phone.restartTimer = setTimeout(tryRelease, 750);
+      return;
+    }
+    phone.hold = false;
+    setPhoneUI(true, "Phone conversation on — listening.");
+    drainPhoneQueue();
+  };
+  phone.restartTimer = setTimeout(tryRelease, 450);
+}
+
 function playHostAudio(url) {
   if (!$("#opt-speak").checked) return;
+  phoneHoldForReply();
   try {
     if (!hostAudio) hostAudio = new Audio();
     hostAudio.pause();
+    hostAudio.onended = phoneReleaseReply;
+    hostAudio.onerror = phoneReleaseReply;
     hostAudio.src = url;
     const started = hostAudio.play();
     if (started && typeof started.catch === "function") {
       started.catch(() => {
+        phoneReleaseReply();
         toast("Tap the page once so the browser allows sound, then replies "
               + "play here too.");
       });
     }
-  } catch (e) { /* sound is never an error path */ }
+  } catch (e) {
+    phoneReleaseReply();
+    /* sound is never an error path */
+  }
 }
 
 function stopHostAudio() {
   try {
     if (hostAudio) { hostAudio.pause(); hostAudio.currentTime = 0; }
   } catch (e) { /* ignore */ }
+  phoneReleaseReply();
 }
 
 function speak(text) {
@@ -565,10 +762,16 @@ function speak(text) {
       return;
     }
     window.speechSynthesis.cancel();
+    phoneHoldForReply();
     const utter = new SpeechSynthesisUtterance(text.slice(0, 4000));
     utter.lang = "en-GB";
+    utter.onend = phoneReleaseReply;
+    utter.onerror = phoneReleaseReply;
     window.speechSynthesis.speak(utter);
-  } catch (e) { /* speech is a luxury, never an error path */ }
+  } catch (e) {
+    phoneReleaseReply();
+    /* speech is a luxury, never an error path */
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -581,6 +784,7 @@ const MENUS = [
   ["btn-life", "menu-life"],
   ["btn-soc", "menu-soc"],
   ["btn-adm", "menu-adm"],
+  ["btn-inst", "menu-inst"],
   ["btn-menu", "menu-main"],
   ["btn-qs", "menu-qs"],
   ["btn-detector", "menu-detector"],
@@ -591,6 +795,7 @@ const MENUS = [
 function closeMenus(except) {
   for (const [btnId, menuId] of MENUS) {
     const btn = $("#" + btnId), menu = $("#" + menuId);
+    if (!btn || !menu) continue;
     if (except && menu === except) continue;
     menu.hidden = true;
     btn.setAttribute("aria-expanded", "false");
@@ -610,9 +815,13 @@ function openMenu(btn, menu) {
 
 for (const [btnId, menuId] of MENUS) {
   const btn = $("#" + btnId), menu = $("#" + menuId);
+  if (!btn || !menu) continue;
   btn.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (menu.hidden) openMenu(btn, menu); else closeMenus();
+    if (menu.hidden) {
+      openMenu(btn, menu);
+      if (menuId === "menu-inst") refreshInstances();
+    } else closeMenus();
   });
   menu.addEventListener("keydown", (event) => {
     const items = Array.from(menu.querySelectorAll("button:not([disabled])"));
@@ -633,6 +842,96 @@ for (const [btnId, menuId] of MENUS) {
 document.addEventListener("click", (event) => {
   if (!event.target.closest(".menu") && !event.target.closest(".tb")) closeMenus();
 });
+
+function renderInstances(result) {
+  const list = $("#inst-list");
+  const status = $("#inst-status");
+  if (!list || !status) return;
+  list.textContent = "";
+  const rows = Array.isArray(result && result.instances) ? result.instances : [];
+  if (!rows.length) {
+    status.textContent = "No Layer Cam or Sepian instances are running.";
+    return;
+  }
+  status.textContent = `${rows.length} running — close an instance below.`;
+  for (const inst of rows) {
+    const row = el("div", { class: "instance-row", role: "none" });
+    const info = el("div", { class: "instance-info" });
+    info.append(el("span", { class: "instance-name", text: inst.program || "Unknown" }));
+    info.append(el("span", {
+      class: "instance-meta",
+      text: `PID ${inst.pid}${inst.current ? " · this session" : ""}`,
+    }));
+    row.append(info);
+    if (inst.can_close) {
+      const close = el("button", {
+        class: "btn small instance-close",
+        type: "button",
+        "aria-label": `Close ${inst.program || "instance"} (PID ${inst.pid})`,
+      }, "Close");
+      close.addEventListener("click", (event) => {
+        event.stopPropagation();
+        closeInstance(inst);
+      });
+      row.append(close);
+    } else {
+      row.append(el("span", { class: "instance-current", text: "Current" }));
+    }
+    list.append(row);
+  }
+}
+
+async function refreshInstances() {
+  const list = $("#inst-list");
+  const status = $("#inst-status");
+  if (!list || !status) return;
+  status.textContent = "Checking running instances…";
+  try {
+    const data = await api("/api/action", {
+      method: "POST",
+      body: { name: "instances" },
+    });
+    const result = data && data.result;
+    if (!data || data.ok === false || !result || result.ok === false) {
+      throw new Error((result && result.error) || "Could not list running instances");
+    }
+    renderInstances(result);
+  } catch (e) {
+    list.textContent = "";
+    status.textContent = `Could not list instances: ${e.message}`;
+  }
+}
+
+async function closeInstance(inst) {
+  if (!inst || !inst.can_close) return;
+  const label = inst.program || "instance";
+  if (!window.confirm(`Close ${label} (PID ${inst.pid})?`)) return;
+  const status = $("#inst-status");
+  if (status) status.textContent = `Closing ${label} (PID ${inst.pid})…`;
+  try {
+    const data = await api("/api/action", {
+      method: "POST",
+      body: { name: "close_instance", pid: inst.pid, start_time: inst.start_time },
+    });
+    const result = data && data.result;
+    if (!data || data.ok === false || (result && result.ok === false)) {
+      throw new Error((result && result.error) || "Could not close that instance");
+    }
+    toast(result.message || `Closing ${label}.`);
+    setTimeout(refreshInstances, 500);
+  } catch (e) {
+    if (status) status.textContent = `Could not close ${label}: ${e.message}`;
+    toast(`Could not close ${label}: ${e.message}`, true);
+  }
+}
+
+const instRefresh = $("#inst-refresh");
+if (instRefresh) {
+  instRefresh.addEventListener("click", (event) => {
+    event.stopPropagation();
+    refreshInstances();
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* flags / badges                                                      */
@@ -792,6 +1091,10 @@ function approvalText(a) {
     approve_edit: "Final approval: apply this edit?",
     run_test: "Sepian wants to run a test command.",
     snapshot_restore: "Sepian wants to restore files from a snapshot.",
+    desktop_input: "Sepian wants to control the desktop's mouse or keyboard.",
+    homo_coder: "Sepian wants to open a file in HoMo Coder.",
+    homo_vision: "Sepian wants to play media in HoMo Vision.",
+    homo_tunes: "Sepian wants to play a song in HoMo Tunes.",
   };
   return map[a.kind] || `Sepian dev approval: ${a.kind}`;
 }
@@ -803,6 +1106,20 @@ function approvalMeta(a) {
     parts.push(`timeout: ${a.timeout}s`);
     if (a.reason) parts.push(`reason: ${a.reason}`);
   } else {
+    if (a.kind === "desktop_input") {
+      if (a.cmd) parts.push(`action: ${a.cmd}`);
+      return parts.join("   |   ");
+    }
+
+    if (a.kind === "homo_tunes") {
+      const track = a.track || {};
+      const label = [track.title, track.artist].filter(Boolean).join(" — ");
+      if (label) parts.push(`track: ${label}`);
+      if (track.preview) parts.push("30-second iTunes preview");
+      if (a.rationale) parts.push(`reason: ${a.rationale}`);
+      return parts.join("   |   ");
+    }
+
     if (a.path) parts.push(`file: ${a.path}`);
     if (a.edit_id) parts.push(`id: ${a.edit_id}`);
     if (a.rationale) parts.push(`reason: ${a.rationale}`);
@@ -1100,8 +1417,16 @@ function updateDreamBadge(data) {
   btn.textContent = `Dreams: ${count}`;
   btn.dataset.count = count ? "alert" : "none";
   btn.title = count
-    ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
-    : "No ignored ambient turns are waiting to be dreamed.";
+    ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting. Dream now also includes today's conversation.`
+    : "No ignored ambient turns are waiting. Dream now uses today's whole conversation.";
+}
+
+function dreamPendingText(data) {
+  const count = Number(data && data.pending) || 0;
+  if (count) {
+    return `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting. Dream now includes today's conversation and these ambient turns.`;
+  }
+  return "No ignored ambient turns are waiting. Dream now uses today's whole conversation.";
 }
 
 const DREAM_STAGES = {
@@ -1159,8 +1484,9 @@ function updateDreamResult(data) {
   const count = Number(data && data.pending) || 0;
   const button = $("#dream-now");
   if (button) {
-    button.disabled = dreaming || count === 0;
+    button.disabled = dreaming;
     button.textContent = dreaming ? "Dreaming…" : "Dream now";
+    button.title = "Dream from today's conversation and ignored ambient turns";
   }
   const all = $("#dream-all");
   if (all) {
@@ -1172,9 +1498,7 @@ function updateDreamResult(data) {
 function renderDreamJournal(data, message) {
   view.dreamJournal = data || null;
   const count = Number(data && data.pending) || 0;
-  $("#dream-pending").textContent = count
-    ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
-    : "No ignored ambient turns are waiting to be dreamed.";
+  $("#dream-pending").textContent = dreamPendingText(data);
   const days = Number(data && data.retention_days) || 0;
   $("#dream-retention").value = String(days);
   const detail = [];
@@ -1249,7 +1573,8 @@ function scheduleDreamPoll() {
 function startDream(action, startingLabel) {
   const now = $("#dream-now");
   const all = $("#dream-all");
-  if ((now && now.disabled) || (all && all.disabled)) return;
+  const trigger = action === "dream_all" ? all : now;
+  if (trigger && trigger.disabled) return;
   const status = $("#dream-status");
   status.textContent = startingLabel;
   status.dataset.active = "1";
@@ -1288,9 +1613,7 @@ function pollDreamJournal() {
       const dlg = $("#dlg-dream-journal");
       if (dlg && dlg.open) {
         const count = Number(data.pending) || 0;
-        $("#dream-pending").textContent = count
-          ? `${count} ignored ambient turn${count === 1 ? "" : "s"} waiting to be dreamed.`
-          : "No ignored ambient turns are waiting to be dreamed.";
+        $("#dream-pending").textContent = dreamPendingText(data);
         updateDreamResult(data);
         const status = $("#dream-status");
         if (data.dreaming) {
@@ -1720,6 +2043,372 @@ for (const id of ["opt-speak", "opt-large", "opt-contrast", "opt-motion"]) {
 }
 
 /* ------------------------------------------------------------------ */
+/* HoMo Browser launcher                                               */
+/* ------------------------------------------------------------------ */
+
+const HOMO_LAUNCHES = [
+  ["#btn-homo", "/homo", "homo-browser", "popup=yes,width=1380,height=900"],
+  ["#btn-coder", "/coder", "homo-coder", "popup=yes,width=1380,height=900"],
+  ["#btn-vision", "/vision", "homo-vision", "popup=yes,width=1440,height=920"],
+  ["#btn-tunes", "/tunes", "homo-tunes", "popup=yes,width=1320,height=880"],
+  ["#btn-file-roller", "/files", "homo-file-roller", "popup=yes,width=1280,height=860"],
+  ["#btn-memory", "/memory", "homo-memory", "popup=yes,width=1120,height=880"],
+];
+
+for (const [selector, path, windowName, features] of HOMO_LAUNCHES) {
+  const button = $(selector);
+  if (!button) continue;
+  button.addEventListener("click", (event) => {
+    event.stopPropagation();
+    closeMenus();
+    /* A named window keeps repeated launches on the same HoMo instance. */
+    const opened = window.open(path, windowName, features);
+    if (opened) {
+      opened.focus();
+      return;
+    }
+    /* A popup blocker must not make the button look dead. */
+    window.location.assign(path);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* HoMo Coder embedded panel                                          */
+/* ------------------------------------------------------------------ */
+
+const coderPanel = $("#coder-panel");
+const coderFrame = $("#coder-frame");
+const coderCurrent = $("#coder-current");
+const coderFullBtn = $("#coder-full");
+const coderState = { ready: false, pending: "" };
+
+function coderPost(message) {
+  if (!coderFrame || !coderFrame.contentWindow) return false;
+  try {
+    coderFrame.contentWindow.postMessage(message, window.location.origin);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function coderOpen(path) {
+  const value = String(path || "").trim();
+  if (!value) return;
+  if (coderPanel && coderPanel.scrollIntoView) {
+    coderPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+  if (coderCurrent) {
+    coderCurrent.textContent = value.split("/").pop() || value;
+    coderCurrent.title = value;
+  }
+  coderState.pending = value;
+  if (coderState.ready && coderPost({ type: "homo-coder-open", path: value })) {
+    coderState.pending = "";
+  }
+}
+
+function coderReady() {
+  if (!coderFrame) return;
+  try {
+    const doc = coderFrame.contentDocument;
+    if (!doc || doc.readyState !== "complete" || !doc.querySelector("#code")) {
+      return;
+    }
+  } catch (error) {
+    return;
+  }
+  coderState.ready = true;
+  if (coderState.pending) {
+    const path = coderState.pending;
+    coderState.pending = "";
+    coderPost({ type: "homo-coder-open", path });
+  }
+}
+
+if (coderFrame) {
+  coderFrame.addEventListener("load", coderReady);
+  try {
+    if (coderFrame.contentDocument
+        && coderFrame.contentDocument.readyState === "complete") {
+      coderReady();
+    }
+  } catch (error) {
+    /* The frame is same-origin; this is just a best-effort early check. */
+  }
+}
+
+window.addEventListener("message", (event) => {
+  if (!coderFrame || event.source !== coderFrame.contentWindow) return;
+  if (event.origin !== window.location.origin) return;
+  const data = event.data || {};
+  if (data.type === "homo-coder-ready") {
+    coderReady();
+  } else if (data.type === "homo-coder-state" && coderCurrent) {
+    const path = String(data.path || "");
+    coderCurrent.textContent = (data.dirty ? "* " : "")
+      + (path ? path.split("/").pop() : "No file open");
+    coderCurrent.title = path;
+  }
+});
+
+const coderFiles = $("#coder-files");
+if (coderFiles) {
+  coderFiles.addEventListener("click", () => {
+    if (!coderState.ready) coderReady();
+    coderPost({ type: "homo-coder-focus-files" });
+    if (!coderState.ready && coderFrame) coderFrame.focus();
+  });
+}
+
+const coderOpenWindow = $("#coder-open-window");
+if (coderOpenWindow) {
+  coderOpenWindow.addEventListener("click", () => {
+    const opened = window.open(
+      "/coder", "homo-coder", "popup=yes,width=1380,height=900");
+    if (opened) opened.focus();
+    else window.location.assign("/coder");
+  });
+}
+
+function setCoderFull(on) {
+  if (on && document.body.classList.contains("head-full")) setHeadFull(false);
+  document.body.classList.toggle("coder-full", on);
+  if (coderFullBtn) {
+    coderFullBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    coderFullBtn.textContent = on ? "Exit full screen" : "Full screen";
+  }
+  try {
+    if (on && coderPanel && coderPanel.requestFullscreen) {
+      const started = coderPanel.requestFullscreen();
+      if (started && typeof started.catch === "function") started.catch(() => {});
+    } else if (!on && document.fullscreenElement && document.exitFullscreen) {
+      const done = document.exitFullscreen();
+      if (done && typeof done.catch === "function") done.catch(() => {});
+    }
+  } catch (error) {
+    /* The page-level class still fills the available area. */
+  }
+}
+
+if (coderFullBtn) {
+  coderFullBtn.addEventListener("click", () => {
+    setCoderFull(!document.body.classList.contains("coder-full"));
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* HoMo Vision embedded panel                                         */
+/* ------------------------------------------------------------------ */
+
+const visionPanel = $("#vision-panel");
+const visionFrame = $("#vision-frame");
+const visionCurrent = $("#vision-current");
+const visionState = { ready: false, pending: "", path: "" };
+
+function visionPost(message) {
+  if (!visionFrame || !visionFrame.contentWindow) return false;
+  try {
+    visionFrame.contentWindow.postMessage(message, window.location.origin);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function visionOpen(path) {
+  const value = String(path || "").trim();
+  if (!value) return;
+  if (visionPanel) {
+    visionPanel.hidden = false;
+    if (visionPanel.scrollIntoView) {
+      visionPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+  visionState.path = value;
+  if (visionCurrent) {
+    visionCurrent.textContent = value.split("/").pop() || value;
+    visionCurrent.title = value;
+  }
+  visionState.pending = value;
+  if (visionState.ready && visionPost({ type: "homo-vision-open", path: value })) {
+    visionState.pending = "";
+  }
+}
+
+function visionReady() {
+  visionState.ready = true;
+  if (visionState.pending) {
+    const path = visionState.pending;
+    visionState.pending = "";
+    visionPost({ type: "homo-vision-open", path });
+  }
+}
+
+if (visionFrame) {
+  visionFrame.addEventListener("load", () => {
+    if (visionState.pending) {
+      setTimeout(() => {
+        if (visionState.pending && visionPost({
+          type: "homo-vision-open", path: visionState.pending,
+        })) {
+          visionState.pending = "";
+        }
+      }, 120);
+    }
+  });
+}
+
+window.addEventListener("message", (event) => {
+  if (!visionFrame || event.source !== visionFrame.contentWindow) return;
+  if (event.origin !== window.location.origin) return;
+  const data = event.data || {};
+  if (data.type === "homo-vision-ready") {
+    visionReady();
+  } else if (data.type === "homo-vision-state" && visionCurrent) {
+    const path = String(data.path || "");
+    visionState.path = path;
+    visionCurrent.textContent = path ? (path.split("/").pop() || path) : "No media open";
+    visionCurrent.title = path;
+  }
+});
+
+const visionClose = $("#vision-close");
+if (visionClose) {
+  visionClose.addEventListener("click", () => {
+    if (visionPanel) visionPanel.hidden = true;
+    visionPost({ type: "homo-vision-stop" });
+    visionState.pending = "";
+    visionState.path = "";
+    if (visionCurrent) {
+      visionCurrent.textContent = "No media open";
+      visionCurrent.title = "";
+    }
+  });
+}
+
+const visionOpenWindow = $("#vision-open-window");
+if (visionOpenWindow) {
+  visionOpenWindow.addEventListener("click", () => {
+    const path = visionState.path ? "?path=" + encodeURIComponent(visionState.path) : "";
+    const opened = window.open(
+      "/vision" + path, "homo-vision", "popup=yes,width=1440,height=920");
+    if (opened) opened.focus();
+    else window.location.assign("/vision" + path);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* HoMo Tunes embedded panel                                          */
+/* ------------------------------------------------------------------ */
+
+const tunesPanel = $("#tunes-panel");
+const tunesFrame = $("#tunes-frame");
+const tunesCurrent = $("#tunes-current");
+const tunesState = { ready: false, pending: null, track: null };
+
+function tunesPost(message) {
+  if (!tunesFrame || !tunesFrame.contentWindow) return false;
+  try {
+    tunesFrame.contentWindow.postMessage(message, window.location.origin);
+    return true;
+  } catch (error) {
+    return false;
+  }
+}
+
+function tunesLabel(track) {
+  if (!track) return "Nothing playing";
+  return [track.title, track.artist].filter(Boolean).join(" — ")
+    || "Nothing playing";
+}
+
+function tunesOpen(track) {
+  const value = track && typeof track === "object" ? track : null;
+  if (!value || !value.id) return;
+  if (tunesPanel) {
+    tunesPanel.hidden = false;
+    if (tunesPanel.scrollIntoView) {
+      tunesPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+  tunesState.track = value;
+  tunesState.pending = value;
+  if (tunesCurrent) {
+    tunesCurrent.textContent = tunesLabel(value);
+    tunesCurrent.title = tunesLabel(value);
+  }
+  if (tunesState.ready
+      && tunesPost({ type: "homo-tunes-open", track: value })) {
+    tunesState.pending = null;
+  }
+}
+
+function tunesReady() {
+  tunesState.ready = true;
+  if (tunesState.pending) {
+    const track = tunesState.pending;
+    tunesState.pending = null;
+    tunesPost({ type: "homo-tunes-open", track });
+  }
+}
+
+if (tunesFrame) {
+  tunesFrame.addEventListener("load", () => {
+    if (tunesState.pending) {
+      setTimeout(() => {
+        if (tunesState.pending && tunesPost({
+          type: "homo-tunes-open", track: tunesState.pending,
+        })) {
+          tunesState.pending = null;
+        }
+      }, 120);
+    }
+  });
+}
+
+window.addEventListener("message", (event) => {
+  if (!tunesFrame || event.source !== tunesFrame.contentWindow) return;
+  if (event.origin !== window.location.origin) return;
+  const data = event.data || {};
+  if (data.type === "homo-tunes-ready") {
+    tunesReady();
+  } else if (data.type === "homo-tunes-state") {
+    const title = String(data.title || "");
+    if (tunesCurrent) {
+      tunesCurrent.textContent = title
+        ? [title, data.artist].filter(Boolean).join(" — ")
+        : "Nothing playing";
+      tunesCurrent.title = tunesCurrent.textContent;
+    }
+  }
+});
+
+const tunesClose = $("#tunes-close");
+if (tunesClose) {
+  tunesClose.addEventListener("click", () => {
+    if (tunesPanel) tunesPanel.hidden = true;
+    tunesPost({ type: "homo-tunes-stop" });
+    tunesState.pending = null;
+    tunesState.track = null;
+    if (tunesCurrent) {
+      tunesCurrent.textContent = "Nothing playing";
+      tunesCurrent.title = "";
+    }
+  });
+}
+
+const tunesOpenWindow = $("#tunes-open-window");
+if (tunesOpenWindow) {
+  tunesOpenWindow.addEventListener("click", () => {
+    const opened = window.open(
+      "/tunes", "homo-tunes", "popup=yes,width=1320,height=880");
+    if (opened) opened.focus();
+    else window.location.assign("/tunes");
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* fullscreen head                                                     */
 /* ------------------------------------------------------------------ */
 
@@ -1743,6 +2432,7 @@ function fitFullHead() {
 /* The body class is the source of truth: it works on browsers that refuse
    element fullscreen (iOS Safari), where the head still fills the tab. */
 function setHeadFull(on) {
+  if (on && document.body.classList.contains("coder-full")) setCoderFull(false);
   document.body.classList.toggle("head-full", on);
   fullBtn.setAttribute("aria-pressed", on ? "true" : "false");
   fullBtn.textContent = on ? "Exit fullscreen" : "Fullscreen";
@@ -1769,8 +2459,9 @@ fullBtn.addEventListener("click", () => {
 
 /* Leaving fullscreen with the browser's own key (Esc, F11) mirrors here. */
 document.addEventListener("fullscreenchange", () => {
-  if (!document.fullscreenElement && document.body.classList.contains("head-full")) {
-    setHeadFull(false);
+  if (!document.fullscreenElement) {
+    if (document.body.classList.contains("head-full")) setHeadFull(false);
+    if (document.body.classList.contains("coder-full")) setCoderFull(false);
   }
 });
 window.addEventListener("resize", fitFullHead);
@@ -1780,6 +2471,7 @@ window.addEventListener("resize", fitFullHead);
 /* ------------------------------------------------------------------ */
 
 const talkBtn = $("#btn-talk");
+const phoneBtn = $("#btn-phone");
 
 function setRecUI(state, text) {
   view.recording = state === "recording";
@@ -1787,7 +2479,15 @@ function setRecUI(state, text) {
   talkBtn.classList.toggle("recording", view.recording);
   talkBtn.textContent = state === "recording" ? "Stop and send"
     : state === "busy" ? "Transcribing…" : "Talk";
-  talkBtn.disabled = state === "busy";
+  talkBtn.disabled = state === "busy" || phone.active;
+  if (!phone.active) $("#rec-status").textContent = text || "";
+}
+
+function setPhoneUI(on, text) {
+  if (!phoneBtn) return;
+  phoneBtn.setAttribute("aria-pressed", on ? "true" : "false");
+  phoneBtn.textContent = on ? "Conversation: On" : "Conversation";
+  talkBtn.disabled = on || view.recording;
   $("#rec-status").textContent = text || "";
 }
 
@@ -1817,10 +2517,309 @@ function micProblem() {
     return "This browser cannot record audio (MediaRecorder is missing). "
       + "Chrome or Edge on the same https address works.";
   }
+  if (!(window.AudioContext || window.webkitAudioContext)) {
+    return "This browser cannot inspect microphone levels (Web Audio is "
+      + "missing), which continuous conversation mode needs.";
+  }
   return null;
 }
 
+/* Prefer Opus in WebM (Chrome/Android). Safari and some embedded browsers
+   only record MP4/AAC; the host decodes either format with ffmpeg. */
+function phoneMime() {
+  const types = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+  ];
+  return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+function stopPhoneUtterance(discard) {
+  const p = phone;
+  clearTimeout(p.maxTimer);
+  if (discard) p.discard = true;
+  const recorder = p.recorder;
+  if (recorder && recorder.state !== "inactive") {
+    recorder.stop();
+  } else {
+    p.recording = false;
+    p.recorder = null;
+  }
+}
+
+function finishPhoneUtterance(mime, recorder, chunks) {
+  const p = phone;
+  // A stop can race a quick restart. Never let the old recorder finish the
+  // new session's utterance.
+  if (p.recorder && p.recorder !== recorder) return;
+  p.recording = false;
+  p.recorder = null;
+  clearTimeout(p.maxTimer);
+  if (p.chunks === chunks) p.chunks = [];
+  const parts = chunks || [];
+  const discard = p.discard || !p.active || p.hold;
+  p.discard = false;
+  if (discard) {
+    if (p.active && !p.hold) {
+      setPhoneUI(true, "Phone conversation on — listening.");
+    }
+    return;
+  }
+  const blob = new Blob(parts, { type: mime || p.mime || "audio/webm" });
+  if (blob.size < 1200) {
+    if (p.active && !p.hold) {
+      setPhoneUI(true, "Phone conversation on — listening.");
+    }
+    return;
+  }
+  p.queue.push(blob);
+  if (p.queue.length > 3) p.queue.shift();
+  drainPhoneQueue();
+}
+
+function startPhoneUtterance() {
+  const p = phone;
+  if (!p.active || p.hold || p.recording || !p.stream) return;
+  try {
+    const recorder = new MediaRecorder(
+      p.stream, p.mime ? { mimeType: p.mime } : undefined);
+    const chunks = [];
+    p.recorder = recorder;
+    p.chunks = chunks;
+    p.recording = true;
+    p.discard = false;
+    p.silenceSince = 0;
+    recorder.ondataavailable = (event) => {
+      if (event.data && event.data.size) chunks.push(event.data);
+    };
+    recorder.onstop = () => {
+      finishPhoneUtterance(
+        recorder.mimeType || p.mime || "audio/webm", recorder, chunks);
+    };
+    recorder.onerror = () => {
+      p.discard = true;
+      stopPhoneUtterance(true);
+    };
+    recorder.start();
+    clearTimeout(p.maxTimer);
+    p.maxTimer = setTimeout(() => stopPhoneUtterance(false), 15000);
+    setPhoneUI(true, "Phone conversation: heard you…");
+  } catch (e) {
+    report(`phone conversation recorder failed: ${e.name}: ${e.message}`);
+    toast(`Phone microphone could not start: ${e.message}`, true);
+    stopPhoneConversation();
+  }
+}
+
+async function drainPhoneQueue() {
+  const p = phone;
+  if (!p.active || p.busy || p.hold || !p.queue.length) return;
+  p.busy = true;
+  const blob = p.queue.shift();
+  let retry = false;
+  try {
+    const res = await api("/api/voice?mode=conversation", {
+      method: "POST",
+      body: blob,
+      headers: { "Content-Type": blob.type || "audio/webm" },
+    });
+    if (res && res.ok === false) {
+      const msg = String(res.error || "");
+      if (/reply is still running/i.test(msg) && p.queue.length < 2) {
+        p.queue.unshift(blob);
+        retry = true;
+      } else if (msg && !/nothing was recognised|recording was silent|no speech/i.test(msg)) {
+        report(`phone conversation: ${msg}`);
+      }
+    } else if (res && res.text && !p.hold) {
+      setPhoneUI(true, `Phone conversation — heard: “${res.text.slice(0, 80)}”`);
+    }
+  } catch (e) {
+    if (/reply is still running/i.test(String(e.message || "")) && p.queue.length < 2) {
+      p.queue.unshift(blob);
+      retry = true;
+    } else {
+      report(`phone conversation upload failed: ${e.message}`);
+    }
+  } finally {
+    p.busy = false;
+    if (retry && p.active) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      if (p.active) drainPhoneQueue();
+    } else if (p.active && !p.hold) {
+      setPhoneUI(true, "Phone conversation on — listening.");
+      drainPhoneQueue();
+    }
+  }
+}
+
+function phoneMonitor() {
+  const p = phone;
+  if (!p.active || !p.analyser) return;
+  try {
+    const samples = new Uint8Array(p.analyser.fftSize);
+    p.analyser.getByteTimeDomainData(samples);
+    let sum = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const value = (samples[i] - 128) / 128;
+      sum += value * value;
+    }
+    const rms = Math.sqrt(sum / samples.length);
+    const now = performance.now();
+    if (p.hold) {
+      p.speechSince = 0;
+      p.silenceSince = 0;
+    } else {
+      const threshold = Math.max(0.018, p.noiseFloor * 2.5);
+      const voiced = rms > (p.recording ? threshold * 0.65 : threshold);
+      if (!p.recording && !voiced) {
+        p.noiseFloor = p.noiseFloor * 0.97 + rms * 0.03;
+      }
+      if (p.recording) {
+        if (voiced) {
+          p.silenceSince = 0;
+        } else if (!p.silenceSince) {
+          p.silenceSince = now;
+        } else if (now - p.silenceSince >= 900) {
+          stopPhoneUtterance(false);
+        }
+      } else if (voiced) {
+        if (!p.speechSince) p.speechSince = now;
+        if (now - p.speechSince >= 120) {
+          p.speechSince = 0;
+          startPhoneUtterance();
+        }
+      } else {
+        p.speechSince = 0;
+      }
+    }
+  } catch (e) {
+    report(`phone conversation monitor failed: ${e.message}`);
+    stopPhoneConversation();
+    return;
+  }
+  p.monitorTimer = setTimeout(phoneMonitor, 80);
+}
+
+async function startPhoneConversation() {
+  if (phone.active) return;
+  const blocked = micProblem();
+  if (blocked) {
+    setPhoneUI(false, blocked);
+    report(`phone conversation unavailable: ${blocked}`);
+    toast(blocked, true);
+    return;
+  }
+  if (view.recording) cancelRecording();
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  setPhoneUI(false, "Asking for the microphone…");
+  if (phoneBtn) phoneBtn.disabled = true;
+  try {
+    // Create and resume the analyser inside the click. Waiting for the
+    // permission prompt first can lose the user gesture on Android Chrome,
+    // leaving a suspended context that always reports silence.
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    phone.ctx = ctx;
+    await ctx.resume();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    // Some Android builds suspend the context while the permission sheet is
+    // open; resume again now that the stream is actually available.
+    await ctx.resume();
+    const source = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 2048;
+    analyser.smoothingTimeConstant = 0.2;
+    source.connect(analyser);
+    phone.stream = stream;
+    phone.ctx = ctx;
+    phone.source = source;
+    phone.analyser = analyser;
+    phone.mime = phoneMime();
+    phone.active = true;
+    phone.recording = false;
+    phone.recorder = null;
+    phone.chunks = [];
+    phone.queue = [];
+    phone.busy = false;
+    phone.hold = false;
+    phone.holdToken = 0;
+    phone.speechSince = 0;
+    phone.silenceSince = 0;
+    phone.noiseFloor = 0.01;
+    setPhoneUI(true, "Phone conversation on — say Adam when you want a reply.");
+    report(`phone conversation: microphone open (${phone.mime || "browser default"})`);
+    phoneMonitor();
+  } catch (e) {
+    if (phone.stream) {
+      phone.stream.getTracks().forEach((track) => track.stop());
+    }
+    if (phone.ctx) {
+      try { phone.ctx.close(); } catch (err) { /* ignore */ }
+    }
+    phone.stream = null;
+    phone.ctx = null;
+    phone.analyser = null;
+    phone.source = null;
+    const why = e.name === "NotAllowedError"
+      ? "Microphone permission was denied for this site. Allow it in the "
+        + "browser's site settings, then try Conversation again."
+      : e.name === "NotFoundError"
+      ? "This device reports no microphone."
+      : `Microphone unavailable: ${e.message}`;
+    setPhoneUI(false, why);
+    report(`phone conversation failed: ${e.name}: ${e.message}`);
+    toast(why, true);
+  } finally {
+    if (phoneBtn) phoneBtn.disabled = false;
+  }
+}
+
+function stopPhoneConversation() {
+  const wasActive = phone.active;
+  phone.active = false;
+  phone.hold = true;
+  clearTimeout(phone.monitorTimer);
+  clearTimeout(phone.maxTimer);
+  clearTimeout(phone.restartTimer);
+  if (phone.recording) stopPhoneUtterance(true);
+  if (phone.stream) {
+    phone.stream.getTracks().forEach((track) => track.stop());
+  }
+  if (phone.ctx) {
+    try { phone.ctx.close(); } catch (e) { /* ignore */ }
+  }
+  phone.stream = null;
+  phone.ctx = null;
+  phone.analyser = null;
+  phone.source = null;
+  phone.recorder = null;
+  phone.recording = false;
+  phone.chunks = [];
+  phone.queue = [];
+  phone.busy = false;
+  if (wasActive) {
+    setPhoneUI(false, "Phone conversation off.");
+    report("phone conversation: stopped");
+  } else {
+    setPhoneUI(false, "");
+  }
+}
+
 async function startRecording() {
+  if (phone.active) {
+    toast("Phone conversation is on. Turn it off before using Talk.", true);
+    return;
+  }
   const blocked = micProblem();
   if (blocked) {
     setRecUI("idle", blocked);
@@ -1914,6 +2913,12 @@ talkBtn.addEventListener("click", () => {
   if (view.recording) stopRecording();
   else startRecording();
 });
+if (phoneBtn) {
+  phoneBtn.addEventListener("click", () => {
+    if (phone.active) stopPhoneConversation();
+    else startPhoneConversation();
+  });
+}
 view.recording = false;
 
 /* ------------------------------------------------------------------ */
@@ -1923,11 +2928,16 @@ view.recording = false;
 document.addEventListener("keydown", (event) => {
   const anyDialog = $$("dialog[open]").length > 0;
   if (event.key === "Escape" && !anyDialog) {
-    /* Esc leaves the fullscreen head first; a second press interrupts. */
+    /* Esc leaves the fullscreen panel first; a second press interrupts. */
+    if (document.body.classList.contains("coder-full")) {
+      setCoderFull(false);
+      return;
+    }
     if (document.body.classList.contains("head-full")) {
       setHeadFull(false);
       return;
     }
+    if (phone.active) stopPhoneConversation();
     if (view.recording) cancelRecording();
     stopHostAudio();
     action("interrupt");
@@ -2060,6 +3070,24 @@ function handle(event) {
     case "need_file":
       if (event.clipboard) clipboardImage().then((ok) => { if (!ok) $("#file-input").click(); });
       else $("#file-input").click();
+      break;
+    case "open_coder":
+      coderOpen(event.path);
+      if (event.path) {
+        toast(`Opening ${String(event.path).split("/").pop() || "file"} in HoMo Coder.`);
+      }
+      break;
+    case "open_vision":
+      visionOpen(event.path);
+      if (event.path) {
+        toast(`Opening ${String(event.path).split("/").pop() || "media"} in HoMo Vision.`);
+      }
+      break;
+    case "open_tunes":
+      tunesOpen(event.track);
+      if (event.track) {
+        toast(`Opening ${tunesLabel(event.track)} in HoMo Tunes.`);
+      }
       break;
     default:
       break;

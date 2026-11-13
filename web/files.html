@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#08080d">
+  <title>HoMo File Roller</title>
+  <link rel="icon" type="image/svg+xml" href="/static/file-roller-mark.svg">
+  <link rel="stylesheet" href="/static/files.css?v=1">
+</head>
+<body>
+<a class="skip-link" href="#file-list">Skip to files</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/file-roller-mark.svg" alt="">
+      <span class="brand-name">HoMo</span>
+      <span class="brand-sub">File Roller</span>
+    </a>
+
+    <form id="search-form" class="top-search" role="search">
+      <span class="search-glyph" aria-hidden="true">&#9906;</span>
+      <label class="sr-only" for="search-input">Search this folder</label>
+      <input id="search-input" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Search this folder">
+      <button type="submit">Search</button>
+    </form>
+
+    <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+  </header>
+
+  <div class="workspace">
+    <aside id="places" class="places" aria-labelledby="places-title">
+      <div class="places-head">
+        <h2 id="places-title">Places</h2>
+        <button type="button" id="places-close" class="icon-btn places-close"
+                aria-label="Close places" title="Close places">&#215;</button>
+      </div>
+      <div id="places-list" class="places-list"></div>
+      <div class="places-foot"><span class="safe-dot" aria-hidden="true"></span> Home folder only</div>
+    </aside>
+
+    <main class="content">
+      <div class="location-bar">
+        <div class="nav-buttons" aria-label="Folder navigation">
+          <button type="button" id="btn-back" class="icon-btn" aria-label="Back"
+                  title="Back (Alt+Left)" disabled>&#8592;</button>
+          <button type="button" id="btn-forward" class="icon-btn" aria-label="Forward"
+                  title="Forward (Alt+Right)" disabled>&#8594;</button>
+          <button type="button" id="btn-up" class="icon-btn" aria-label="Parent folder"
+                  title="Parent folder (Backspace)" disabled>&#8593;</button>
+          <button type="button" id="btn-home" class="icon-btn" aria-label="Home folder"
+                  title="Home folder">&#8962;</button>
+          <button type="button" id="btn-refresh" class="icon-btn" aria-label="Refresh folder"
+                  title="Refresh">&#8635;</button>
+        </div>
+
+        <form id="path-form" class="path-form">
+          <label class="sr-only" for="path-input">Folder path</label>
+          <span class="path-dot" aria-hidden="true"></span>
+          <input id="path-input" type="text" autocomplete="off" autocapitalize="none"
+                 autocorrect="off" spellcheck="false" placeholder="~/">
+          <button type="submit" class="go-btn">Go</button>
+        </form>
+
+        <button type="button" id="btn-places" class="chip-btn places-toggle"
+                aria-controls="places" aria-expanded="false">Places</button>
+      </div>
+
+      <div class="subbar">
+        <nav id="breadcrumbs" class="breadcrumbs" aria-label="Current folder"></nav>
+        <div class="view-tools">
+          <button type="button" id="hidden-toggle" class="chip-btn" aria-pressed="false"
+                  title="Show dotfiles and hidden folders">Hidden</button>
+          <button type="button" id="view-list" class="icon-btn view-btn" aria-label="List view"
+                  title="List view">&#9776;</button>
+          <button type="button" id="view-grid" class="icon-btn view-btn" aria-label="Grid view"
+                  title="Grid view">&#9638;</button>
+        </div>
+      </div>
+
+      <div id="search-banner" class="search-banner" hidden>
+        <span id="search-label"></span>
+        <button type="button" id="search-clear" class="text-btn">Clear search</button>
+      </div>
+
+      <div class="file-head-wrap">
+        <div id="file-header" class="file-header" aria-hidden="true">
+          <span>Name</span>
+          <span>Size</span>
+          <span>Modified</span>
+        </div>
+
+        <div id="file-scroll" class="file-scroll" tabindex="0">
+          <div id="loading" class="loading" hidden>
+            <span class="spinner" aria-hidden="true"></span> Loading folder…
+          </div>
+
+          <div id="file-list" class="file-list list" role="list"
+               aria-label="Files and folders"></div>
+
+          <div id="empty-state" class="state-box" hidden>
+            <div class="state-mark" aria-hidden="true">&#9707;</div>
+            <h2 id="empty-title">This folder is empty</h2>
+            <p id="empty-text">There are no files to show here.</p>
+          </div>
+
+          <div id="error-state" class="state-box error-box" hidden>
+            <div class="state-mark" aria-hidden="true">!</div>
+            <h2>Could not open this folder</h2>
+            <p id="error-text">The folder could not be read.</p>
+            <button type="button" id="error-retry" class="retry-btn">Try again</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <aside id="preview" class="preview" aria-labelledby="preview-title">
+      <div class="preview-head">
+        <h2 id="preview-title">Preview</h2>
+        <button type="button" id="preview-close" class="icon-btn" aria-label="Close preview"
+                title="Close preview">&#215;</button>
+      </div>
+      <div id="preview-body" class="preview-body">
+        <div class="preview-empty">
+          <img src="/static/file-roller-mark.svg" alt="">
+          <p>Select a file to preview it.</p>
+          <small>Text and images open here; everything can be downloaded.</small>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <footer class="statusbar">
+    <span id="status-count" class="status-count" role="status" aria-live="polite">Loading…</span>
+    <span id="status-path" class="status-path"></span>
+    <span class="status-note">Home only</span>
+  </footer>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+</div>
+
+<script src="/static/files.js?v=2"></script>
+</body>
+</html>

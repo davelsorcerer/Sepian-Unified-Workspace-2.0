@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="HoMo File Roller">
+  <defs>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="1.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <path d="M7 18.5h16l5.5 6.5H53a4 4 0 0 1 4 4v22a4 4 0 0 1-4 4H11a4 4 0 0 1-4-4v-28a4 4 0 0 1 4-4Z"
+          stroke="#ff315c" stroke-width="3"/>
+    <path d="M18 35h28M18 42h20M18 49h24" stroke="#ff7b94" stroke-width="2.4"/>
+  </g>
+</svg>

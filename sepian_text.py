@@ -12,8 +12,15 @@ from llm_utils import _looks_like_tool_call_obj, _obj_to_call
 from llm_utils import _trim_leading_non_user, _truncate_messages_for_persistence, convert_messages_for_server, parse_tool_calls
 from sepian_env import Image
 
-# Use ASCII angle brackets with no zero-width characters
-TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+# Some cloud models emit a zero-width space after the opening angle
+# bracket. Accept it rather than silently dropping an otherwise valid call.
+_INVISIBLE_TAG_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff")
+TOOL_CALL_RE = re.compile(
+    r"<[\u200b\u200c\u200d\ufeff]*tool_call[\u200b\u200c\u200d\ufeff]*>"
+    r"\s*(\{.*?\})\s*"
+    r"</[\u200b\u200c\u200d\ufeff]*tool_call[\u200b\u200c\u200d\ufeff]*>",
+    re.DOTALL,
+)
 
 # Special-token wrappers that some cloud models (minimax-m3, Nemotron,
 # Qwen, etc.) emit either as Ollama `message.thinking` chunks or as
@@ -51,6 +58,169 @@ def _strip_reasoning_wrappers(text):
         out = rx.sub("", out)
     out = re.sub(r"\n{3,}", "\n\n", out).strip()
     return out
+
+
+# Internal notes are model output meant for Adam himself, not for the
+# user's ears. They are rendered in the transcript (tagged "internal")
+# but stripped before TTS and before tool-call parsing. An unclosed block
+# is still internal: losing a thought is better than speaking it.
+_INTERNAL_OPEN = "<internal>"
+_INTERNAL_CLOSE = "</internal>"
+_INTERNAL_BLOCK_RE = re.compile(
+    r"<\s*internal\s*>(.*?)(?:<\s*/\s*internal\s*>|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def split_internal_blocks(text):
+    """Return ``(public_text, notes)`` for a finished model reply.
+
+    ``notes`` is a list of internal-note bodies. ``public_text`` is what
+    may be shown as the reply body and passed to TTS; it never contains
+    internal markers or their contents. A block without a closing tag is
+    treated as internal through the end of the text.
+    """
+    if not text:
+        return text, []
+    notes = []
+
+    def _pull(match):
+        body = (match.group(1) or "").strip()
+        if body:
+            notes.append(body)
+        return ""
+
+    public = _INTERNAL_BLOCK_RE.sub(_pull, text)
+    # A stray closing tag must not become spoken punctuation.
+    public = re.sub(r"<\s*/\s*internal\s*>", "", public,
+                    flags=re.IGNORECASE)
+    public = re.sub(r"\n{3,}", "\n\n", public).strip()
+    return public, notes
+
+
+# Explicit self-identification ("I'm Alex", "this is Alex speaking").
+# This corrects a tentative voiceprint; it is not a login. Only enrolled
+# names are accepted, so ordinary words cannot become speaker labels.
+_SELF_ID_PATTERNS = (
+    re.compile(
+        r"\b(?:i\s+am|i['’]m|this\s+is|it['’]s|it\s+is|"
+        r"you['’]re\s+speaking\s+to|you\s+are\s+speaking\s+to)\s+"
+        r"(?P<name>[A-Za-z][A-Za-z'’\-]{0,39})\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?P<name>[A-Za-z][A-Za-z'’\-]{0,39})\s+(?:speaking|here)\b",
+        re.IGNORECASE,
+    ),
+)
+_SELF_ID_NEGATION = re.compile(
+    r"(?:\bnot|\bn['’]t)\b[^,.;!?]*$", re.IGNORECASE)
+
+
+def find_self_identification(text, known_names):
+    """Return the enrolled name the speaker explicitly claims, or "".
+
+    The parser is deliberately conservative: it accepts first-person
+    introductions such as "I'm Alex" and "This is Alex speaking", skips
+    negated forms ("I'm not David"), and ignores third-person statements
+    ("That was Alex"). Callers use it to correct a tentative voiceprint,
+    never as a login.
+    """
+    if not text or not known_names:
+        return ""
+    raw_text = str(text)
+    canonical = {
+        str(name).strip().casefold(): str(name).strip()
+        for name in known_names if str(name or "").strip()
+    }
+    found = ""
+    for pattern_index, pattern in enumerate(_SELF_ID_PATTERNS):
+        for match in pattern.finditer(raw_text):
+            raw = match.group("name") or ""
+            name = canonical.get(raw.casefold())
+            if not name:
+                continue
+            start, end = match.span("name")
+            before = raw_text[max(0, start - 40):start]
+            if _SELF_ID_NEGATION.search(before):
+                continue
+            after = raw_text[end:end + 3]
+            if after.startswith(("'s", "’s")):
+                continue
+            # "That was Alex speaking" is a reference to the previous
+            # turn, not a current self-identification. Only the bare
+            # "<name> speaking" pattern needs this guard; the explicit
+            # "this is Alex" form is handled by the first pattern.
+            if pattern_index == 1 and re.search(
+                    r"(?:that|this)\s+(?:was|is)\s*$",
+                    before, re.IGNORECASE):
+                continue
+            # Prefer the last explicit identification: corrections such as
+            # "I'm not David, I'm Alex" put the real name at the end.
+            found = name
+    return found
+
+
+class InternalStreamSplitter:
+    """Split streamed content into public text and internal-note text.
+
+    The opening tag can be split across arbitrary chunks, so a short tail
+    is held back until it is clear whether it begins ``<internal>``. Call
+    :meth:`flush` after the stream. The splitter is deliberately small and
+    stateful; it only controls display, not TTS, because TTS runs on the
+    finalized public reply.
+    """
+
+    def __init__(self):
+        self._buffer = ""
+        self._inside = False
+
+    def feed(self, text):
+        if text:
+            self._buffer += text
+        return self._drain(final=False)
+
+    def flush(self):
+        return self._drain(final=True)
+
+    def _drain(self, final):
+        events = []
+        while True:
+            buffer = self._buffer
+            lower = buffer.lower()
+            if not self._inside:
+                index = lower.find(_INTERNAL_OPEN)
+                if index >= 0:
+                    if index:
+                        events.append(("content", buffer[:index]))
+                    self._buffer = buffer[index + len(_INTERNAL_OPEN):]
+                    self._inside = True
+                    continue
+                if final:
+                    if buffer:
+                        events.append(("content", buffer))
+                        self._buffer = ""
+                    break
+                # Keep enough of the tail to recognize a split opening tag.
+                keep = len(_INTERNAL_OPEN) - 1
+                if len(buffer) > keep:
+                    events.append(("content", buffer[:-keep]))
+                    self._buffer = buffer[-keep:]
+                break
+            index = lower.find(_INTERNAL_CLOSE)
+            if index >= 0:
+                if index:
+                    events.append(("internal", buffer[:index]))
+                self._buffer = buffer[index + len(_INTERNAL_CLOSE):]
+                self._inside = False
+                continue
+            if final:
+                if buffer:
+                    events.append(("internal", buffer))
+                    self._buffer = ""
+            break
+        return events
+
 
 # Fenced JSON in ```json ... ``` or ``` ... ``` (very common with
 # instruction-tuned models). We accept anything that looks like a tool
@@ -184,6 +354,13 @@ _CLAIM_PHRASES = (
     "saved to your workspace", "saved to the workspace",
     "i'll save", "i will save", "let me save", "let me write",
     "let me create", "let me edit",
+    # Camera/vision actions are real tool actions too. Without these the
+    # model can say "let me grab that snapshot" and never call the camera
+    # plugin, which looks exactly like the tool is broken.
+    "grab that snapshot", "grab a snapshot", "take a snapshot",
+    "taking a snapshot", "send a snapshot", "send the snapshot",
+    "camera snapshot", "capture a frame", "capture the frame",
+    "look through the camera", "look at the camera",
 )
 
 def _reply_claims_action_without_call(text):
@@ -204,7 +381,8 @@ def _reply_claims_action_without_call(text):
 
 VISION_MODEL_PATTERNS = (
     "vision", "llava", "minicpm", "moondream", "bakllava",
-    "pixtral", "qwen-vl", "qwen2-vl", "gemma3", "gemma-3",
+    "pixtral", "qwen-vl", "qwen2-vl", "-vl", "gemma3", "gemma-3",
+    "gemma4", "gemma-4", "gemini",
     "gpt-4o", "gpt-4-vision", "claude-3", "sonnet", "opus", "haiku",
     "llama3.2-vision", "llama-3.2-vision", "llama4",
 )
@@ -214,6 +392,21 @@ def is_vision_model(model_name):
         return False
     name = model_name.lower()
     return any(p in name for p in VISION_MODEL_PATTERNS)
+
+
+def model_accepts_images(model_name, cfg=None):
+    """Whether the active model may receive image content.
+
+    Model names are the default signal. An explicit ``supports_vision`` config
+    flag wins for custom or newly released models whose names do not advertise
+    their input capability.
+    """
+    if isinstance(cfg, dict) and cfg.get("supports_vision") is not None:
+        override = cfg.get("supports_vision")
+        if isinstance(override, str):
+            return override.strip().lower() in ("1", "true", "yes", "on")
+        return bool(override)
+    return is_vision_model(model_name)
 
 def image_to_base64(img, max_size=1024, quality=85):
     if img is None:
@@ -248,9 +441,19 @@ _TOOL_CALL_STRIP_RE = re.compile(
     re.DOTALL,
 )
 
+# After valid blocks are removed, any remaining marker is malformed (for
+# example the bare `<tool_call>` some models emit when the JSON is missing).
+# Remove the whole marker so it cannot poison later model turns.
+_TOOL_CALL_LEFTOVER_RE = re.compile(
+    r"<\s*tool_call\s*>.*?(?:<\s*/\s*tool_call\s*>|$)",
+    re.IGNORECASE | re.DOTALL,
+)
+_TOOL_CALL_TAG_RE = re.compile(r"<\s*/?\s*tool_call\s*>", re.IGNORECASE)
+
 def _strip_tool_calls_from_message(content):
     if not isinstance(content, str):
         return content, 0
+    content = content.translate(_INVISIBLE_TAG_CHARS)
     # Strip cloud-model reasoning wrappers like
     # `<|channel|>thought...</|channel|>`. Without this, a
     # previous turn that saved the model's reasoning as the
@@ -269,13 +472,18 @@ def _strip_tool_calls_from_message(content):
         "[model returned reasoning only; suppressed for history]",
         content, flags=re.DOTALL,
     )
-    matches = list(_TOOL_CALL_STRIP_RE.finditer(content))
-    if not matches:
+    # Use the same parser the live turn uses so nested/doubled wrappers
+    # (the vision model emits two opening and two closing tags per call)
+    # are removed here too. The old single-block regex left the outer tags
+    # behind, and those stale tags taught the model to keep doubling them.
+    tag_count = len(re.findall(r"<\s*/?\s*tool_call\s*>", content,
+                               re.IGNORECASE))
+    if not tag_count:
         return content, 0
-    clean = _TOOL_CALL_STRIP_RE.sub("", content)
-    # Tidy up the double blank lines left behind
+    clean, _calls = parse_tool_calls(content)
     clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-    return clean, len(matches)
+    removed = max(1, tag_count // 2)
+    return clean, removed
 
 def _strip_tool_calls_from_messages(messages):
     if not messages:
@@ -289,6 +497,12 @@ def _strip_tool_calls_from_messages(messages):
             if n:
                 new_m["content"] = clean
                 total_removed += n
+                # A turn can contain only a tool call and no prose. If the
+                # process dies before the tool result is written, stripping
+                # that call on the next load leaves an empty assistant turn
+                # that makes the model think a tool is still pending.
+                if not clean.strip() and not new_m.get("images"):
+                    continue
             out.append(new_m)
         else:
             out.append(m)

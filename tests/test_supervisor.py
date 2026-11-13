@@ -146,6 +146,14 @@ check("DOSSIER" in llm.prompts[0], "the prompt contains the dossier")
 check("\"minutes_since_user\"" in llm.prompts[0],
       "the dossier reports the silence it measured",
       llm.prompts[0][:200])
+check("ADAM OPERATING BRIEF" in llm.prompts[0],
+      "the supervisor reads its own operating brief")
+check("SUPERVISOR — DO NOT FORGET" in llm.prompts[0],
+      "the protected Do Not Forget block is injected")
+check("point_left" in llm.prompts[0] and "Home Assistant" in llm.prompts[0],
+      "the brief names real Adam abilities", llm.prompts[0][:300])
+check("You are the Supervisor, not Adam" in llm.prompts[0],
+      "the brief carries the supervisor-only safety rule")
 
 print("Supervisor: the model's 'no' is respected")
 

@@ -1,6 +1,8 @@
 import re
 import json
 
+import chat_time
+
 def _trim_leading_non_user(messages):
     """Drop leading assistant/tool messages so the first message sent to
     the model is a user or system message.
@@ -126,13 +128,99 @@ def _truncate_messages_for_persistence(messages, max_chars=10000):
     return _truncate_tool_result_content(messages, max_chars)
 
 
-def convert_messages_for_server(messages, server_type, cap_config=None):
+def _strip_internal_timestamps(messages):
+    """Remove Sepian's internal ``ts`` fields from model-visible turns.
+
+    Timestamps are UI bookkeeping. Prefixing them into message text made
+    models copy the bracketed stamp into replies, and TTS then spoke it.
+    For older history that already contains a leading stamp, remove it
+    here as well.
+    """
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        new_msg = dict(msg)
+        new_msg.pop("ts", None)
+        content = new_msg.get("content")
+        if isinstance(content, str):
+            new_msg["content"] = chat_time.strip_leading_timestamp(content)
+        elif isinstance(content, list):
+            parts = []
+            for part in content:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    part = dict(part)
+                    part["text"] = chat_time.strip_leading_timestamp(
+                        part.get("text", ""))
+                parts.append(part)
+            new_msg["content"] = parts
+        out.append(new_msg)
+    return out
+
+
+def _strip_image_payloads(messages):
+    """Remove image bytes from a request while preserving a readable note.
+
+    Text-only models reject OpenAI's image_url parts with a 400 (for example,
+    "Received multimodal data but multimodal processing is not enabled").
+    The stored conversation keeps its images so local image tools can still
+    use them; only the outgoing request is flattened.
+    """
+    out = []
+    for msg in messages:
+        if not isinstance(msg, dict):
+            out.append(msg)
+            continue
+        new_msg = dict(msg)
+        images = new_msg.get("images")
+        omitted = len(images) if isinstance(images, list) else 0
+        content = new_msg.get("content")
+        if isinstance(content, list):
+            kept = []
+            for part in content:
+                if (isinstance(part, dict)
+                        and part.get("type") in (
+                            "image_url", "input_image", "image")):
+                    omitted += 1
+                    continue
+                kept.append(part)
+            new_msg["content"] = kept
+        elif content is not None:
+            new_msg["content"] = str(content)
+        new_msg.pop("images", None)
+        if omitted:
+            if omitted == 1:
+                note = ("[Image attachment omitted: the active model does "
+                        "not process images. The file remains available to "
+                        "local image tools in Sepian.]")
+            else:
+                note = (f"[{omitted} image attachments omitted: the active "
+                        "model does not process images. The files remain "
+                        "available to local image tools in Sepian.]")
+            current = new_msg.get("content")
+            if isinstance(current, list):
+                current.append({"type": "text", "text": note})
+            else:
+                current = str(current or "")
+                new_msg["content"] = (
+                    current + "\n\n" + note if current else note)
+        out.append(new_msg)
+    return out
+
+
+def convert_messages_for_server(messages, server_type, cap_config=None,
+                                include_images=True):
     """Convert internal message format to server-specific format. Handles images.
 
     `cap_config` is an optional dict with keys:
       - enable_context_capping (bool): default True
       - max_history_messages (int):   keep this many recent entries
       - max_history_chars (int):      walk back further if total chars exceed this
+
+    `include_images` must be False for a text-only model. The images stay in
+    the caller's stored history; the outgoing request gets a short note
+    instead of an image_url part that the provider would reject.
     """
     messages = _trim_leading_non_user(messages)
 
@@ -145,13 +233,35 @@ def convert_messages_for_server(messages, server_type, cap_config=None):
             max_chars=cap_config.get("max_history_chars", 50_000),
         )
 
+    messages = _strip_internal_timestamps(messages)
+    if not include_images:
+        messages = _strip_image_payloads(messages)
+    server_type = str(server_type or "ollama").lower()
     if server_type == "ollama":
         return messages
     out = []
     for msg in messages:
         new_msg = dict(msg)
+        role = str(new_msg.get("role") or "").lower()
+        if role in ("tool", "function"):
+            # Gemini's OpenAI-compatible endpoint rejects an orphan tool
+            # message that has no matching assistant tool_calls envelope
+            # (HTTP 400 for every later turn once one is in history).
+            # Sepian records textual tool calls and already adds a user
+            # reinforcement with the result, so represent the result as
+            # ordinary user context for hosted providers.
+            label = (new_msg.get("tool_name")
+                     or new_msg.get("name") or "tool")
+            content = new_msg.get("content")
+            if not isinstance(content, str):
+                content = str(content or "")
+            out.append({
+                "role": "user",
+                "content": f"[tool result: {label}]\n{content}",
+            })
+            continue
         images = msg.get("images")
-        if msg.get("role") == "user" and images:
+        if role == "user" and images:
             content = msg.get("content", "")
             new_content = []
             if content:
@@ -169,6 +279,12 @@ def convert_messages_for_server(messages, server_type, cap_config=None):
 # --- Tool Parsing Logic ---
 
 TOOL_CALL_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+
+# Some models echo the tool marker with a zero-width space after the
+# opening angle bracket. It is invisible in the transcript but makes the
+# canonical regex miss the call entirely. Normalize these formatting
+# characters before parsing so the call is still executable.
+_INVISIBLE_TAG_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff")
 
 def _looks_like_tool_call_obj(obj):
     """Check if a JSON object has the structure of a tool call."""
@@ -251,6 +367,92 @@ def _load_tool_call_json(raw):
     return None
 
 
+def _find_balanced_json_objects(text):
+    """Return every top-level ``{...}`` object in *text*.
+
+    Brace counting respects nested objects/arrays and ignores braces inside
+    JSON strings. Models wrap tool calls in varying numbers of
+    ``<tool_call>`` tags, so the caller scans the *contents* of each
+    outermost wrapper rather than relying on a single non-greedy regex.
+    """
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "{":
+            i += 1
+            continue
+        depth = 0
+        j = i
+        in_string = False
+        escape = False
+        while j < n:
+            ch = text[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+            else:
+                if ch == '"':
+                    in_string = True
+                elif ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        out.append((i, j + 1, text[i:j + 1]))
+                        i = j
+                        break
+            j += 1
+        i += 1
+    return out
+
+
+_TOOL_CALL_TAG_RE = re.compile(
+    r"<\s*(/?)\s*tool_call\s*>", re.IGNORECASE)
+
+
+def _outer_tool_call_blocks(text):
+    """Pair nested ``<tool_call>`` tags into their outermost spans.
+
+    Returns ``(blocks, unmatched)`` where each block is
+    ``(start, end, inner_text)``. A malformed doubled wrapper such as
+    ``<tool_call><tool_call>{...}</tool_call></tool_call>`` therefore yields
+    one block whose inner text still contains the JSON object. Unmatched
+    opening tags are returned separately so the caller can salvage a call
+    whose closing tag the model forgot.
+    """
+    stack = []
+    blocks = []
+    for match in _TOOL_CALL_TAG_RE.finditer(text):
+        if not match.group(1):
+            stack.append(match)
+        elif stack:
+            opening = stack.pop()
+            if not stack:
+                blocks.append((
+                    opening.start(), match.end(),
+                    text[opening.end():match.start()],
+                ))
+    return blocks, stack
+
+
+def _merge_spans(spans):
+    """Merge overlapping/adjacent (start, end) spans for safe removal."""
+    if not spans:
+        return []
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def parse_tool_calls(text):
     """Extract tool calls from `text` in any of the common formats.
 
@@ -260,6 +462,9 @@ def parse_tool_calls(text):
     """
     if not text:
         return "", []
+
+    if isinstance(text, str):
+        text = text.translate(_INVISIBLE_TAG_CHARS)
 
     calls = []
     seen_keys = set()
@@ -288,16 +493,37 @@ def parse_tool_calls(text):
         seen_keys.add(raw)
         return True
 
-    # 1. Canonical <tool_call> blocks
-    canonical_spans = []
-    for m in TOOL_CALL_RE.finditer(text):
-        if _try_add(m.group(1)):
-            canonical_spans.append((m.start(), m.end()))
+    # 1. Canonical <tool_call> blocks, including nested/doubled wrappers
+    # that the vision model emits (and which a single non-greedy regex
+    # cannot parse). Scan every JSON object inside each outermost wrapper.
+    tag_blocks, unmatched = _outer_tool_call_blocks(text)
+    removal_spans = []
+    for start, end, inner in tag_blocks:
+        for _obj_start, _obj_end, obj_text in _find_balanced_json_objects(inner):
+            _try_add(obj_text)
+        removal_spans.append((start, end))
 
-    # Remove canonical blocks from text
+    # Salvage an opening marker whose closing tag was forgotten. Parse to
+    # the end, but remove only through the last recognised JSON object so
+    # ordinary prose after the marker survives.
+    for opening in unmatched:
+        if any(start <= opening.start() < end
+               for start, end in removal_spans):
+            continue
+        last_end = None
+        for _obj_start, obj_end, obj_text in _find_balanced_json_objects(
+                text[opening.end():]):
+            if _try_add(obj_text):
+                last_end = opening.end() + obj_end
+        if last_end is not None:
+            removal_spans.append((opening.start(), last_end))
+
+    # Remove every recognised wrapper, then drop any leftover tag tokens
+    # (a bare `<tool_call>` must never reach TTS or chat history).
     clean_text = text
-    for start, end in reversed(canonical_spans):
+    for start, end in reversed(_merge_spans(removal_spans)):
         clean_text = clean_text[:start] + clean_text[end:]
+    clean_text = _TOOL_CALL_TAG_RE.sub("", clean_text)
 
     # 2. Fenced JSON blocks (```json ... ```)
     fenced_re = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)

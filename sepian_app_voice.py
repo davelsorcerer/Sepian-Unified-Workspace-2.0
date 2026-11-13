@@ -5,6 +5,7 @@ barge-in/interrupt, and speaking replies aloud.
 import threading
 import time
 
+from sepian_text import find_self_identification
 from sepian_tts import VoiceManager
 
 
@@ -23,7 +24,8 @@ class AppVoice:
         if not self.voice:
             self.voice = VoiceManager(self.cfg, {
                 "on_wake_word": lambda text: self._after(0, self._on_wake, text),
-                "on_command":   lambda text: self._after(0, self._on_command, text),
+                "on_command":   lambda text, speaker=None, direct=True: self._after(
+                    0, self._on_command, text, speaker, direct),
                 "on_status":    lambda msg:  self._after(0, self._set_status, msg),
                 "on_error":     lambda msg:  self._after(0, self._say, f"Voice Error: {msg}"),
             })
@@ -58,18 +60,177 @@ class AppVoice:
         self._set_status("Listening for command...")
         self._set_head_state("LISTENING")
 
-    def _on_command(self, cmd_text):
+    def _on_command(self, cmd_text, speaker=None, direct=True, observed=False):
         if not cmd_text: return
+        voice = getattr(self, "voice", None)
+        # A web recording passes its own speaker explicitly. Hardware speech
+        # leaves speaker=None and consumes the result captured alongside the
+        # transcript, so a late browser clip can never inherit the last
+        # hardware speaker (or vice versa).
+        if speaker is None:
+            speaker = getattr(voice, "last_speaker", None) or {}
+            if voice is not None:
+                try:
+                    voice.last_speaker = None
+                except Exception:
+                    pass
+        else:
+            speaker = speaker or {}
+            # An explicitly supplied (browser) result supersedes any pending
+            # hardware result; discard it so it cannot surface on a later turn.
+            if voice is not None:
+                try:
+                    voice.last_speaker = None
+                except Exception:
+                    pass
+        # Last line of defence: a recorder that was already running when
+        # TTS began can hand back a fragment after playback starts. The
+        # recorder now aborts, but never let a late transcript start a
+        # query here either — the new query would stop the reply and make
+        # Adam answer words he never heard. Barge-off means speech during
+        # playback is intentionally ignored.
+        if voice is not None and voice._tts_active.is_set():
+            print(f"[VOICE] ignored command captured during TTS: "
+                  f"{cmd_text[:70]!r}", flush=True)
+            return
+        # The manager may be waiting for the name of an unknown face.  This
+        # runs before the Boundary Layer and the model, which would otherwise
+        # refuse or answer the stranger instead of enrolling them.
+        enrollment_reply = getattr(self, "_handle_enrollment_reply", None)
+        if callable(enrollment_reply) and enrollment_reply(cmd_text, speaker):
+            print("[VOICE] enrollment reply handled", flush=True)
+            return
         if self._turn_active:
             print(f"[Sepian] Query already in progress, ignoring voice command",
                   flush=True)
             return
+        # A local voiceprint match becomes this turn's speaker. The
+        # BoundaryLayer's per-turn override is deliberately not persisted;
+        # it only tells the gate and the web identity badge who just spoke.
+        try:
+            self.boundary.clear_speaker()
+        except Exception:
+            pass
+        # A tentative voiceprint must not overrule the speaker's own words.
+        # Alex's voice and David's can land close together; when the match
+        # is not high-confidence, an explicit "I'm Alex" is stronger
+        # evidence than a 0.6 cosine score.
+        known_names = []
+        try:
+            if voice is not None and hasattr(voice, "known_speaker_names"):
+                known_names = voice.known_speaker_names()
+        except Exception:
+            known_names = []
+        if not known_names:
+            known_names = [speaker.get("name"), speaker.get("best_name"),
+                           speaker.get("second_name")]
+        claimed = find_self_identification(cmd_text, known_names)
+        current_name = str(speaker.get("name") or "")
+        current_confidence = str(speaker.get("confidence") or "").lower()
+        default_name = str(
+            (getattr(self, "cfg", None) or {}).get("boundary_user", "") or ""
+        ).strip()
+        same_as_voice = bool(current_name) and (
+            claimed.casefold() == current_name.casefold())
+        claiming_default = bool(default_name) and (
+            claimed.casefold() == default_name.casefold())
+        can_override = bool(claimed)
+        if current_name and current_confidence == "high" and not same_as_voice:
+            # A high-confidence voiceprint is stronger than a claim of a
+            # different name.
+            can_override = False
+        if claiming_default and not (
+                same_as_voice and current_confidence == "high"):
+            # Never let "I'm David" create or upgrade the default identity
+            # on its own; Alex can say exactly those words.
+            can_override = False
+        if same_as_voice and current_confidence != "high":
+            # Repeating a tentative name does not turn it into a fact.
+            can_override = False
+        if claimed and not can_override:
+            print(f"[VOICE] self-identification {claimed!r} not used "
+                  f"(voice match: {current_name or 'none'}, "
+                  f"confidence={current_confidence or 'none'})", flush=True)
+        elif claimed:
+            print(f"[VOICE] explicit self-identification: {claimed} "
+                  f"(voice match: {current_name or 'none'}, "
+                  f"confidence={current_confidence or 'none'})", flush=True)
+            speaker = dict(speaker or {})
+            speaker.update({"name": claimed, "source": "self_id",
+                            "confidence": "stated", "available": True})
+        if speaker.get("name"):
+            try:
+                self.boundary.for_user(
+                    speaker["name"],
+                    source=speaker.get("source") or "turn",
+                    confidence=speaker.get("confidence"))
+            except TypeError:
+                self.boundary.for_user(speaker["name"])
+            except Exception:
+                pass
+            print(f"[VOICE] speaker identified: {speaker['name']} "
+                  f"(score={float(speaker.get('score') or 0):.2f}, "
+                  f"confidence={speaker.get('confidence') or 'unknown'}, "
+                  f"source={speaker.get('source') or 'voice'})",
+                  flush=True)
+        elif speaker.get("available"):
+            # Voice ID ran and rejected every profile. That is not
+            # evidence that the speaker is the configured user; keep the
+            # turn unidentified so Alex cannot be answered as David.
+            try:
+                self.boundary.for_unknown_speaker()
+            except Exception:
+                pass
+            best = float(speaker.get("score") or 0)
+            second = float(speaker.get("second_score") or 0)
+            margin = float(speaker.get("margin") or 0)
+            print(f"[VOICE] speaker unknown "
+                  f"(best={best:.2f} {speaker.get('best_name') or '?'}, "
+                  f"second={second:.2f} {speaker.get('second_name') or 'none'}, "
+                  f"margin={margin:.2f}, "
+                  f"threshold={float(speaker.get('threshold') or 0):.2f}); "
+                  f"treating as unidentified",
+                  flush=True)
+        elif bool(getattr(self, "cfg", {}).get("voice_id_enabled", True)):
+            # Voice ID was enabled but produced no result at all: the clip
+            # was too short, the model was unavailable, or no profiles were
+            # loaded. Do not silently inherit boundary_user here; that is
+            # how an unidentifiable Alex turns into David.
+            try:
+                self.boundary.for_unknown_speaker()
+            except Exception:
+                pass
+            print("[VOICE] speaker unavailable; treating as unidentified",
+                  flush=True)
+        # Ambient voice in conversation mode is not automatically a request
+        # for Adam. The Supervisor maps the turn off the Tk thread; only an
+        # addressed turn comes back through this path.
+        if not direct:
+            if not self._conversation_gate_enabled():
+                direct = True
+            else:
+                self._queue_ambient_command(cmd_text, speaker)
+                return
         # Boundary Layer: a stranger at the mic gets the same "no" a
         # stranger at the keyboard would. Voice used to be the way straight
         # past every check, so it is gated first, before the text is even
         # added to the conversation.
         if self._boundary_gate(cmd_text):
             return
+        if direct and not observed:
+            try:
+                self._observe_conversation(
+                    cmd_text, speaker=speaker, source="voice-direct",
+                    direct=True)
+            except Exception as e:
+                print(f"[SUPERVISOR] direct map failed: {e}", flush=True)
+        try:
+            if direct:
+                self.supervisor.mark_user_turn(cmd_text)
+            else:
+                self.supervisor.mark_user_active()
+        except Exception:
+            pass
         # Accepted (not swallowed by _turn_active or the boundary gate) —
         # timestamped proof the utterance entered the pipeline at all.
         print(f"[VOICE] command accepted: {cmd_text[:70]!r}", flush=True)
@@ -82,6 +243,12 @@ class AppVoice:
         threading.Thread(
             target=self._boundary_score_quietly,
             args=(cmd_text,), daemon=True).start()
+        # A spoken request is still a request: close any unprompted turn
+        # before it, or the duplicate guard could swallow the answer.
+        try:
+            self._begin_user_turn()
+        except Exception:
+            pass
         self.messages.append({"role": "user", "content": cmd_text})
         self._save_chat_history()
         # Offer the peer a copy of what David just said, so it can step in
@@ -94,6 +261,68 @@ class AppVoice:
                 print(f"[Sepian] peer relay failed: {e}", flush=True)
         self._query_llm()
 
+    def _queue_ambient_command(self, cmd_text, speaker):
+        """Map one conversation-mode utterance without blocking Tk.
+
+        The Supervisor is a separate cloud call. It must never freeze the
+        window or the voice loop, so the check runs on a daemon thread and
+        the result is handed back through ``_after``.
+        """
+        if getattr(self, "_conversation_pending", False):
+            queue = getattr(self, "_conversation_queue", None)
+            if queue is None:
+                queue = []
+                self._conversation_queue = queue
+            if len(queue) < 8:
+                queue.append((cmd_text, speaker))
+            else:
+                print("[SUPERVISOR] conversation queue full; dropping "
+                      "ambient turn", flush=True)
+            return
+        self._conversation_pending = True
+
+        def worker():
+            try:
+                decision = self._observe_conversation(
+                    cmd_text, speaker=speaker, source="voice-ambient",
+                    direct=False)
+            except Exception as e:
+                print(f"[SUPERVISOR] conversation check failed: {e}",
+                      flush=True)
+                decision = {
+                    "respond": False, "addressed_to": "not Adam",
+                    "topic": "", "clue": "Conversation check failed; "
+                    "stay quiet.", "reason": "check failed",
+                }
+            self._after(0, self._resume_ambient_command, cmd_text,
+                        speaker, decision)
+
+        threading.Thread(target=worker, name="sepian-conversation",
+                         daemon=True).start()
+
+    def _resume_ambient_command(self, cmd_text, speaker, decision):
+        """Tk thread: show the clue, then answer only if Adam was addressed."""
+        self._conversation_pending = False
+        self._conversation_decision = decision
+        try:
+            try:
+                self.supervisor.mark_user_active()
+            except Exception:
+                pass
+            self._show_supervisor_clue(decision)
+            if not decision.get("respond"):
+                print(f"[VOICE] supervisor: not addressed to Adam "
+                      f"({cmd_text[:60]!r})", flush=True)
+                return
+            # Re-enter the normal voice path as an explicitly observed turn,
+            # so the map is not appended twice and boundary/TTS checks still
+            # run.
+            self._on_command(cmd_text, speaker, direct=True, observed=True)
+        finally:
+            queue = getattr(self, "_conversation_queue", None)
+            if queue:
+                self._queue_ambient_command(*queue.pop(0))
+
     def _speak_reply(self, full):
         # Reply body was already streamed into the chat via _display_chunk/_flush_chunks.
         # Emit only a small status marker (no body) so the user can see who is speaking
@@ -105,6 +334,10 @@ class AppVoice:
         # hang-up mean the main loop was stalled, not that the LLM was
         # slow.
         print(f"[Sepian] _speak_reply len={len(full or '')}", flush=True)
+        try:
+            self.supervisor.record_reply(full)
+        except Exception:
+            pass
         self._display("System", "(speaking)", system=True)
         self._set_status("Speaking...")
         self._set_head_state("SPEAKING")
@@ -194,7 +427,11 @@ class AppVoice:
                 return
             text = self.voice._record_one_command()
             if text and text.strip():
-                self.voice._call("on_command", text.strip())
+                dispatch = getattr(self.voice, "_dispatch_command", None)
+                if dispatch is not None:
+                    dispatch(text.strip())
+                else:
+                    self.voice._call("on_command", text.strip())
             self.voice.set_mode(self.voice.WAKE_LOOP)
         except Exception as e:
             print(f"[Sepian] push-to-talk record failed: {e}", flush=True)
@@ -202,6 +439,15 @@ class AppVoice:
     def _interrupt(self):
         self.cancel_event.set()
         self.tts.stop()
+        # Stop free-radio playback too; otherwise the Stop button silences
+        # Adam but leaves the ffplay stream running in the background.
+        try:
+            _pm = getattr(self, "plugin_manager", None)
+            _music = _pm.get_plugin("MusicPlugin") if _pm is not None else None
+            if _music is not None:
+                _music.stop()
+        except Exception:
+            pass
         # Reset to the wake prompt right away so the status bar doesn't
         # get stuck on "Interrupted" if the voice listener was paused in
         # COMMAND_RECORD / ACTIVE_LISTEN and never naturally cycles back
@@ -227,23 +473,28 @@ class AppVoice:
         self.barge_mode = not self.barge_mode
         self.cfg["barge_mode"] = self.barge_mode
         self._save_config()
-        # Push live so no restart is needed.
-        try:
-            self._barge_mode_btn.config(
-                text="Barge: " + ("On" if self.barge_mode else "Off"))
-        except Exception:
-            pass
         # Only the plugin's wake check is the kill switch. Do NOT touch
         # voice._barge_in_enabled: that flag drives the safety drain that
         # discards TTS-era audio in the voice loop, and turning it off
         # lets WAKE_LOOP transcribe our own echo and self-trigger.
+        barge_in = bool(self.cfg.get("barge_in_enabled", False))
+        _barge_on = self.barge_mode and barge_in
+        try:
+            self._barge_mode_btn.config(
+                text="Barge: " + ("On" if _barge_on else "Off"),
+                state=("normal" if barge_in else "disabled"))
+        except Exception:
+            pass
         if self.voice is not None:
             self.voice.barge_mode = self.barge_mode
         plug = self.plugin_manager.get_plugin("AecVadPlugin")
         if plug is not None:
-            plug.barge_wake_check = self.barge_mode
-        if self.barge_mode:
+            plug.barge_wake_check = self.barge_mode and barge_in
+        if self.barge_mode and barge_in:
             self._set_status(f"Barge mode active — say '{self.wake_word}' to stop TTS")
+        elif self.barge_mode:
+            self._set_status("Barge mode is on, but barge-in is disabled in Settings.")
         else:
             self._set_status(f"Say '{self.wake_word}' to wake me up...")
-        print(f"[Sepian] Barge mode {'enabled' if self.barge_mode else 'disabled'}", flush=True)
+        print(f"[Sepian] Barge mode {'enabled' if self.barge_mode else 'disabled'} "
+              f"(barge-in {'enabled' if barge_in else 'disabled'})", flush=True)

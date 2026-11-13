@@ -61,8 +61,8 @@ class AppApproval:
         thread, blocks until the user decides, returns a decision dict.
 
         Both ApprovedShellPlugin and SelfDevPlugin use this callback.
-        Payloads with kind=='shell_command' get the shell-style modal;
-        everything else gets the dev-style modal.
+        Payloads with kind=='shell_command' or kind=='desktop_input' get the
+        command-style modal; everything else gets the dev-style modal.
         """
         result_box = {"value": None}
         done = threading.Event()
@@ -70,7 +70,7 @@ class AppApproval:
         def show():
             try:
                 kind = payload.get("kind", "")
-                if kind == "shell_command":
+                if kind in ("shell_command", "desktop_input"):
                     result_box["value"] = self._show_shell_approval(payload)
                 else:
                     result_box["value"] = self._show_dev_approval(payload)
@@ -129,15 +129,18 @@ class AppApproval:
         if not self._tk_usable():
             return self._show_shell_approval_chat(payload)
 
+        is_desktop = payload.get("kind") == "desktop_input"
         decision = {"ok": False, "decision": "deny"}
         parent = self.master
         dlg = tk.Toplevel(parent)
-        dlg.title("Sepian: Approve Shell Command")
+        dlg.title("Sepian: Approve Desktop Input" if is_desktop
+                  else "Sepian: Approve Shell Command")
         dlg.configure(bg="#111111")
         dlg.transient(parent)
         dlg.resizable(True, True)
         # Register modal BEFORE raising so a duplicate request sees it.
-        registered, _owner = self._register_approval_modal(dlg, "shell")
+        registered, _owner = self._register_approval_modal(
+            dlg, "desktop" if is_desktop else "shell")
         if not registered:
             # Another approval modal is already on-screen; raise it and
             # refuse this one so we don't bury the existing prompt.
@@ -197,7 +200,9 @@ class AppApproval:
         title = font.Font(family="Segoe UI", size=13, weight="bold")
 
         tk.Label(dlg,
-                 text="The model wants to run a shell command.",
+                 text=("The model wants to control the desktop."
+                       if is_desktop
+                       else "The model wants to run a shell command."),
                  bg="#111111", fg="#ff6666", font=title).pack(pady=(14, 6))
 
         # Command box
@@ -213,8 +218,14 @@ class AppApproval:
         txt.configure(state="disabled")
 
         # Metadata
-        meta_parts = [f"cwd: {payload.get('cwd') or '(default)'}",
-                      f"timeout: {payload.get('timeout', '?')}s"]
+        if is_desktop:
+            meta_parts = [f"action: {payload.get('action', '?')}",
+                          f"backend: {payload.get('backend', 'auto')}"]
+            if payload.get("target"):
+                meta_parts.append(f"target: {payload['target']}")
+        else:
+            meta_parts = [f"cwd: {payload.get('cwd') or '(default)'}",
+                          f"timeout: {payload.get('timeout', '?')}s"]
         if payload.get("reason"):
             meta_parts.append(f"reason: {payload['reason']}")
         tk.Label(dlg, text="   |   ".join(meta_parts),
@@ -234,16 +245,18 @@ class AppApproval:
             except Exception: pass
             dlg.destroy()
 
-        # Look up plugin to know if sticky is enabled.
+        # Desktop input is never sticky: every pointer/key action needs its
+        # own consent. Shell commands keep their existing sticky option.
         sticky_on = False
         sticky_secs = 300
-        try:
-            shell = self.plugin_manager.get_plugin("ApprovedShellPlugin")
-            if shell is not None:
-                sticky_on = bool(shell.config.get("sticky_enabled", False))
-                sticky_secs = int(shell.config.get("sticky_window_seconds", 300))
-        except Exception:
-            pass
+        if not is_desktop:
+            try:
+                shell = self.plugin_manager.get_plugin("ApprovedShellPlugin")
+                if shell is not None:
+                    sticky_on = bool(shell.config.get("sticky_enabled", False))
+                    sticky_secs = int(shell.config.get("sticky_window_seconds", 300))
+            except Exception:
+                pass
 
         tk.Button(btn_frame, text="  Deny  ",
                   command=lambda: choose("deny"),
@@ -290,11 +303,19 @@ class AppApproval:
                         True)
             return {"ok": False, "decision": "deny",
                     "error": "chat fallback disabled in settings"}
+        is_desktop = payload.get("kind") == "desktop_input"
         body = []
-        body.append("[SHELL APPROVAL REQUIRED]")
+        body.append("[DESKTOP INPUT APPROVAL REQUIRED]" if is_desktop
+                    else "[SHELL APPROVAL REQUIRED]")
         body.append(f"cmd: {payload.get('cmd')}")
-        body.append(f"cwd: {payload.get('cwd') or '(default)'}")
-        body.append(f"timeout: {payload.get('timeout')}s")
+        if is_desktop:
+            body.append(f"action: {payload.get('action', '?')}")
+            body.append(f"backend: {payload.get('backend', 'auto')}")
+            if payload.get("target"):
+                body.append(f"target: {payload['target']}")
+        else:
+            body.append(f"cwd: {payload.get('cwd') or '(default)'}")
+            body.append(f"timeout: {payload.get('timeout')}s")
         if payload.get("reason"):
             body.append(f"reason: {payload['reason']}")
         body.append("Type /approve, /sticky, or /reject in chat to decide.")
@@ -343,7 +364,7 @@ class AppApproval:
             result_box["value"] = {"ok": False, "decision": "deny"}
         done.set()
         self._after(0, self._display, "System",
-                    f"Shell command {verb} -> {result_box['value']['decision']}",
+                    f"Approval {verb} -> {result_box['value']['decision']}",
                     True)  # system=True (positional)
         return True
 
@@ -476,6 +497,9 @@ class AppApproval:
             "approve_edit":     "Final approval: apply this edit?",
             "run_test":         "Sepian wants to run a test command.",
             "snapshot_restore": "Sepian wants to restore files from a snapshot.",
+            "homo_coder":      "Sepian wants to open a file in HoMo Coder.",
+            "homo_vision":     "Sepian wants to play media in HoMo Vision.",
+            "homo_tunes":      "Sepian wants to play a song in HoMo Tunes.",
         }.get(kind, f"Sepian dev approval: {kind}")
 
         tk.Label(dlg, text=header_text, bg="#111111", fg="#ff6666",
@@ -505,6 +529,19 @@ class AppApproval:
             if files:
                 meta_parts.append(f"files: {', '.join(files[:6])}"
                                   + ("..." if len(files) > 6 else ""))
+        elif kind in ("homo_coder", "homo_vision"):
+            meta_parts.append(f"file: {payload.get('path','?')}")
+            if payload.get("rationale"):
+                meta_parts.append(f"reason: {payload['rationale']}")
+        elif kind == "homo_tunes":
+            track = payload.get("track") if isinstance(payload.get("track"), dict) else {}
+            label = " — ".join(str(part) for part in (
+                track.get("title"), track.get("artist")) if part)
+            meta_parts.append(f"track: {label or '?'}")
+            if track.get("preview"):
+                meta_parts.append("30-second iTunes preview")
+            if payload.get("rationale"):
+                meta_parts.append(f"reason: {payload['rationale']}")
 
         if meta_parts:
             tk.Label(dlg, text="   |   ".join(meta_parts),
@@ -532,6 +569,16 @@ class AppApproval:
         elif kind == "snapshot_restore":
             txt.insert("1.0",
                        "\n".join(payload.get("files") or []) or "(empty)")
+        elif kind in ("homo_coder", "homo_vision"):
+            txt.insert("1.0", payload.get("path", "(no path)"))
+        elif kind == "homo_tunes":
+            track = payload.get("track") if isinstance(payload.get("track"), dict) else {}
+            txt.insert("1.0", "\n".join(filter(None, [
+                str(track.get("title") or "(unknown track)"),
+                str(track.get("artist") or ""),
+                str(track.get("album") or ""),
+                "30-second iTunes preview" if track.get("preview") else "",
+            ])))
         # Tag added/removed lines for color
         try:
             txt.tag_config("add", foreground="#88ff88")
@@ -643,7 +690,17 @@ class AppApproval:
             body.append(f"timeout: {payload.get('timeout')}s")
         elif kind == "snapshot_restore":
             body.append(f"snapshot: {payload.get('snapshot')}")
-            body.append("files: " + ", ".join(payload.get("files") or []))
+        elif kind in ("homo_coder", "homo_vision"):
+            body.append(f"path: {payload.get('path')}")
+            if payload.get("rationale"):
+                body.append(f"rationale: {payload['rationale']}")
+        elif kind == "homo_tunes":
+            track = payload.get("track") if isinstance(payload.get("track"), dict) else {}
+            body.append(f"track: {track.get('title') or '?'} — {track.get('artist') or '?'}")
+            if track.get("preview"):
+                body.append("preview: 30-second iTunes preview")
+            if payload.get("rationale"):
+                body.append(f"rationale: {payload['rationale']}")
         body.append(f"Type '/approve {edit_id}' or '/reject {edit_id}' in chat.")
 
         self._after(0, self._display, "System", "\n".join(body), True)

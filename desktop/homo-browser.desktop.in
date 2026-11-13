@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo Browser
+GenericName=Web Browser
+Comment=Sepian's browser
+Exec="@PROJECT_DIR@/launch_homo_browser.sh" %u
+Path=@PROJECT_DIR@
+Icon=@PROJECT_DIR@/web/homo-mark.png
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=HoMo;Sepian;browser;web;
+StartupNotify=true
+StartupWMClass=HoMoBrowser
+X-GNOME-UsesNotifications=true

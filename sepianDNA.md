@@ -46,6 +46,7 @@ config/memory files on disk.
 | `prompts.py` | System prompt assembly; advertises plugin commands to the model (`plugin.get_commands()` at 280, 348). |
 | `llm_utils.py` | Shared message helpers: `parse_tool_calls`, `convert_messages_for_server`, `_truncate_messages_for_persistence`, `_trim_leading_non_user` — imported at `sepianai.py:43`. |
 | `memory.py` | Persistence: `append_chat_log()` (158) → `docs/chat_log/chat-YYYY-MM-DD.jsonl` (NDJSON, harness-only writer), curated `docs/notebook.md` + reserved "Don't Forget" section, the 4 memory tools via `MemoryPlugin`, embedding index (`docs/notebook_embeddings.npz`) for `--reindex`/`--recall`. |
+| `supervisor.py` | Background meta-cognitive layer: assembles the live dossier (silence, Adam's open loops, mood, health, errors), injects its own operating brief from `docs/supervisor_notebook.md` plus the protected `## 🚫 Do Not Forget` block, and parses one JSON whisper. Its own thread, timeout, cooldown, repeat guard, session cap, and silence-on-failure behavior keep it off the reply path. |
 | `ambient_journal.py` | Durable NDJSON journal for ambient turns the Conversation Supervisor judged not addressed to Adam: `append_unanswered()` → `docs/ambient_journal/ambient-YYYY-MM-DD.jsonl`. `pending_entries()` skips keys in `dreamed.jsonl`; `mark_dreamed()` updates that marker only after `dream_replay` saves text to `dreams.jsonl`. `pending_count()`/`status()` drive the `DreamJournalPlugin` status view, and `prune()` enforces `ambient_journal_retention_days` (0 = forever). Separate from the chat log so normal recall never sees rejected side talk. |
 | `dream_replay.py` | Private dream prompt and model call: `build_user_message()` wraps journal fragments as untrusted ambient speech, and `generate_dream()` streams one first-person dream through the configured LLM. It never writes chat history or TTS. |
 | `plugin_manager.py` | `PluginManager` (22): `register` (31), `load_from_directory` (51), `execute_command` (109), `load_config` (221). Persists `plugins/plugin_config.json`. |
@@ -54,18 +55,19 @@ config/memory files on disk.
 | `emotion_classifier.py` / `emotion_engine.py` / `emotions.py` / `mood_controller.py` | Mood vectors updated per turn. |
 | `stt_utils.py`, `neural_vad.py` | Transcription + Silero VAD helpers. |
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
-| `plugins/` | 30 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
+| `plugins/` | 31 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
 | `FireSepianHead/` | **Desktop Tk head assets** (1380×752 wide frames) — see §5.4. |
 | `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1024×1536 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
 | `AdamLegionApple/` | Legacy square head assets (1024×1024) — kept as automatic fallback. |
 | `sepianfacemood/` | Cosmetic stills and folder animations; `wave/` and `shrug/` are the portrait web body combos. See §5.4. |
 | `tests/` | Regression suites (see §4). |
 | `tools/` | UI automation helpers (`xclick.py`, `xtype.py`) — see §13. |
-| `docs/` | `notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
+| `docs/` | `notebook.md`, `supervisor_notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
 | `launch_logs/` | Runtime logs: `sepianai.log`, `sepianlink.log`, `bridge.log`, `https.log`. |
 | `~/sepian_server_mount/config.json` | **APP config** (§6). Also audit logs + SelfDev snapshots. |
 | `~/sepian_server_mount/video_contacts.json` | Messenger contacts for the video-call picker. |
 | `~/sepian_server_mount/video_profile/` | Dedicated Chrome profile — Facebook login persists here. |
+| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions. A fresh trusted face (default `david`) can authorize `click`/`move`/`scroll`; `type` and `key` always use the approval callback. `dry_run` returns a plan; `find_target` is read-only; stale/unknown/low-confidence faces fall back to the dialog. |
 | `plugins/plugin_config.json` | **PLUGIN config** (§6). The root-level `plugin_config.json` is a decoy nothing reads. |
 | `memory_vaults/` | `projects.md` / `people.md` / `system.md` — **orphaned**: no code reads or writes these (§8). |
 | `adamtoeva/`, `eva_sul_server.py` | Cross-node bridge (Eva side): SUL protocol, approval sender. |
@@ -153,6 +155,17 @@ deliberately. Known non-green and *not* gate material: `test_acoustic_path`,
 Templates: `tests/test_head_turn.py` (extracts a class from source without
 importing Tk) and `tests/test_attach_terminal.py` (binds unbound methods to
 a `Fake` object).
+
+**Adam's self-test loop (SelfDevPlugin).** The AI must test its own code, not
+only write it. `SelfDevPlugin.list_tests` discovers `tests/test_*.py` and
+returns each exact test name plus the first line of its docstring.
+`SelfDevPlugin.run_test` takes `{"test": "<name>"}`, asks for approval, runs
+that test with the app Python from the project root, and adds the project
+root to `PYTHONPATH` so tests can import project modules without a custom
+path hack. The legacy `{"cmd": "..."}` form still runs a non-test command.
+A code change is not done until the relevant test returns `ok=true` and
+`exit_code=0`; add a focused test when none exists. The system prompt carries
+the same rule.
 
 ---
 
@@ -472,6 +485,41 @@ _send (4212)
   browser swaps the whole body for three seconds and returns to the normal
   base. The earlier wide `shrug.png` stays as `shrug-desktop.png` for the
   Tk head; the portrait web manifest rejects that board.
+- **Bow base combo.** `sepianfacemood/bow/` contains the standing
+  `bowA.png` and kneeling `bowB.png` full-body frames and `combo.json`
+  (`{"mode": "base", "frames": 2, "duration": 1.5, "once": true,
+  "still": true}`). The browser replaces the body with A then B once,
+  holds B until the short run ends, and returns to the normal body.
+  `combo_stills` hides the shared face layers during the bow; `combo_once`
+  makes the browser hold the final frame instead of looping back to A.
+- **Shake-head overlay combo.** `sepianfacemood/shakehead/` contains a
+  full-body `base.png`, head-and-shoulder turn overlays
+  `1-turn_left.png`, `3-turn_right.png`, and `5-turn_left.png`, and
+  transparent `2/4/6-neutral.png` gaps. `combo.json` names the base and
+  sets `{"mode": "base", "base": "base.png", "frames": 6, "duration":
+  4.2, "once": true, "still": true}`. The browser shows left → base →
+  right → base → left → base while the torso and legs stay put. A named
+  base plus `still` keeps the overlay frames visible but hides the shared
+  eyes/mouth layers, so only the turn artwork supplies the face.
+- **Slap base combo.** `sepianfacemood/slap/` contains three full-body
+  frames, `1-slap.png`, `2-slap.png`, and `3-slap.png`, plus `combo.json`
+  (`{"mode": "base", "frames": 3, "duration": 4.4, "once": true,
+  "still": true}`). Frame 1 is the wind-up, frame 2 the impact, and frame
+  3 the held grin. The browser plays 1 → 2 → 3, then holds 3 for the final
+  3 seconds. `still` hides the shared face layers because each frame
+  already contains its own expression; the original JPEGs remain under
+  `slap/source/`.
+- **Laugh base combo.** `sepianfacemood/laugh/` contains two full-body
+  source expressions, saved as `1-laugh.png` and `2-laugh.png`, plus
+  copies `3`–`6` that produce the sequence 1 → 2 → 1 → 2 → 1 → 2.
+  `combo.json` sets `{"mode": "base", "frames": 6, "duration": 4.2,
+  "once": true, "still": true}`. The browser alternates the two frames
+  three times, then returns to the normal body. `still` hides the shared
+  face layers because each full-body frame already contains its own
+  expression; the original JPEGs remain under `laugh/source/`. The page
+  plays `web/audio/laugh-edge.mp3` once when the laugh starts, generated
+  through Sepian's edge TTS voice and following the same mute setting as
+  spoken replies.
 - **Shocked still base.** `sepianfacemood/shocked/` contains one full-body
   `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1,
   "duration": 30, "still": true}`). It replaces the body for 30 seconds.
@@ -661,6 +709,12 @@ data files, so it is unusable.
 - `docs/notebook.md`: curated long-term memory; the reserved "Don't Forget"
   section is always injected and protected from trimming
   (`build_prompt_extras`, memory.py:2671).
+- `docs/supervisor_notebook.md`: the Supervisor's separate operating brief.
+  `Supervisor._briefing()` splits out `## 🚫 Do Not Forget`; `build_prompt()`
+  injects both parts on every tick. This file is not read by Adam's memory
+  loader and does not enter Adam's prompt. `supervisor_notebook_path`
+  overrides the default; a missing file falls back to built-in capability
+  and safety text.
 - `inject_history_into_context` defaults **false** → `self.messages` starts
   empty each session; cross-session continuity is the notebook's job.
   `_save_chat_history` (3059) logs from `_last_logged_index`; `_load_chat_history`
@@ -930,7 +984,7 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 | `satellite_audio_plugin.py` | `SatelliteAudioPlugin` | 12 | — |
 | `satellite_plugin.py` | `SatellitePlugin` | 20 | `open launch show` |
 | `section_reader_plugin.py` | `SectionReaderPlugin` | 156 | `read_section read_page head tail count_lines` |
-| `self_dev_plugin.py` | `SelfDevPlugin` | 45 | `list_files read_file search_code propose_edit write_file` |
+| `self_dev_plugin.py` | `SelfDevPlugin` | 45 | `list_files read_file search_code propose_edit write_file list_pending approve_edit reject_edit apply_pending list_tests run_test snapshot_create snapshot_list snapshot_restore` |
 | `tictactoe_plugin.py` | `TicTacToePlugin` | 364 | — |
 | `time_plugin.py` | `TimePlugin` | 156 | `now parse diff offset default_tz` |
 | **`video_call_plugin.py`** | `VideoCallPlugin` | 845 | `open_video_contacts start_video_call end_video_call sync_video_contacts listen_for_calls answer_incoming_call decline_incoming_call` |
@@ -948,12 +1002,13 @@ skipped. Regression coverage lives in `tests/test_app_launcher_plugin.py`.
 
 ---
 
-> **Documentation is part of done.** Any code change — new files, plugins,
-> commands, config keys, behavior, tests, or an important fix — must update
-> this map in the same task. Keep the plugin/class index and command lists
-> accurate, add the behavior or gotcha a future agent needs, and update stale
-> line breadcrumbs you touched. Code is not finished until `sepianDNA.md`
-> describes it. Adam's system prompt carries the same rule.
+> **Testing and documentation are part of done.** Any code change — new files,
+> plugins, commands, config keys, behavior, tests, or an important fix — must
+> add or update a focused test and run it, then update this map in the same
+> task. Keep the plugin/class index and command lists accurate, add the
+> behavior or gotcha a future agent needs, and update stale line breadcrumbs
+> you touched. Code is not finished until the relevant test passes and
+> `sepianDNA.md` describes it. Adam's system prompt carries both rules.
 
 ## 12. Adding a new option (recipes)
 
@@ -1196,6 +1251,7 @@ config/memory files on disk.
 | `prompts.py` | System prompt assembly; advertises plugin commands to the model (`plugin.get_commands()` at 280, 348). |
 | `llm_utils.py` | Shared message helpers: `parse_tool_calls`, `convert_messages_for_server`, `_truncate_messages_for_persistence`, `_trim_leading_non_user` — imported at `sepianai.py:43`. |
 | `memory.py` | Persistence: `append_chat_log()` (158) → `docs/chat_log/chat-YYYY-MM-DD.jsonl` (NDJSON, harness-only writer), curated `docs/notebook.md` + reserved "Don't Forget" section, the 4 memory tools via `MemoryPlugin`, embedding index (`docs/notebook_embeddings.npz`) for `--reindex`/`--recall`. |
+| `supervisor.py` | Background meta-cognitive layer: assembles the live dossier (silence, Adam's open loops, mood, health, errors), injects its own operating brief from `docs/supervisor_notebook.md` plus the protected `## 🚫 Do Not Forget` block, and parses one JSON whisper. Its own thread, timeout, cooldown, repeat guard, session cap, and silence-on-failure behavior keep it off the reply path. |
 | `ambient_journal.py` | Durable NDJSON journal for ambient turns the Conversation Supervisor judged not addressed to Adam: `append_unanswered()` → `docs/ambient_journal/ambient-YYYY-MM-DD.jsonl`. `pending_entries()` skips keys in `dreamed.jsonl`; `mark_dreamed()` updates that marker only after `dream_replay` saves text to `dreams.jsonl`. `pending_count()`/`status()` drive the `DreamJournalPlugin` status view, and `prune()` enforces `ambient_journal_retention_days` (0 = forever). Separate from the chat log so normal recall never sees rejected side talk. |
 | `dream_replay.py` | Private dream prompt and model call: `build_user_message()` wraps journal fragments as untrusted ambient speech, and `generate_dream()` streams one first-person dream through the configured LLM. It never writes chat history or TTS. |
 | `plugin_manager.py` | `PluginManager` (22): `register` (31), `load_from_directory` (51), `execute_command` (109), `load_config` (221). Persists `plugins/plugin_config.json`. |
@@ -1204,18 +1260,19 @@ config/memory files on disk.
 | `emotion_classifier.py` / `emotion_engine.py` / `emotions.py` / `mood_controller.py` | Mood vectors updated per turn. |
 | `stt_utils.py`, `neural_vad.py` | Transcription + Silero VAD helpers. |
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
-| `plugins/` | 30 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
+| `plugins/` | 31 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
 | `FireSepianHead/` | **Desktop Tk head assets** (1380×752 wide frames) — see §5.4. |
 | `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1024×1536 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
 | `AdamLegionApple/` | Legacy square head assets (1024×1024) — kept as automatic fallback. |
 | `sepianfacemood/` | Cosmetic stills and folder animations; `wave/` and `shrug/` are the portrait web body combos. See §5.4. |
 | `tests/` | Regression suites (see §4). |
 | `tools/` | UI automation helpers (`xclick.py`, `xtype.py`) — see §13. |
-| `docs/` | `notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
+| `docs/` | `notebook.md`, `supervisor_notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
 | `launch_logs/` | Runtime logs: `sepianai.log`, `sepianlink.log`, `bridge.log`, `https.log`. |
 | `~/sepian_server_mount/config.json` | **APP config** (§6). Also audit logs + SelfDev snapshots. |
 | `~/sepian_server_mount/video_contacts.json` | Messenger contacts for the video-call picker. |
 | `~/sepian_server_mount/video_profile/` | Dedicated Chrome profile — Facebook login persists here. |
+| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions. A fresh trusted face (default `david`) can authorize `click`/`move`/`scroll`; `type` and `key` always use the approval callback. `dry_run` returns a plan; `find_target` is read-only; stale/unknown/low-confidence faces fall back to the dialog. |
 | `plugins/plugin_config.json` | **PLUGIN config** (§6). The root-level `plugin_config.json` is a decoy nothing reads. |
 | `memory_vaults/` | `projects.md` / `people.md` / `system.md` — **orphaned**: no code reads or writes these (§8). |
 | `adamtoeva/`, `eva_sul_server.py` | Cross-node bridge (Eva side): SUL protocol, approval sender. |
@@ -1303,6 +1360,17 @@ deliberately. Known non-green and *not* gate material: `test_acoustic_path`,
 Templates: `tests/test_head_turn.py` (extracts a class from source without
 importing Tk) and `tests/test_attach_terminal.py` (binds unbound methods to
 a `Fake` object).
+
+**Adam's self-test loop (SelfDevPlugin).** The AI must test its own code, not
+only write it. `SelfDevPlugin.list_tests` discovers `tests/test_*.py` and
+returns each exact test name plus the first line of its docstring.
+`SelfDevPlugin.run_test` takes `{"test": "<name>"}`, asks for approval, runs
+that test with the app Python from the project root, and adds the project
+root to `PYTHONPATH` so tests can import project modules without a custom
+path hack. The legacy `{"cmd": "..."}` form still runs a non-test command.
+A code change is not done until the relevant test returns `ok=true` and
+`exit_code=0`; add a focused test when none exists. The system prompt carries
+the same rule.
 
 ---
 
@@ -1622,6 +1690,41 @@ _send (4212)
   browser swaps the whole body for three seconds and returns to the normal
   base. The earlier wide `shrug.png` stays as `shrug-desktop.png` for the
   Tk head; the portrait web manifest rejects that board.
+- **Bow base combo.** `sepianfacemood/bow/` contains the standing
+  `bowA.png` and kneeling `bowB.png` full-body frames and `combo.json`
+  (`{"mode": "base", "frames": 2, "duration": 1.5, "once": true,
+  "still": true}`). The browser replaces the body with A then B once,
+  holds B until the short run ends, and returns to the normal body.
+  `combo_stills` hides the shared face layers during the bow; `combo_once`
+  makes the browser hold the final frame instead of looping back to A.
+- **Shake-head overlay combo.** `sepianfacemood/shakehead/` contains a
+  full-body `base.png`, head-and-shoulder turn overlays
+  `1-turn_left.png`, `3-turn_right.png`, and `5-turn_left.png`, and
+  transparent `2/4/6-neutral.png` gaps. `combo.json` names the base and
+  sets `{"mode": "base", "base": "base.png", "frames": 6, "duration":
+  4.2, "once": true, "still": true}`. The browser shows left → base →
+  right → base → left → base while the torso and legs stay put. A named
+  base plus `still` keeps the overlay frames visible but hides the shared
+  eyes/mouth layers, so only the turn artwork supplies the face.
+- **Slap base combo.** `sepianfacemood/slap/` contains three full-body
+  frames, `1-slap.png`, `2-slap.png`, and `3-slap.png`, plus `combo.json`
+  (`{"mode": "base", "frames": 3, "duration": 4.4, "once": true,
+  "still": true}`). Frame 1 is the wind-up, frame 2 the impact, and frame
+  3 the held grin. The browser plays 1 → 2 → 3, then holds 3 for the final
+  3 seconds. `still` hides the shared face layers because each frame
+  already contains its own expression; the original JPEGs remain under
+  `slap/source/`.
+- **Laugh base combo.** `sepianfacemood/laugh/` contains two full-body
+  source expressions, saved as `1-laugh.png` and `2-laugh.png`, plus
+  copies `3`–`6` that produce the sequence 1 → 2 → 1 → 2 → 1 → 2.
+  `combo.json` sets `{"mode": "base", "frames": 6, "duration": 4.2,
+  "once": true, "still": true}`. The browser alternates the two frames
+  three times, then returns to the normal body. `still` hides the shared
+  face layers because each full-body frame already contains its own
+  expression; the original JPEGs remain under `laugh/source/`. The page
+  plays `web/audio/laugh-edge.mp3` once when the laugh starts, generated
+  through Sepian's edge TTS voice and following the same mute setting as
+  spoken replies.
 - **Shocked still base.** `sepianfacemood/shocked/` contains one full-body
   `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1,
   "duration": 30, "still": true}`). It replaces the body for 30 seconds.
@@ -1811,6 +1914,12 @@ data files, so it is unusable.
 - `docs/notebook.md`: curated long-term memory; the reserved "Don't Forget"
   section is always injected and protected from trimming
   (`build_prompt_extras`, memory.py:2671).
+- `docs/supervisor_notebook.md`: the Supervisor's separate operating brief.
+  `Supervisor._briefing()` splits out `## 🚫 Do Not Forget`; `build_prompt()`
+  injects both parts on every tick. This file is not read by Adam's memory
+  loader and does not enter Adam's prompt. `supervisor_notebook_path`
+  overrides the default; a missing file falls back to built-in capability
+  and safety text.
 - `inject_history_into_context` defaults **false** → `self.messages` starts
   empty each session; cross-session continuity is the notebook's job.
   `_save_chat_history` (3059) logs from `_last_logged_index`; `_load_chat_history`
@@ -2080,7 +2189,7 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 | `satellite_audio_plugin.py` | `SatelliteAudioPlugin` | 12 | — |
 | `satellite_plugin.py` | `SatellitePlugin` | 20 | `open launch show` |
 | `section_reader_plugin.py` | `SectionReaderPlugin` | 156 | `read_section read_page head tail count_lines` |
-| `self_dev_plugin.py` | `SelfDevPlugin` | 45 | `list_files read_file search_code propose_edit write_file` |
+| `self_dev_plugin.py` | `SelfDevPlugin` | 45 | `list_files read_file search_code propose_edit write_file list_pending approve_edit reject_edit apply_pending list_tests run_test snapshot_create snapshot_list snapshot_restore` |
 | `tictactoe_plugin.py` | `TicTacToePlugin` | 364 | — |
 | `time_plugin.py` | `TimePlugin` | 156 | `now parse diff offset default_tz` |
 | **`video_call_plugin.py`** | `VideoCallPlugin` | 845 | `open_video_contacts start_video_call end_video_call sync_video_contacts listen_for_calls answer_incoming_call decline_incoming_call` |
@@ -2098,12 +2207,13 @@ skipped. Regression coverage lives in `tests/test_app_launcher_plugin.py`.
 
 ---
 
-> **Documentation is part of done.** Any code change — new files, plugins,
-> commands, config keys, behavior, tests, or an important fix — must update
-> this map in the same task. Keep the plugin/class index and command lists
-> accurate, add the behavior or gotcha a future agent needs, and update stale
-> line breadcrumbs you touched. Code is not finished until `sepianDNA.md`
-> describes it. Adam's system prompt carries the same rule.
+> **Testing and documentation are part of done.** Any code change — new files,
+> plugins, commands, config keys, behavior, tests, or an important fix — must
+> add or update a focused test and run it, then update this map in the same
+> task. Keep the plugin/class index and command lists accurate, add the
+> behavior or gotcha a future agent needs, and update stale line breadcrumbs
+> you touched. Code is not finished until the relevant test passes and
+> `sepianDNA.md` describes it. Adam's system prompt carries both rules.
 
 ## 12. Adding a new option (recipes)
 

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#08080d">
+  <title>HoMo Coder</title>
+  <link rel="icon" type="image/svg+xml" href="/static/coder-mark.svg">
+  <link rel="stylesheet" href="/static/coder.css?v=2">
+</head>
+<body>
+<a class="skip-link" href="#code">Skip to the editor</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/coder-mark.svg" alt="">
+      <span class="brand-name">HoMo</span>
+      <span class="brand-sub">Coder</span>
+    </a>
+
+    <form id="path-form" class="path-form" role="search">
+      <span class="path-glyph" aria-hidden="true">&gt;_</span>
+      <label class="sr-only" for="path-input">File path</label>
+      <input id="path-input" type="text" autocomplete="off" autocapitalize="none"
+             autocorrect="off" spellcheck="false"
+             placeholder="~/project/file.py" aria-describedby="status">
+      <button type="submit" class="go-btn">Open</button>
+    </form>
+
+    <div class="top-actions">
+      <button type="button" id="btn-files" class="chip-btn files-toggle"
+              aria-controls="sidebar" aria-expanded="false">Files</button>
+      <button type="button" id="btn-save" class="save-btn" disabled>Save</button>
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside id="sidebar" class="sidebar" aria-labelledby="files-title">
+      <div class="sidebar-head">
+        <h2 id="files-title">Files</h2>
+        <button type="button" id="btn-refresh" class="icon-btn" aria-label="Refresh folder"
+                title="Refresh folder">&#8635;</button>
+      </div>
+
+      <div id="places" class="places" aria-label="Places"></div>
+
+      <form id="folder-form" class="folder-form">
+        <label class="sr-only" for="folder-input">Folder path</label>
+        <input id="folder-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Folder path">
+        <button type="submit" class="icon-btn" aria-label="Open folder"
+                title="Open folder">&#8594;</button>
+      </form>
+
+      <div id="entries" class="entries" role="list" aria-label="Files in this folder"></div>
+      <div class="sidebar-foot"><span class="safe-dot" aria-hidden="true"></span> Home folder only</div>
+    </aside>
+
+    <main class="editor-main" aria-labelledby="file-name">
+      <div class="editor-bar">
+        <div class="file-copy">
+          <strong id="file-name">No file open</strong>
+          <span id="file-path" class="file-path">Choose a text file to edit.</span>
+        </div>
+        <span id="file-kind" class="kind-pill" hidden></span>
+      </div>
+
+      <div id="code-area" class="code-area">
+        <pre id="gutter" class="gutter" aria-hidden="true">1</pre>
+        <label class="sr-only" for="code">File contents</label>
+        <textarea id="code" class="code" wrap="off" spellcheck="false"
+                  autocapitalize="none" autocomplete="off"
+                  placeholder="Open a file to start editing or previewing."></textarea>
+      </div>
+
+      <div id="preview-pane" class="preview-pane" hidden>
+        <div class="preview-card">
+          <img id="preview-image" class="preview-image" alt="" hidden>
+          <div class="preview-head">
+            <span id="preview-mark" class="preview-mark" aria-hidden="true">▧</span>
+            <div class="preview-copy">
+              <h2 id="preview-title">Preview</h2>
+              <p id="preview-meta" class="preview-meta"></p>
+              <p id="preview-note" class="preview-note"></p>
+            </div>
+          </div>
+          <div class="preview-actions">
+            <a id="preview-open" class="chip-btn" href="#" target="_blank"
+               rel="noopener">Open raw</a>
+            <a id="preview-download" class="chip-btn" href="#" download>Download</a>
+          </div>
+          <pre id="preview-hex" class="preview-hex" hidden></pre>
+        </div>
+      </div>
+
+      <footer class="statusbar">
+        <span id="status" class="status" role="status" aria-live="polite">Ready</span>
+        <span id="linecol" class="linecol">Ln 1, Col 1</span>
+        <span id="save-state" class="save-state">No file</span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
+</div>
+
+<script src="/static/coder.js?v=3"></script>
+</body>
+</html>

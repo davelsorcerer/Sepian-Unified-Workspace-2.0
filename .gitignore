@@ -4,6 +4,9 @@ certs/
 *.pem
 *.key
 plugin_config.json
+openrouter_api_key
+supervisor_api_key
+google_api_key
 
 # --- environment / build artifacts ---
 venv/
@@ -19,6 +22,11 @@ __pycache__/
 *.tmp
 *.sepian.tmp
 
+# --- local biometric state: never commit ---
+voice_profiles.json
+voice_profiles.json.tmp
+face_profiles/
+
 # --- local tooling state ---
 .freebuff/
 .cloud-attachments/
@@ -26,3 +34,15 @@ __pycache__/
 # runtime launcher output (run_sepian.sh)
 logs/
 *.bak-*
+
+# where Adam is in his house (runtime)
+house/state.json
+
+# generated images (runtime)
+generated_images/
+
+# local preview captures
+.preview/
+
+# downloaded OS image
+haos_*.img.xz

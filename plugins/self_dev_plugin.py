@@ -27,6 +27,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -118,6 +119,7 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             "approve_edit",
             "reject_edit",
             "apply_pending",
+            "list_tests",
             "run_test",
             "snapshot_create",
             "snapshot_list",
@@ -656,6 +658,70 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             return {"ok": False, "error": f"search_code error: {e}"}
 
     # ------------------------------------------------------------------ #
+    # Test discovery + execution
+    # ------------------------------------------------------------------ #
+
+    def _test_root(self):
+        """Project root that owns this plugin and its tests/ directory."""
+        return Path(__file__).resolve().parent.parent
+
+    def _discover_tests(self):
+        """Return test files with the exact names the model can run."""
+        tests_dir = self._test_root() / "tests"
+        if not tests_dir.is_dir():
+            return []
+        found = []
+        for path in sorted(tests_dir.glob("test_*.py")):
+            description = ""
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8",
+                                                errors="replace"))
+                doc = ast.get_docstring(tree) or ""
+                description = next((line.strip() for line in doc.splitlines()
+                                    if line.strip()), "")
+            except Exception:
+                pass
+            found.append({
+                "name": path.stem,
+                "path": str(path.relative_to(self._test_root())),
+                "description": description[:240],
+            })
+        return found
+
+    def _cmd_list_tests(self, args):
+        """Read-only test discovery: saves the model from guessing filenames."""
+        try:
+            tests = self._discover_tests()
+            return {
+                "ok": True,
+                "root": str(self._test_root()),
+                "tests": tests,
+                "count": len(tests),
+                "hint": ("Run one with run_test args "
+                         "{\"test\": \"<name>\"}; use the exact name."),
+            }
+        except Exception as e:
+            return {"ok": False, "error": f"list_tests error: {e}"}
+
+    def _resolve_test_file(self, test_name):
+        """Resolve a bare test name to tests/<name>.py, rejecting traversal."""
+        name = (test_name or "").strip()
+        if not name:
+            return False, "missing 'test' (use a name from list_tests)"
+        if name.startswith("tests/"):
+            name = name[len("tests/"):]
+        if name.endswith(".py"):
+            name = name[:-3]
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            return False, "test must be a bare test name from list_tests"
+        root = self._test_root()
+        tests_dir = (root / "tests").resolve()
+        path = (tests_dir / f"{name}.py").resolve()
+        if path.parent != tests_dir or not path.is_file():
+            return False, f"no such test under tests/: {name}"
+        return True, path
+
+    # ------------------------------------------------------------------ #
     # propose_edit — dry-run only
     # ------------------------------------------------------------------ #
 
@@ -1149,6 +1215,12 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             "python_syntax": "ok" if syntax_gated else "not_checked",
             "git": git_res,
         }
+        if path.suffix == ".py":
+            out["next_step"] = (
+                "Run the narrowest relevant test with "
+                "SelfDevPlugin.run_test (get a name from list_tests); "
+                "fix failures, then update sepianDNA.md."
+            )
         try:
             running = Path(__file__).resolve()
             if path.resolve() == running:
@@ -1177,11 +1249,9 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
         return True, argv
 
     def _cmd_run_test(self, args):
-        cmd_str = (args.get("cmd") or args.get("command") or "").strip()
-        if not cmd_str:
-            return {"ok": False, "error": "missing 'cmd'"}
+        test_name = (args.get("test") or args.get("test_name") or "").strip()
+        reason = (args.get("reason") or "").strip()
         cwd = (args.get("cwd") or "").strip()
-        reason = (args.get("reason") or "Running test command").strip()
         try:
             timeout = int(args.get("timeout",
                                    self.config.get("default_test_timeout", 30)))
@@ -1190,51 +1260,81 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
         timeout = max(1, min(timeout,
                              int(self.config.get("max_test_timeout", 180))))
 
-        ok, argv_or_err = self._parse_argv(cmd_str)
-        if not ok:
-            return {"ok": False, "error": f"rejected before approval: {argv_or_err}"}
-
-        if cwd:
-            ok, cwd_err = self._resolve_allowed(cwd)
+        if test_name:
+            ok, test_path = self._resolve_test_file(test_name)
             if not ok:
-                return {"ok": False, "error": f"cwd rejected: {cwd_err}"}
+                return {"ok": False, "error": test_path}
+            root = self._test_root()
+            argv = [sys.executable, str(test_path.relative_to(root))]
+            cmd_str = shlex.join(argv)
+            cwd = str(root)
+            test_label = test_path.stem
+            reason = reason or f"Running test {test_label}"
+        else:
+            cmd_str = (args.get("cmd") or args.get("command") or "").strip()
+            if not cmd_str:
+                return {"ok": False,
+                        "error": "missing 'test' (or legacy 'cmd')"}
+            ok, argv_or_err = self._parse_argv(cmd_str)
+            if not ok:
+                return {"ok": False,
+                        "error": f"rejected before approval: {argv_or_err}"}
+            argv = argv_or_err
+            test_label = ""
+            reason = reason or "Running test command"
+            if cwd:
+                ok, cwd_err = self._resolve_allowed(cwd)
+                if not ok:
+                    return {"ok": False, "error": f"cwd rejected: {cwd_err}"}
 
         run_id = uuid.uuid4().hex[:12]
         payload = {
             "kind": "run_test",
             "run_id": run_id,
             "session": self._session_id,
+            "test": test_label,
             "cmd": cmd_str,
             "cwd": cwd,
             "timeout": timeout,
             "reason": reason,
-            "argv": argv_or_err,
+            "argv": argv,
         }
         result = self._request_approval(payload)
         decision = (result or {}).get("decision", "deny")
         if decision != "approve":
             self._audit("TEST_REJECT", run_id=run_id, cmd=cmd_str,
+                        test=test_label,
                         reason=(result or {}).get("error", "denied"))
             return {"ok": False, "decision": decision,
                     "error": (result or {}).get("error", "denied by user")}
 
         self._audit("TEST_RUN", run_id=run_id, cmd=cmd_str,
-                    cwd=cwd, timeout=timeout)
+                    test=test_label, cwd=cwd, timeout=timeout)
+        env = dict(os.environ)
+        root = self._test_root()
+        old_pythonpath = env.get("PYTHONPATH") or ""
+        env["PYTHONPATH"] = (str(root)
+                             + ((os.pathsep + old_pythonpath)
+                                if old_pythonpath else ""))
+        env["PYTHONUNBUFFERED"] = "1"
         try:
             proc = subprocess.run(
-                argv_or_err,
+                argv,
                 shell=False,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
                 cwd=cwd or None,
+                env=env,
             )
         except subprocess.TimeoutExpired:
-            self._audit("TEST_TIMEOUT", run_id=run_id, cmd=cmd_str, timeout=timeout)
+            self._audit("TEST_TIMEOUT", run_id=run_id, cmd=cmd_str,
+                        test=test_label, timeout=timeout)
             return {"ok": False, "timed_out": True,
                     "error": f"timed out after {timeout}s"}
         except Exception as e:
-            self._audit("TEST_ERR", run_id=run_id, cmd=cmd_str, error=str(e))
+            self._audit("TEST_ERR", run_id=run_id, cmd=cmd_str,
+                        test=test_label, error=str(e))
             return {"ok": False, "error": f"execution error: {e}"}
 
         cap = int(self.config.get("max_output_size", 50000))
@@ -1242,17 +1342,25 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
         err = proc.stderr or ""
         trunc = False
         if len(out) > cap:
-            out = out[-cap:]; trunc = True
+            out = out[-cap:]
+            trunc = True
         if len(err) > cap:
-            err = err[:cap:]; trunc = True
+            err = err[:cap]
+            trunc = True
 
         self._audit("TEST_DONE", run_id=run_id, cmd=cmd_str,
-                    exit_code=proc.returncode, ok=proc.returncode == 0)
+                    test=test_label, exit_code=proc.returncode,
+                    ok=proc.returncode == 0)
+        summary = [line for line in (out + "\n" + err).splitlines()
+                   if line.strip()][-3:]
         return {
             "ok": proc.returncode == 0,
             "exit_code": proc.returncode,
+            "test": test_label,
+            "cmd": cmd_str,
             "stdout": out,
             "stderr": err,
+            "summary": summary,
             "truncated": trunc,
         }
 
@@ -1366,6 +1474,7 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
             if command == "approve_edit":    return self._cmd_approve_edit(args)
             if command == "reject_edit":     return self._cmd_reject_edit(args)
             if command == "apply_pending":   return self._cmd_apply_pending(args)
+            if command == "list_tests":      return self._cmd_list_tests(args)
             if command == "run_test":        return self._cmd_run_test(args)
             if command == "snapshot_create": return self._cmd_snapshot_create(args)
             if command == "snapshot_list":   return self._cmd_snapshot_list(args)

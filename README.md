@@ -13,10 +13,12 @@ sepianai.py            entry point: original import block, re-exports of the
 sepian_env.py          import-time side effects, optional deps (PIL/sr/whisper/
                        pygame/edge_tts), BASE_DIR, config paths
 sepian_defaults.py     DEFAULT_CONFIG + terminal command/category lists
-sepian_text.py         tool-call parsing, reasoning stripping, truncation,
-                       vision checks, wire-format message conversion
+sepian_text.py         tool-call parsing, reasoning stripping, internal-note
+                       splitting, truncation, vision checks, wire-format
+                       message conversion
 sepian_llm.py          streaming/non-streaming requests, server discovery
-ambient_journal.py     durable NDJSON journal of ignored ambient turns
+ambient_journal.py     durable NDJSON journal of ambient turns the
+                       Supervisor declined; pending entries feed dream replay
 dream_replay.py        private dream prompt + model call for the replay
 sepian_audio.py        microphone enumeration, audio tool/device probing
 sepian_tts.py          visemes, TTSManager (edge/espeak), VoiceManager
@@ -97,6 +99,14 @@ Differences worth knowing:
   sequence against the TTS playback clock. Frames are scaled to 880px and
   served as WebP (~64 KB each). If the art folder is missing the page says
   so rather than drawing a stand-in.
+- a **HoMo Coder** panel sits below the chat log, with a file tree, a path
+  bar, a line-numbered editor and fullscreen mode (Esc leaves it). It opens
+  any file under the File Roller root: text is editable and saves with Ctrl+S
+  or the Save button, while images and other binaries get a bounded read-only
+  preview (hex for binary, image preview for pictures). Adam can also open a
+  file in it after a `homo_coder` approval. The standalone **HoMo Browser**
+  remains available from the toolbar for pages that need cookies, sign-in or
+  their own tab.
 - `T>` interactive programs run on a real PTY streamed into the page
   instead of an embedded xterm.
 - **Talk** records from the browsing device's own microphone and posts the
@@ -132,6 +142,104 @@ Differences worth knowing:
 
 Like 2.0 and the original, the web server shares config and `docs/` with
 them — run one instance at a time.
+
+## Hosted models (OpenRouter)
+
+The main chat model and Supervisor can run on an OpenAI-compatible host
+without Ollama. OpenRouter's free tier is enough to try this; free models
+still need an account key, and are limited to 50 requests/day unless the
+account has purchased at least 10 credits.
+
+Create the key without putting it in shell history:
+
+```bash
+umask 077
+read -rsp "OpenRouter API key: " OR_KEY
+printf '%s\n' "$OR_KEY" > ~/sepian_server_mount/openrouter_api_key
+unset OR_KEY
+```
+
+`llm_auth.py` reads `OPENROUTER_API_KEY` first, then that file. The key is
+only attached to requests whose URL host is `openrouter.ai`; it is never
+written to `config.json` by the app.
+
+Point both the main model and the Supervisor at OpenRouter:
+
+```json
+{
+  "server_url": "https://openrouter.ai/api",
+  "server_type": "openai",
+  "model": "nvidia/nemotron-3.5-super-vl:free",
+  "supervisor_url": "https://openrouter.ai/api",
+  "supervisor_server_type": "openai",
+  "supervisor_model": "nvidia/nemotron-3.5-lightning:free"
+}
+```
+
+`nvidia/nemotron-3.5-super-vl:free` accepts text, images and video and
+supports tools; the lighter `nvidia/nemotron-3.5-lightning:free` keeps the
+background Supervisor fast. Both are free, and free model IDs change, so
+check `https://openrouter.ai/models?max_price=0` if one stops resolving.
+Local embeddings still use `embeddings_url`; the Supervisor no longer falls
+back to that host when `supervisor_url` is set.
+
+### Supervisor on a different provider (Groq)
+
+The Supervisor can use its own OpenAI-compatible provider and key while the
+main model stays on OpenRouter. Groq's free plan fits the Supervisor's short,
+periodic JSON calls better than a full chat model: its current models include
+`openai/gpt-oss-20b` and `openai/gpt-oss-120b`, served at
+`https://api.groq.com/openai/v1`.
+
+Run this once, then restart Sepian:
+
+```bash
+./venv/bin/python configure_groq_supervisor.py
+```
+
+The script asks for the key with hidden input, saves it to
+`~/sepian_server_mount/supervisor_api_key` (mode 0600), and updates only
+`supervisor_url`, `supervisor_server_type`, `supervisor_model`, and
+`supervisor_api_key_file`. The main `server_url`, model, and OpenRouter key
+stay untouched. `supervisor_api_key_env` and `supervisor_api_key_file`
+override the main key settings only for the Supervisor request.
+
+### Main model on Google Gemini
+
+Google's free tier includes `gemini-3.5-flash-lite`, a 1M-token multimodal model
+that accepts text and images. Sepian routes its OpenAI-compatible endpoint
+(`https://generativelanguage.googleapis.com/v1beta/openai`) without adding
+the extra `/v1` that other providers need. Streaming, image attachments,
+and the existing prompt-based tool calls continue to use the same code path.
+
+Create a key at `https://aistudio.google.com/api-keys`, then run:
+
+```bash
+./venv/bin/python configure_google_main.py
+```
+
+The script asks for the key with hidden input, saves it to
+`~/sepian_server_mount/google_api_key` (mode 0600), and changes only the
+main model fields. The Supervisor stays on Groq. Free-tier prompts may be
+used to improve Google's products; check AI Studio for the active RPM/RPD
+limits before relying on it for a long session.
+
+### Main model on NVIDIA
+
+NVIDIA's API catalog is also OpenAI-compatible. Point the main model at
+`https://integrate.api.nvidia.com/v1` and `z-ai/glm-5.3-flash` with:
+
+```bash
+./venv/bin/python configure_nvidia_main.py
+./venv/bin/python configure_nvidia_main.py --all   # Supervisor too
+./venv/bin/python configure_nvidia_main.py \
+    --model nvidia/nemotron-3.5-lightning-30b-a3b
+```
+
+The script asks for the key with hidden input, saves it to
+`~/sepian_server_mount/nvidia_api_key` (mode 0600), and keeps it out of
+`config.json`. Without `--all`, the Supervisor stays on its current provider.
+The endpoint keeps its single `/v1`; Sepian does not add a second one.
 
 ## What is shared with the original project
 
@@ -224,7 +332,7 @@ prompt and no new dependencies:
 
 ```
 boundary.py        BoundaryLayer — the affinity map, the gate, the cost
-face_identity.py   FaceIdentityProvider — the identity source, currently off
+face_identity.py   local signal + remote HTTP face identity providers
 ```
 
 **Identity is required.** With `boundary_require_identity` on (the
@@ -259,19 +367,99 @@ trust trails affinity back toward neutral. A rude message dents a
 friendship, it does not erase it. Peer-relayed words are scored against
 the **peer's own** name, so one bad node cannot drag down David's score.
 
-**Face recognition, when the Xeon is back.** Set `boundary_face_url` in
-config (e.g. `"http://127.0.0.1:8080"`) and a recognized face outranks
-the typed name. The provider expects `GET {url}/identify?camera=0` →
-`{"name": "david", "conf": 0.91}`. A recognizer that is down, slow or
-lying returns `None` and falls back to the typed name — an offline Xeon
-server must never lock David out of his own box. Failures back off
-exponentially (1s → 30s) so a dead server costs one cheap timeout, not
-one per message.
+**Face recognition (local).** The person detector is now a face
+recognizer too. It trains an OpenCV LBPH model from
+`face_profiles/<name>/`, publishes the recognized name in
+`sepian_person_signal`, and the Boundary Layer reads that signal
+through `LocalFaceSignalProvider`. A recognized face outranks the typed
+name. Unknown, stale, or missing faces return `None`, so the typed name
+and `/whoami` fallback still work.
+
+When a voice turn is recognized, the Boundary Layer also looks for a
+face recognized within `boundary_face_witness_s` (default 10 seconds).
+If the names agree, the camera corroborates the voice: a tentative voice
+match is upgraded to `high`, and the prompt/metadata mark it as
+`corroborated`. If they disagree, neither identity is boosted. The voice
+remains the speaker—it owns the utterance—and the face is recorded only
+as a presence conflict, because the face in frame may be someone else.
+
+When the detector sees a face it does not know, Adam now asks who it is.
+After the answer, he pauses the detector and camera, captures **20 face
+samples**, stops the microphone listener, records **three voice samples**,
+enrolls both profiles, and restores the detector and listener. The answer
+can be spoken or typed. Existing face or voice names are refused, so a
+stranger cannot overwrite a known profile. Set
+`"auto_enroll_unknown": false` in the config to turn the prompt off.
+
+Enroll someone manually with the camera free (Detector → Person detector
+off):
+
+```bash
+./venv/bin/python plugins/person_detector.py --enroll David
+./venv/bin/python plugins/person_detector.py --list-people
+```
+
+Turn the detector back on afterward. Profiles are local biometric data
+and are gitignored. On this machine the detector uses the UVC stream at
+`/dev/video2` over MJPG at 640×480; raw YUYV only exposes 176×144, which
+is too small for reliable Haar detection. If the camera moves to another
+node, set `SEPIAN_CAM_INDEX` or pass `--camera`. Re-enroll at the higher
+resolution for the best recognition confidence. Recognition is conservative: LBPH distance above
+`SEPIAN_FACE_THRESHOLD` (default `75`) is reported as unknown rather than
+assigned to the nearest person. Set `boundary_local_face_enabled=false`
+to keep presence/gaze but stop using the identity. A remote service can
+still be used by setting `boundary_face_url`; it takes precedence and
+expects `GET {url}/identify?camera=0` → `{"name": "david", "conf": 0.91}`.
+A recognizer that is down, slow or lying returns `None` and falls back
+to the typed name — an offline server must never lock David out of his
+own box.
 
 Store: `~/sepian_server_mount/social_affinity.json`, written atomically
 (temp file + rename) because a torn affinity map is worse than none.
 `tests/test_boundary.py` covers all of it — identity, refusal odds,
 the cost, sentiment drift, corrupt/concurrent writes, and the face hook.
+
+## Known-voice identification (local)
+
+Adam can attach a name to a spoken command when the voice matches a locally
+enrolled profile. This is an identity hint for the conversation and the
+Boundary Layer, **not** a login or a security check: a recording of an
+enrolled person can match too.
+
+```bash
+./venv/bin/python voice_enroll.py --name David --record 3
+./venv/bin/python voice_enroll.py --list
+./venv/bin/python voice_enroll.py --remove David
+```
+
+The recorder uses the configured microphone, 16 kHz mono, three six-second
+clips by default. Existing clean WAVs can be used with `--wav` (repeat the
+flag); `--replace` overwrites an existing profile instead of averaging into
+it. Enroll each person, then speak normally. `sepian_speaker.py` uses
+pyannote's WeSpeaker model, stores only normalized embeddings in the
+git-ignored `voice_profiles.json` (mode 0600), and deletes the temporary
+command clip after identification. A match requires cosine similarity at
+least `voice_id_threshold` (0.50) and a lead of `voice_id_margin` (0.10)
+over the second-best profile. A match below
+`voice_id_confirm_threshold` (0.72) is treated as tentative: the name is
+a hint, not a fact, and an explicit “I’m Alex” / “this is Alex speaking”
+overrides it. A separate low-confidence band (`0.35–0.50`) accepts only
+when the runner-up is at most `0.35`, which recovers clear David turns in
+a noisy room without turning a close Alex/David ambiguity into a name.
+If voice ID is enabled but returns no result at all, the turn stays
+unidentified instead of falling back to the configured user.
+It sets the per-turn Boundary Layer speaker and the web identity badge; `_speaker_context_note()` adds a
+`CURRENT SPEAKER: <name>` block to that request's system prompt, and
+`_attach_speaker_metadata()` prefixes the latest user message with an
+explicit `[SPEAKER METADATA]` tag, so the model cannot miss who is talking
+even if an earlier reply claimed it had no metadata. An unknown voice is
+logged with its best and second-best scores and stays unidentified; it no
+longer inherits the configured user's name, so Alex cannot be answered as
+David just because David is the configured default. Toggle with
+`voice_id_enabled`; the first use loads the model (CUDA when available).
+Model weights are gated on
+Hugging Face, so a new machine must run `hf auth login` and accept the
+model terms first.
 
 ## The Supervisor (the meta-cognitive layer)
 
@@ -281,8 +469,9 @@ whether Adam should speak first — then leaves a **whisper** in the
 conversation for Adam to act on.
 
 ```
-supervisor.py      Supervisor — the dossier, the decision, the whisper
+supervisor.py      Supervisor — the dossier, the decision, the conversation map, the whisper
 tests/test_supervisor.py   the decision path, with a fake clock and no network
+tests/test_conversation_supervisor.py  the rolling map and ambient addressee gate
 ```
 
 **It never talks to the user itself, but it can make Adam do it.** A
@@ -310,6 +499,16 @@ emotion engine's `stability`/`valence` with a trend, and machine health
 from `/proc/meminfo`, `getloadavg()` and `df`-equivalent disk usage, all
 without a subprocess. Nothing else leaves the app.
 
+**Its own notebook.** `docs/supervisor_notebook.md` is the Supervisor's
+operating brief: what Adam can actually do, the limits of that brief, and a
+protected `## 🚫 Do Not Forget` block. `Supervisor.build_prompt()` injects
+the brief and that block into every whisper decision, separately from
+Adam's notebook. The dossier still carries only the live state and Adam's
+open loops. Set `supervisor_notebook_path` to use another file; if it is
+missing, the built-in safety fallback is used and the loop still stays
+silent on failure. A capability in the brief is never evidence that an
+action succeeded.
+
 **The model is a cloud tag served by the box that already serves the
 embeddings.** `supervisor_model` defaults to `gemma4:cloud` — the same tag
 `peer_relay.py` uses for its "should I speak up?" judgement — and
@@ -319,8 +518,10 @@ and the one where the cloud tag is signed in, so neither the address nor
 the account depends on the machine drawing the UI. Set `supervisor_url`
 when a third box should do the judging. It is a 32B cloud tag, so a round-trip
 was measured at **0.5 s and also at 6 s** for the same prompt; the
-supervisor therefore runs on its own daemon thread with a 90 s budget and
-is never on the reply path.
+background whisper loop therefore runs on its own daemon thread with a
+90 s budget and is never on the reply path. The per-turn conversation check
+uses the same model with a shorter budget and only holds an ambient voice
+turn, never a typed, push-to-talk, wake-word or live-call turn.
 
 On a machine with no spare local compute the cloud tag is the only option,
 and it is the right one: the supervisor performs **no local inference** —
@@ -345,6 +546,81 @@ hours (`supervisor_repeat_s`), and a session gets four at most
 (`supervisor_max_per_session`) — re-armed by the next real user turn,
 because someone who is talking to Adam has not left the room.
 
+**Every turn is mapped; ambient talk is checked before he answers.** In
+conversation mode the microphone hears more than requests aimed at Adam, so
+the Supervisor keeps a rolling map of the last
+`supervisor_conversation_turns` (12) turns: speaker, how the words reached
+Adam, text, topic, who they were addressed to, the decision, and Adam's own
+replies. Typed messages, push-to-talk, wake-word commands and live calls are
+always direct and do not wait for a judgement. An ambient conversation-mode
+turn is sent to the Supervisor first. The Supervisor reads the latest words
+against the preceding turns and returns a contextual probability that the
+turn was meant for Adam. At `supervisor_conversation_threshold` (0.45) or
+above, Adam answers; below it, no user turn is added and no reply is
+generated. This is a semantic judgement, not a name test: a follow-up to
+Adam, a request for the assistant, or a continuation of his topic can pass
+without his name, while side talk between two other people stays quiet even
+if one of them says "you." When the context is genuinely ambiguous, the
+tie-breaker leans slightly toward Adam rather than silence. A name alone
+can still lose when the words are clearly about Adam in the third person.
+The verdict is shown as
+`probably for Adam (NN%)` or `probably not for Adam (NN%)` on an Internal
+line, never spoken, and the turn stays in the map for the next real request.
+
+**Ignored ambient turns are journaled.** When the Supervisor decides an
+ambient turn is not addressed to Adam, the turn is appended to
+`docs/ambient_journal/ambient-YYYY-MM-DD.jsonl` (local day, UTC timestamp).
+This is separate from `docs/chat_log/`: Adam did not answer it, so it must
+not be recalled as ordinary conversation. Each record keeps the speaker,
+how it was heard, the bounded text, and the Supervisor's reason/likelihood.
+The journal is available to the private dream replay through
+`ambient_journal.read_day()` and `ambient_journal.pending_entries()`. Set
+`ambient_journal_enabled` to `false` to turn it off; `ambient_journal_dir`
+overrides the location.
+
+**Side conversations are also mapped for context.** The Supervisor reads a
+bounded recent map of retained journal entries, including entries already
+replayed in a dream, into its addressee and whisper decisions. The same
+compact map rides in the per-request `SIDE CONVERSATIONS` context block so
+Adam can interpret a follow-up without treating the side talk as a message
+he answered. It is capped by `supervisor_side_conversation_turns` (24),
+controlled by `supervisor_side_conversations_enabled`, and stays separate
+from the chat log and ordinary recall.
+
+**Dream journal status and retention.** The web toolbar's `Dreams: N`
+button (and Tk's `Dream Journal` menu) shows how many ignored ambient turns
+are waiting to be dreamed. `ambient_journal_retention_days` defaults to 30;
+set it to `0` to keep every day. Old whole-day files are removed when the
+app starts, when retention is saved, and when `Prune old days` is pressed.
+
+**Dream replay.** Press `Dream now` in the web dialog or choose the same
+command from Tk's `Dream Journal` menu. Adam's configured model weaves the
+current local day's answered conversation from `docs/chat_log` together with
+the ignored ambient turns in `docs/ambient_journal` into one private,
+first-person dream. The day input is sampled and bounded so a long chat log
+still fits the model context; answered conversation and ambient speech stay
+in separate untrusted sections. The dream is stored in
+`docs/ambient_journal/dreams.jsonl`; only after that write succeeds are the
+source ambient entries marked in `dreamed.jsonl`. The `Dreams: N` count then
+drops, while a failed model call leaves every source turn pending. Dreams are
+never inserted into normal chat or recall. Once the dream image is generated,
+the dream text is spoken aloud through the normal TTS queue; it is not shown
+as a chat message. `Dream all` remains the batch path for the remaining
+pending ambient turns.
+
+The map is attached to each request as a private `CONVERSATION MAP` block in
+the system prompt, with the current decision and its likelihood first. It
+tells Adam whether to answer or stay quiet and what the surrounding exchange
+was about. The check runs on a daemon thread with
+`supervisor_conversation_timeout_s` (8 s), so a slow cloud model cannot
+freeze the window. If the judgement fails, a turn that names Adam or the
+wake word still gets through, and a plainly assistant-directed request or
+a short follow-up after Adam gets a conservative local relevance fallback;
+ordinary side talk stays silent. Set
+`supervisor_conversation_enabled` to `false` to restore the old
+conversation-mode behaviour where every transcribed turn is treated as a
+direct request.
+
 **Sometimes he says it, sometimes he only notes it.** An `act: true` is
 not automatically a spoken turn: for each accepted whisper the odds are
 drawn fresh, uniformly between `supervisor_speak_chance_min` (0.25 — one
@@ -356,6 +632,59 @@ reply already in flight wins, so an unprompted whisper never barges into
 an answer someone is waiting for. Set both bounds to `1.0` to make every
 accepted whisper a turn, or to `0.25` for a steady one-in-four; the
 silence, cooldown and per-session cap still apply on top.
+
+## Desktop control (mouse and keyboard)
+
+`plugins/desktop_input_plugin.py` gives Adam an approval-gated desktop
+surface. It can capture the screen, resolve a natural-language target
+through the main model when that model is multimodal (Gemma 4 here), and
+then move the pointer, click, type, press a key or hotkey, or scroll.
+
+`find_target` reuses the app's configured `server_url`, `model` and
+`server_type`, so desktop control does not require a second vision endpoint.
+A `screenshot` result is also attached to the next turn of a multimodal main
+model. Set `vision_model` / `vision_url` explicitly to use a separate
+grounding model instead.
+
+```text
+screenshot     save the current desktop and return its size/path
+find_target    screenshot + vision, returns a target's screen coordinates
+click          click a target description or explicit x, y
+move           move the pointer
+type           type text into the focused window
+key / hotkey   press enter, tab, ctrl+c, etc.
+scroll         scroll up or down
+status         show the active backend and screen size
+```
+
+On X11 it uses `python-xlib` XTEST, which is already in the requirements and
+needs no daemon. On Wayland it falls back to `ydotool` when the `ydotoold`
+socket is available. Pillow's `ImageGrab` is the primary screenshot backend,
+with `grim`, `gnome-screenshot`, `spectacle`, `scrot`, and `import` as
+fallbacks.
+
+Pointer actions (`click`, `move`, `scroll`) normally ask through the
+existing approval flow, but a fresh trusted face can authorize them
+without a dialog. The default trusted profile is `david`;
+`face_authorization` is on, with a 3-second signal window and a 0.25
+confidence floor calibrated from the enrolled David/Alex samples. That
+number is an LBPH match score, not a probability. `type` and `key` always
+ask, even when a face matches,
+because they can enter secrets or run shortcuts. Missing, stale, unknown,
+low-confidence, or non-owner faces fall back to the dialog. This is face
+matching, not liveness detection, so a photograph is not ruled out.
+
+`dry_run` returns the resolved plan without touching the pointer or
+keyboard. A natural-language click is resolved before authorization, so
+the dialog shows the actual coordinates. If `find_target` cannot find the
+target, Adam must not guess a click.
+
+Config lives in the plugin's `DesktopInputPlugin.config`: `backend` (`auto`,
+`xlib`, or `ydotool`), `display`, `approval_required`, `dry_run`,
+`screenshot_dir`, `vision_url`, `vision_model`, `vision_server_type`,
+`vision_timeout`, `vision_max_dimension`, `face_authorization`,
+`face_trusted_names`, `face_signal_file`, `face_max_age_s`,
+`face_min_confidence`, `face_authorized_actions`, and `type_delay_ms`.
 
 ## Expressions speak their own sentence
 
@@ -377,6 +706,35 @@ re-queries too, since there is nothing to say.
 
 `tests/test_expression_tts.py` covers the branch on synthetic messages
 and on real turns lifted from the production chat log.
+
+## Responsibilities
+
+`plugins/responsibilities_plugin.py` adds a **Responsibilities** menu to the
+main window. It opens a 10-field editor; empty fields are ignored. Tasks live
+in `plugins/plugin_config.json`, so they survive restarts.
+
+Adam receives the active responsibilities in his system context on every
+conversation turn, so they are assignments he can act on rather than notes
+that only live in a dialog. You can also add one from chat or voice with
+"add a responsibility to …"; the plugin exposes that as the `add` command.
+Saving the editor posts a System line confirming he has the new list.
+
+Every hour a reminder window lists the filled responsibilities with a
+checkbox beside each one. **Done selected** clears the ticked fields and
+saves; **Wait 1 hour** leaves everything in place and resets the clock. The
+reminder is a normal Tk window, not a blocking modal, so Sepian keeps working.
+The menu also has **Remind me now**, **Wait 1 hour** and **Status** entries. The
+web reminder shows the same list and the same two choices.
+The hourly timer starts with Sepian; saving the editor or answering a
+reminder resets the next check from that moment. The reminder also appears
+as a System line in chat but is not spoken.
+
+The browser interface has the same **Responsibilities** button in its
+toolbar. It reads and writes the same plugin config through
+`/api/responsibilities`; while the page is open it checks every 30 seconds
+and opens the reminder when the hour is up. The web bridge deliberately skips
+the Tk menu and Tk timer, so opening Sepian in a browser does not create a
+hidden menu-retry loop on the desktop.
 
 ## Messenger video calls
 
@@ -495,17 +853,3 @@ Environment="OLLAMA_KEEP_ALIVE=24h"
 EOF
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
-
-## Dream journal and replay
-
-Ignored ambient turns are appended to
-`docs/ambient_journal/ambient-YYYY-MM-DD.jsonl`, separate from the chat log
-and ordinary recall. The web toolbar's `Dreams: N` button and Tk's
-`Dream Journal` menu show how many turns are waiting.
-
-`Dream now` replays up to 50 waiting turns through Adam's configured model.
-The resulting private, first-person dream is stored in
-`docs/ambient_journal/dreams.jsonl`; only after that write succeeds are the
-source entries marked in `dreamed.jsonl`. The count then drops. A failed or
-empty model response leaves every source turn pending. Dreams are never
-inserted into normal chat or recall.

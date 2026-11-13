@@ -23,6 +23,15 @@ import traceback
 from typing import Optional, Callable, Any
 from sepian_plugin import SepianPlugin
 
+# audioop is deprecated but still present on this Python 3.13 build. It is
+# used only to resample microphone chunks into the AEC's 16 kHz timeline.
+try:
+    import audioop
+    AUDIOOP_AVAILABLE = True
+except ImportError:  # pragma: no cover - depends on the Python build
+    audioop = None
+    AUDIOOP_AVAILABLE = False
+
 # The Python WebRTC binding currently depends on the removed Python 3.12
 # ``imp`` module and includes a native extension. Keep it opt-in so an
 # incompatible build cannot crash Sepian during plugin loading.
@@ -194,7 +203,6 @@ class LockFreeRingBuffer:
 
 class AecVadPlugin(SepianPlugin):
     _network_audio_queue = queue.Queue()
-
     @classmethod
     def push_network_audio(cls, data: np.ndarray):
         """Allows external relays to push audio frames into the AEC pipeline."""
@@ -206,8 +214,14 @@ class AecVadPlugin(SepianPlugin):
         self.name = "AecVadPlugin"
         self.enabled = True
         
-        # Audio config
+        # Audio config. The AEC/VAD rate is deliberately fixed at 16 kHz:
+        # that is what WebRTC VAD accepts and what the TTS reference is
+        # generated at. The microphone may run at 44.1/48 kHz; capture is
+        # resampled into this rate instead of rejecting the device.
         self.sample_rate = 16000
+        self.input_sample_rate = 16000
+        self._mic_resample_state = None
+        self._vad_resample_state = None
         self.frame_ms = 20
         self.frame_len = int(self.sample_rate * self.frame_ms / 1000)  # 320 samples
         self.channels = 1
@@ -343,6 +357,8 @@ class AecVadPlugin(SepianPlugin):
                         "aec_type": self.aec_type,
                         "webrtc_available": WEBRTC_AEC_AVAILABLE,
                         "sample_rate": self.sample_rate,
+                        "input_sample_rate": self.input_sample_rate,
+                        "resampling": self.input_sample_rate != self.sample_rate,
                         "frame_ms": self.frame_ms,
                         "vad_mode": self._vad_mode,
                         "aec_delay_ms": self.config.get("aec_delay_ms", 100),
@@ -380,25 +396,49 @@ class AecVadPlugin(SepianPlugin):
         return {"ok": False, "error": f"Unknown command: {command}"}
     
     def _test_sounddevice(self) -> dict:
-        """Test sounddevice with current settings."""
+        """Probe the rates the live path actually uses.
+
+        AEC/VAD run at 16 kHz, but that is an internal rate: capture comes
+        from arecord at VoiceManager's rate and playback goes through
+        paplay, which lets PulseAudio match the sink. Testing every device
+        at 16 kHz made 48 kHz-only hardware look like the cause of an AEC
+        failure, so probe input at the capture rate and output at the
+        device's own default rate.
+        """
         try:
             import sounddevice as sd
             devices = sd.query_devices()
-            result = {"devices": []}
+            voice_rate = int(getattr(self._voice_manager, "_sample_rate",
+                                     self.input_sample_rate)
+                             or self.input_sample_rate)
+            result = {
+                "aec_rate": self.sample_rate,
+                "voice_rate": voice_rate,
+                "resampling": voice_rate != self.sample_rate,
+                "playback": "paplay (PulseAudio resamples to the sink)",
+                "devices": [],
+            }
             for i, d in enumerate(devices):
-                try:
-                    sd.check_input_settings(device=i, samplerate=self.sample_rate, channels=1)
-                    in_ok = True
-                except Exception as e:
-                    in_ok = str(e)
-                try:
-                    sd.check_output_settings(device=i, samplerate=self.sample_rate, channels=1)
-                    out_ok = True
-                except Exception as e:
-                    out_ok = str(e)
+                in_ok = out_ok = None
+                if d.get("max_input_channels", 0) >= 1:
+                    try:
+                        sd.check_input_settings(device=i, samplerate=voice_rate,
+                                                channels=1)
+                        in_ok = True
+                    except Exception as e:
+                        in_ok = str(e)
+                out_rate = int(d.get("default_samplerate", 48000) or 48000)
+                if d.get("max_output_channels", 0) >= 1:
+                    try:
+                        sd.check_output_settings(device=i, samplerate=out_rate,
+                                                 channels=1)
+                        out_ok = True
+                    except Exception as e:
+                        out_ok = str(e)
                 result["devices"].append({
                     "index": i, "name": d["name"],
-                    "in_16k": in_ok, "out_16k": out_ok
+                    "input_rate": voice_rate, "in_ok": in_ok,
+                    "output_rate": out_rate, "out_ok": out_ok,
                 })
             return {"ok": True, "result": result}
         except Exception as e:
@@ -490,6 +530,46 @@ class AecVadPlugin(SepianPlugin):
             print(f"[AecVadPlugin] VAD init failed: {e}")
             self.vad = None
     
+    def _adopt_input_rate(self, voice):
+        """Adopt VoiceManager's real capture rate.
+
+        AEC/VAD remain at 16 kHz so WebRTC VAD and the TTS reference keep
+        their existing frame math. A 44.1/48 kHz microphone is resampled
+        down in _resample_to_aec(); previously the plugin assumed the mic
+        was 16 kHz too, so a 48 kHz device produced chunks that were
+        labelled 16 kHz and AEC/VAD ran on the wrong timeline.
+        """
+        try:
+            rate = int(getattr(voice, "_sample_rate", 0) or 0)
+        except (TypeError, ValueError):
+            return
+        if rate <= 0 or rate == self.input_sample_rate:
+            return
+        self.input_sample_rate = rate
+        self._mic_resample_state = None
+        self._vad_resample_state = None
+        if rate != self.sample_rate:
+            print(f"[AecVadPlugin] Microphone {rate}Hz -> AEC {self.sample_rate}Hz (resampling)")
+        else:
+            print(f"[AecVadPlugin] Microphone {rate}Hz (no resampling)")
+
+    def _resample_to_aec(self, data: bytes, in_rate: int) -> bytes:
+        """Convert one S16_LE mono capture chunk to the AEC's rate."""
+        if in_rate == self.sample_rate:
+            return data
+        if not AUDIOOP_AVAILABLE:
+            if not getattr(self, "_resample_warned", False):
+                self._resample_warned = True
+                print("[AecVadPlugin] audioop unavailable; disabling AEC for non-16k input")
+            return b""
+        try:
+            out, self._mic_resample_state = audioop.ratecv(
+                data, 2, 1, in_rate, self.sample_rate, self._mic_resample_state)
+            return out
+        except Exception as e:
+            print(f"[AecVadPlugin] Resample {in_rate}->{self.sample_rate} failed: {e}")
+            return b""
+
     def _safe_integrate_with_sepian(self):
         """Hook into Sepian's TTS and Voice systems with full error handling."""
         try:
@@ -505,6 +585,10 @@ class AecVadPlugin(SepianPlugin):
                 print("[AecVadPlugin] Voice manager missing required methods")
                 return
             
+            # The microphone may be running at 48 kHz while AEC/VAD stay at
+            # 16 kHz. Adopt the real capture rate before initializing AEC.
+            self._adopt_input_rate(self._voice_manager)
+
             # Initialize AEC and VAD
             self._init_aec()
             self._init_vad()
@@ -823,6 +907,18 @@ class AecVadPlugin(SepianPlugin):
             print(f"[AecVadPlugin] TTS wrap failed: {e}")
             traceback.print_exc()
     
+
+    def _barge_armed(self, voice):
+        """Both live barge switches must be on.
+
+        Settings exposes Barge Mode and Barge-in separately. Either one
+        being off must make every barge path inert, including a worker that
+        was queued before the user saved the change.
+        """
+        return (bool(getattr(self, "barge_wake_check", False))
+                and bool(getattr(voice, "barge_mode", True))
+                and bool(getattr(voice, "_barge_in_enabled", True)))
+
     def _wake_barge_worker(self, chunks, voice):
         """Stop TTS only when the wake word is actually recognised.
 
@@ -834,10 +930,10 @@ class AecVadPlugin(SepianPlugin):
         sentence is very unlikely to contain.
         """
         try:
-            # The app-level Barge Mode toggle is mirrored onto the voice
-            # manager. Honour it here as well as at spawn time so a voice
-            # manager created after the toggle still stays quiet.
-            if not getattr(voice, "barge_mode", True):
+            # Re-check both live switches at the start of the worker. The
+            # wrapper may have been installed while barge-in was enabled;
+            # turning either switch off must silence checks already queued.
+            if not self._barge_armed(voice):
                 return
             diag = self.config.get("aec_barge_diagnostics")
             if not chunks:
@@ -879,6 +975,11 @@ class AecVadPlugin(SepianPlugin):
                           f"{text.strip()[:50]!r}", flush=True)
                 return
             if not voice._tts_active.is_set():
+                return
+            # Re-check the live toggle after STT. Turning Barge off while a
+            # transcription is in flight must not let that check stop the
+            # reply a few seconds later.
+            if not self._barge_armed(voice):
                 return
             print(f"[Voice] Wake word '{wake}' heard during TTS — "
                   f"stopping playback. ({text.strip()[:60]})", flush=True)
@@ -950,6 +1051,9 @@ class AecVadPlugin(SepianPlugin):
                 print("[AEC] wrapped_read_audio called", flush=True)
                 # Match the original logic for reading from arecord
                 chunk_bytes = voice._chunk * voice._channels * 2
+                native_rate = int(getattr(voice, "_sample_rate",
+                                          self.input_sample_rate)
+                                  or self.input_sample_rate)
                 barge_speech_frames = 0
                 # Rolling window of TTS-era audio for wake-word barge-in.
                 wake_chunks = []
@@ -978,8 +1082,14 @@ class AecVadPlugin(SepianPlugin):
                                 and self._reference_playback_available
                                 and self._tts_playback_active):
                             try:
-                                # Convert raw bytes (S16_LE) to float32
-                                mic_frame = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+                                # The mic may be 48 kHz. AEC/VAD are 16 kHz,
+                                # so resample this chunk before it enters the
+                                # filter instead of treating 48 kHz samples
+                                # as if they were already 16 kHz.
+                                mic_data = self._resample_to_aec(data, native_rate)
+                                if not mic_data:
+                                    raise RuntimeError("capture resampler unavailable")
+                                mic_frame = np.frombuffer(mic_data, dtype=np.int16).astype(np.float32) / 32768.0
                                 
                                 # Get reference audio from the ring buffer with acoustic delay compensation
                                 # The microphone picks up the echo ~50-200ms after it's played
@@ -1051,8 +1161,26 @@ class AecVadPlugin(SepianPlugin):
                                     if int(remaining * 10) % 50 == 0:  # Log every 5 seconds
                                         print(f"[AEC DEBUG] Convergence: {remaining:.1f}s remaining, skipping barge-in")
                                 else:
-                                    # Use the processed (AEC-cleaned) audio for VAD
-                                    vad_samples = np.frombuffer(processed_data, dtype=np.int16).astype(np.float32) / 32768.0
+                                    # Use the processed (AEC-cleaned) audio for VAD.
+                                    # When AEC was skipped, the raw chunk is
+                                    # still at the microphone rate; resample it
+                                    # for VAD rather than labelling 48 kHz
+                                    # samples as 16 kHz.
+                                    vad_bytes = processed_data
+                                    if not aec_ok and native_rate != self.sample_rate:
+                                        if AUDIOOP_AVAILABLE:
+                                            try:
+                                                vad_bytes, self._vad_resample_state = audioop.ratecv(
+                                                    processed_data, 2, 1, native_rate,
+                                                    self.sample_rate,
+                                                    self._vad_resample_state)
+                                            except Exception as e:
+                                                print(f"[AEC] VAD resample failed: {e}")
+                                                vad_bytes = b""
+                                        else:
+                                            vad_bytes = b""
+                                    vad_samples = (np.frombuffer(vad_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+                                                   if vad_bytes else np.zeros(0, dtype=np.float32))
                                     window_size = self.frame_len
 
                                     # How much can we trust what the mic is
@@ -1156,7 +1284,7 @@ class AecVadPlugin(SepianPlugin):
                                     wake_bytes += len(data)
                                     # Keep a rolling window: drop whole frames
                                     # from the front until it fits.
-                                    max_bytes = int(self.sample_rate * 2
+                                    max_bytes = int(native_rate * 2
                                                     * self.barge_window_s)
                                     while wake_bytes > max_bytes and wake_chunks:
                                         wake_bytes -= len(wake_chunks.pop(0))
@@ -1166,7 +1294,7 @@ class AecVadPlugin(SepianPlugin):
                                     # here would stall the audio capture loop
                                     # and effectively mute the microphone.
                                     if (not self._barge_check_busy
-                                            and self.barge_wake_check):
+                                            and self._barge_armed(voice)):
                                         self._barge_check_busy = True
                                         snap = list(wake_chunks)
                                         threading.Thread(

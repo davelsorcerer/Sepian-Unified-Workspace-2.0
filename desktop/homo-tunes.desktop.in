@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=HoMo Tunes
+GenericName=Music Player
+Comment=Sepian's internet music player
+Exec="@PROJECT_DIR@/launch_homo_tunes.sh"
+Path=@PROJECT_DIR@
+Icon=homo-tunes
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=HoMo;Sepian;tunes;music;song;player;audio;
+StartupNotify=true
+StartupWMClass=HomoTunes
+X-GNOME-UsesNotifications=true

@@ -72,11 +72,11 @@ DEFAULT_CONFIG = {
     "mic_gain": 75,
     "tts_voice": "en-GB-RyanNeural",
     "whisper_model": "base",
-    # Device used for Whisper inference. "cpu" is the safe default — the
-    # +cu130 torch wheel in this venv has a kernel mismatch on the host
-    # GPU (cudaErrorNoKernelImageForDevice). Set to "cuda" once torch and
-    # the driver are aligned, or to a specific device like "cuda:0".
-    "whisper_device": "cpu",
+    # "auto" uses CUDA when this PyTorch build can see a GPU, otherwise
+    # CPU. A failed CUDA load falls back to CPU so wake-word detection
+    # never disappears. Use "cpu" to keep the GPU free, or a specific
+    # device such as "cuda:0" to require that GPU.
+    "whisper_device": "auto",
     "energy_threshold": 300,
     "pause_threshold": 2.0,
     "phrase_time_limit_wake": 2,
@@ -93,6 +93,29 @@ DEFAULT_CONFIG = {
     "echo_buffer_seconds": 2.5,
     "barge_in_enabled": False,
     "barge_mode": True,
+    # Optional local known-voice identification. It is inert until at least
+    # one profile is enrolled with voice_enroll.py. The threshold is cosine
+    # similarity; margin is the required lead over the second-best person.
+    # Live mic audio scores lower than clean enrollment clips, so 0.50 with
+    # a 0.10 lead is the usable setting for this room. 0.70 rejected David's
+    # own turns while his closest profile still led Alex by 0.57.
+    # A match below the confirm threshold is shown as tentative: it is a
+    # hint for the conversation, not a fact Adam may assert. This keeps a
+    # borderline match from turning Alex into David without making David
+    # unidentified on the quieter turns that score around 0.63.
+    "voice_id_enabled": True,
+    "voice_id_threshold": 0.50,
+    "voice_id_margin": 0.10,
+    "voice_id_confirm_threshold": 0.72,
+    # The normal threshold misses David when the room is noisy. A second,
+    # narrower band can still accept a clear winner, but only when the
+    # runner-up is far enough below it that Alex is not a live alternative.
+    "voice_id_low_threshold": 0.35,
+    "voice_id_low_margin": 0.12,
+    "voice_id_low_second_max": 0.35,
+    "voice_id_device": "auto",
+    "voice_id_model": "pyannote/wespeaker-voxceleb-resnet34-LM",
+    "voice_profile_path": "voice_profiles.json",
     "wake_check_interval": 1.0,
     "num_ctx": 8192,
     "temperature": 0.2,
@@ -117,7 +140,8 @@ DEFAULT_CONFIG = {
     # A SUBFOLDER of it becomes an animation tool instead: its pictures play
     # one per face_anim_frame_seconds, looping, for face_anim_duration
     # seconds (subfolder turn/ holding turn1.png, turn2.png, turn3.png ->
-    # command "turn"). "clear" stops both.
+    # command "turn"). A combo.json "duration" gives a base pose its own
+    # default hold. "clear" stops both.
     "face_mood_dir": "",
     "face_anim_frame_seconds": 0.75,
     "face_anim_duration": 30.0,
@@ -127,13 +151,19 @@ DEFAULT_CONFIG = {
     # "follow" -> he only tracks the person with his eyes/head; nothing is
     #             spoken and the voice is never touched.
     # Eyes/head follow in both modes. Also switchable from the Detector
-    # menu; the menu writes the chosen value back here.
+    # menu; the menu writes the chosen value back here. The detector now
+    # also publishes the recognized face name when profiles are enrolled.
     "person_mode": "wake",
     # Master switch for the OpenCV person detector process, written by
     # the Detector menu checkbutton. Off frees ~1.5 CPU cores (the
     # detector is the heaviest thing on this box) but stops gaze/wake
     # — read at boot by ManagerPlugin, not just at toggle time.
     "person_detector_enabled": True,
+    # When the detector sees a face with no enrolled profile, Adam asks
+    # who it is and then captures 20 face samples plus three voice clips.
+    # Existing face or voice names are never overwritten. Set false to
+    # keep the detector silent about unknown faces.
+    "auto_enroll_unknown": True,
     # Rolling context window: keep at most the last N messages / chars
     # when sending to the LLM. The full history stays in memory and on
     # disk so the user can scroll back; only the slice sent over the
@@ -158,9 +188,27 @@ DEFAULT_CONFIG = {
     # then it is set in Settings or with "/whoami <name>".
     "boundary_user": "",
     "boundary_require_identity": True,
-    # Face recognition (the Xeon server). "" = off, which is the current
-    # state: Sepian asks "/whoami <name>" instead. Point this at the
-    # recognizer when the server is back, e.g. "http://127.0.0.1:8080".
+    # Face identity. The local person detector publishes the recognized
+    # name in sepian_person_signal; enroll people with:
+    #   python plugins/person_detector.py --enroll David
+    # The local provider is safe with no profiles: it returns None, so the
+    # typed boundary_user / "/whoami" fallback still applies.
+    "boundary_local_face_enabled": True,
+    "boundary_face_signal_file":
+        "/home/davel/Sepian-Unified-Workspace/sepian_person_signal",
+    # Ignore a detector signal older than this. The detector rewrites it
+    # every frame, so two seconds is generous without keeping a departed
+    # person's identity latched onto the next turn.
+    "boundary_face_max_age_s": 2.0,
+    # When a voice is recognized, a face recognized recently can corroborate
+    # that identity. A matching face upgrades a tentative voice match to
+    # high; a mismatch never changes the speaker (the face may belong to
+    # someone else in frame). This window is deliberately wider than the
+    # live-face freshness check above.
+    "boundary_face_witness_s": 10.0,
+    # Optional remote recognizer (the old Xeon service). When non-empty it
+    # takes precedence over the local detector. Point it at a service that
+    # answers GET {url}/identify?camera=0 with {"name": "david"}.
     "boundary_face_url": "",
     "boundary_face_camera": 0,
     # ----- Supervisor (Actonmyown.md): the meta-cognitive layer -----
@@ -179,6 +227,10 @@ DEFAULT_CONFIG = {
     # tag (e.g. gemma3:27b) would keep the dossier on the machine, but
     # only on a box with the memory to hold it.
     "supervisor_model": "gemma4:cloud",
+    # The supervisor's own operating brief, separate from Adam's notebook.
+    # Blank = docs/supervisor_notebook.md under the workspace. Its "Do Not
+    # Forget" section is injected into every supervisor prompt.
+    "supervisor_notebook_path": "",
     # Where it is served. Blank = the embeddings machine (embeddings_url),
     # then server_url. The embedding host is the machine whose Ollama this
     # install already reaches and where a cloud tag is signed in; the box
@@ -198,6 +250,16 @@ DEFAULT_CONFIG = {
     "supervisor_timeout_s": 90,
     # Hard cap per session; the next user turn re-arms it.
     "supervisor_max_per_session": 4,
+    # If the Supervisor's own endpoint is rate-limited or temporarily
+    # down, try the main chat model instead. Blank fallback values reuse
+    # server_url/model/server_type. The primary is benched briefly after
+    # a 429 so ambient turns do not retry a limited key every time.
+    "supervisor_fallback_enabled": True,
+    "supervisor_fallback_url": "",
+    "supervisor_fallback_model": "",
+    "supervisor_fallback_server_type": "",
+    "supervisor_rate_limit_cooldown_s": 300,
+    "supervisor_failure_cooldown_s": 60,
     # When it does decide to speak, how often Adam actually takes the
     # floor instead of only leaving a note. The odds are drawn once per
     # accepted whisper, uniformly between these two, so he is sometimes
@@ -205,6 +267,22 @@ DEFAULT_CONFIG = {
     # 1.0 to make every accepted whisper a spoken turn.
     "supervisor_speak_chance_min": 0.25,
     "supervisor_speak_chance_max": 1.0,
+    # Map every utterance and let the Supervisor decide whether an ambient
+    # voice turn is addressed to Adam. This applies only in conversation
+    # mode (or a live call): typed, push-to-talk, and wake-word commands are
+    # always direct. When the judgement is unavailable, a named Adam still
+    # gets through, and a plainly assistant-directed request or a short
+    # follow-up after Adam is answered by a conservative local fallback.
+    "supervisor_conversation_enabled": True,
+    # Short budget for the addressee check; the background whisper loop keeps
+    # its own 90 s budget. A slow decision must not freeze the room.
+    "supervisor_conversation_timeout_s": 8,
+    # The model returns a contextual probability (0..1) that the latest
+    # ambient turn was meant for Adam. This is the deterministic boundary
+    # between "probably for Adam" and "probably not".
+    "supervisor_conversation_threshold": 0.45,
+    # Rolling map size. Enough to follow a thread, not a transcript archive.
+    "supervisor_conversation_turns": 12,
     # ----- Messenger video calls (VideoCallPlugin) -----
     # True = Adam picks up an incoming Messenger call by himself; the
     # caller still only ever sees the virtual camera, never the real
@@ -241,12 +319,15 @@ DEFAULT_CONFIG = {
     "log_max_days": 0,
     # Whether to record every turn to the chat log.
     "log_enabled": True,
-
-    # Ambient speech heard but judged not addressed to Adam. It is kept out
-    # of the chat log so ordinary recall never treats it as conversation.
+    # Ambient speech the Conversation Supervisor heard but decided was not
+    # addressed to Adam. These turns are deliberately NOT in the chat log;
+    # they are kept in a separate journal so a dream replay can revisit
+    # them without ordinary recall treating them as conversation. The
+    # default directory is docs/ambient_journal/.
     "ambient_journal_enabled": True,
     "ambient_journal_dir": "",
-    # Days before an unused journal day is deleted. Zero keeps every day.
+    # Days before an unused journal day is deleted. Zero keeps every day;
+    # pruning runs when the app starts and whenever retention is saved.
     "ambient_journal_retention_days": 30,
     # Override locations (blank = use defaults under the workspace).
     "notebook_path": "",

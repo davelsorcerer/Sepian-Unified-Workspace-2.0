@@ -36,7 +36,8 @@ from sepian_app_voice import AppVoice
 from sepian_audio import _safe_enumerate_microphones
 from sepian_defaults import DEFAULT_CONFIG
 from sepian_env import (BASE_DIR, PIL_AVAILABLE, WHISPER_AVAILABLE, XENON_URL,
-                        Image, whisper)
+                        Image, load_whisper_model, resolve_whisper_device,
+                        whisper, whisper_fp16)
 from sepian_head import _natural_key
 from sepian_tts import text_to_viseme_sequence
 import stt_utils
@@ -241,6 +242,8 @@ class _ChatSink:
                 app._display_terminal(line)
         elif tag == "thinking":
             app._display_thinking_chunk(chunk)
+        elif tag == "internal":
+            app._display_internal_chunk(chunk)
         elif tag == "user":
             app._add_item("User", chunk.strip(), "user")
         elif tag == "system":
@@ -425,23 +428,45 @@ FACE_ASSET_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
 class FaceAssets:
     """The same art VisualHead loads, offered to the browser.
 
-    Every FireSepianHead file is a full 1380x752 frame that shares one
-    canvas, and VisualHead simply composites each overlay over base.png.
-    A browser can do the identical thing by stacking the raw PNGs at
-    (0,0), so nothing has to be composited or re-encoded server-side —
-    the page shows the real character, not a stand-in drawing.
+    The web character can be either the wide FireSepianHead set or the
+    portrait AdamBody set. Each file is a full frame that shares one
+    canvas, and the browser stacks the raw PNGs at (0,0), so nothing has
+    to be composited or re-encoded server-side — the page shows the real
+    character, not a stand-in drawing.
+
+    AdamBody/base.png is preferred when that folder exists. If it is
+    missing, the first compatible baseN.png is promoted to the primary
+    body, so overlays still have a canvas to sit on. Overlay art whose
+    aspect ratio does not match the body is ignored, so the old wide head
+    frames cannot accidentally paint over the portrait body.
     """
 
+    # New portrait mouths are preferred; the old FireSepianHead names remain
+    # as fallbacks so replacing the body art does not silently kill lip sync.
     VISEME_ASSETS = {
-        "AEI": "aei.png", "O": "o.png", "U": "uhu.png", "E": "ee.png",
-        "F": "fv.png", "K": "dgknstxyz.png", "L": "l.png",
-        "M": "bmp.png", "S": "dgknstxyz.png", "SH": "chjsh.png",
-        "TH": "th.png", "R": "r.png",
+        "AEI": ("mouth-open.png", "aei.png"),
+        "O": ("mouth-round.png", "o.png"),
+        "U": ("mouth-funnel.png", "uhu.png"),
+        "E": ("mouth-wide.png", "ee.png"),
+        "F": ("mouth-fv.png", "fv.png"),
+        "K": ("mouth-kg.png", "dgknstxyz.png"),
+        "L": ("mouth-l.png", "l.png"),
+        "M": ("mouth-closed.png", "bmp.png"),
+        "S": ("mouth-kg.png", "dgknstxyz.png"),
+        "SH": ("mouth-funnel.png", "chjsh.png"),
+        "TH": ("mouth-open.png", "th.png"),
+        "R": ("mouth-round.png", "r.png"),
     }
+    # The middle detector zones move only the eyes. The far zones use a
+    # turned head on its own layer above the centered mouth art. `center`
+    # needs no overlay because the base art already faces forward.
     GAZE_ASSETS = {
-        "left": "lookleft.png", "middleleft": "lookleft.png",
-        "center": "base.png", "middleright": "lookright.png",
-        "right": "lookright.png",
+        "middleleft": "eyes_left.png",
+        "middleright": "eyes_right.png",
+    }
+    HEAD_ASSETS = {
+        "left": "turn_left.png",
+        "right": "turn_right.png",
     }
 
     def __init__(self, base_dir, cfg=None, generation=0):
@@ -450,7 +475,14 @@ class FaceAssets:
         # key counter restarts at a1, so without this a reload would hand
         # out a link that still resolves to the previous picture.
         self.generation = int(generation or 0)
-        self.dir = os.path.join(base_dir, "FireSepianHead")
+        body_cfg = str(self.cfg.get("face_body_dir") or "").strip()
+        if body_cfg:
+            self.dir = (body_cfg if os.path.isabs(body_cfg)
+                        else os.path.join(base_dir, body_cfg))
+        else:
+            preferred = os.path.join(base_dir, "AdamBody")
+            self.dir = (preferred if os.path.isdir(preferred)
+                        else os.path.join(base_dir, "FireSepianHead"))
         if not os.path.isdir(self.dir):
             self.dir = os.path.join(base_dir, "AdamLegionApple")
         mood_cfg = str(self.cfg.get("face_mood_dir") or "").strip()
@@ -458,6 +490,7 @@ class FaceAssets:
         self._files = {}
         self._by_path = {}
         self._counter = 0
+        self._base_size = None
         # Source art is 1380x752 RGBA (~1.8 MB a frame). The page draws it
         # at a few hundred pixels, so frames are scaled once and kept,
         # otherwise a 12-frame animation would ship ~30 MB over the wire.
@@ -471,7 +504,15 @@ class FaceAssets:
             key = f"a{self._counter}"
             self._files[key] = path
             self._by_path[path] = key
-        return (f"/api/face/asset?k={key}&w=880&v={self.generation}")
+        # A replaced base keeps the same filename and key. Include its
+        # mtime/size so a browser cannot reuse the previous image after a
+        # server restart with generation=0.
+        try:
+            stat = os.stat(path)
+            stamp = f"{stat.st_mtime_ns}-{stat.st_size}"
+        except OSError:
+            stamp = "0-0"
+        return (f"/api/face/asset?k={key}&w=880&v={self.generation}-{stamp}")
 
     @staticmethod
     def _images(folder):
@@ -488,14 +529,69 @@ class FaceAssets:
         path = os.path.join(self.dir, name)
         return path if os.path.isfile(path) else ""
 
+    def _compatible(self, path):
+        """True when an overlay shares the body's aspect ratio.
+
+        The Tk head and the portrait web body are different art boards;
+        stacking a wide head frame over a tall body looks like a second
+        character. A missing/odd image is skipped rather than guessed at.
+        """
+        if not self._base_size:
+            return True
+        try:
+            with Image.open(path) as im:
+                width, height = im.size
+            base_w, base_h = self._base_size
+            return (height > 0 and base_h > 0 and
+                    abs(width / height - base_w / base_h) <= 0.02)
+        except Exception:
+            return False
+
     def _build(self):
-        manifest = {"base": {}, "gaze": {}, "visemes": {}, "turn": {},
-                    "moods": {}, "anims": {}, "blink": "", "size": [1380, 752],
-                    "dir": os.path.basename(self.dir)}
-        base_path = self._here("base.png")
-        if not base_path:
+        manifest = {"base": {}, "base_variants": [], "gaze": {}, "head": {},
+                    "visemes": {}, "turn": {}, "moods": {}, "anims": {},
+                    "base_anims": [], "combo_bases": {},
+                    "combo_durations": {}, "combo_viseme_offsets": {},
+                    "combo_stills": [], "combo_once": [], "blink": "",
+                    "teleport": [],
+                    "size": [1380, 752], "dir": os.path.basename(self.dir)}
+        # base.png is the preferred resting body, but it is optional. If it
+        # is absent, promote base1.png/base2.png so the portrait still has
+        # a base for overlays instead of an empty manifest.
+        base_files = []
+        for path in self._images(self.dir):
+            stem = os.path.splitext(os.path.basename(path))[0]
+            if stem.lower() == "base" or (
+                    stem.lower().startswith("base") and stem[4:].isdigit()):
+                base_files.append(path)
+        if not base_files:
             return manifest
+        base_path = next(
+            (p for p in base_files
+             if os.path.splitext(os.path.basename(p))[0].lower() == "base"),
+            base_files[0])
+        try:
+            with Image.open(base_path) as im:
+                manifest["size"] = list(im.size)
+                self._base_size = tuple(im.size)
+        except Exception:
+            self._base_size = None
         manifest["base"]["center"] = self._url(base_path)
+        # Every other full-body frame with the primary's art board is an
+        # alternate resting body; the browser swaps among them by turn.
+        base_variants = [manifest["base"]["center"]]
+        for path in base_files:
+            if os.path.normpath(path) == os.path.normpath(base_path):
+                continue
+            if self._compatible(path):
+                base_variants.append(self._url(path))
+        manifest["base_variants"] = base_variants
+        # Full-frame teleport bodies use the same canvas but are not resting
+        # variants; the stage plays them only during a room change.
+        for name in ("teleportA.png", "teleport.png"):
+            path = self._here(name)
+            if path and self._compatible(path):
+                manifest["teleport"].append(self._url(path))
         for variant, name in (("left", "lookleft.png"),
                               ("right", "lookright.png")):
             path = self._here(name)
@@ -505,10 +601,16 @@ class FaceAssets:
             path = self._here(name)
             if path:
                 manifest["gaze"][gaze] = self._url(path)
-        for viseme, name in self.VISEME_ASSETS.items():
+        for gaze, name in self.HEAD_ASSETS.items():
             path = self._here(name)
             if path:
-                manifest["visemes"][viseme] = self._url(path)
+                manifest["head"][gaze] = self._url(path)
+        for viseme, names in self.VISEME_ASSETS.items():
+            for name in names:
+                path = self._here(name)
+                if path:
+                    manifest["visemes"][viseme] = self._url(path)
+                    break
         blink = self._here("eyes_closed.png")
         if blink:
             manifest["blink"] = self._url(blink)
@@ -518,20 +620,82 @@ class FaceAssets:
                 manifest["turn"][str(stage)] = self._url(turn)
         for path in self._images(self.mood_dir):
             stem = os.path.splitext(os.path.basename(path))[0].lower()
+            # The Tk head and the portrait web body use different art
+            # boards. A same-named picture in the active body folder is the
+            # web version of that mood; the legacy picture stays untouched
+            # for the Tk head. `wink` uses this to share one command name.
+            portrait = self._here(f"{stem}.png")
+            if portrait and self._compatible(portrait):
+                path = portrait
+            elif not self._compatible(path):
+                continue
             manifest["moods"][stem] = self._url(path)
         try:
             for entry in sorted(os.listdir(self.mood_dir)):
                 sub = os.path.join(self.mood_dir, entry)
-                if os.path.isdir(sub):
-                    frames = [self._url(p) for p in self._images(sub)]
-                    if frames:
-                        manifest["anims"][entry.lower()] = frames
+                if not os.path.isdir(sub):
+                    continue
+                paths = self._images(sub)
+                combo_path = os.path.join(sub, "combo.json")
+                combo = {}
+                if os.path.isfile(combo_path):
+                    try:
+                        with open(combo_path, "r", encoding="utf-8") as f:
+                            combo = json.load(f)
+                    except (OSError, ValueError):
+                        combo = {}
+                    if not isinstance(combo, dict):
+                        combo = {}
+
+                # A combo can name a full-body base to hold under its
+                # frames. wave/ uses this for the bodywave torso/legs while
+                # the arm frames are painted above it.
+                base_path = ""
+                base_name = str(combo.get("base") or "").strip()
+                if base_name:
+                    candidate = os.path.normpath(os.path.join(sub, base_name))
+                    if (os.path.dirname(candidate) == os.path.normpath(sub)
+                            and os.path.isfile(candidate)
+                            and self._compatible(candidate)):
+                        base_path = candidate
+                if base_path:
+                    paths = [p for p in paths
+                             if os.path.normpath(p) != base_path]
+
+                frames = [self._url(p) for p in paths
+                          if self._compatible(p)]
+                if not frames:
+                    continue
+                key = entry.lower()
+                manifest["anims"][key] = frames
+                if base_path:
+                    manifest["combo_bases"][key] = self._url(base_path)
+                # A combo animation swaps the bottom body frame instead of
+                # floating a second torso over it. The marker keeps the
+                # distinction in the art folder, where the frames live.
+                if os.path.isfile(combo_path):
+                    manifest["base_anims"].append(key)
+                    duration = combo.get("duration")
+                    if duration not in (None, ""):
+                        try:
+                            seconds = float(duration)
+                        except (TypeError, ValueError):
+                            seconds = 0.0
+                        if seconds > 0:
+                            manifest["combo_durations"][key] = seconds
+                    offset = combo.get("viseme_offset")
+                    if isinstance(offset, (list, tuple)) and len(offset) >= 2:
+                        try:
+                            dx, dy = float(offset[0]), float(offset[1])
+                        except (TypeError, ValueError):
+                            pass
+                        else:
+                            manifest["combo_viseme_offsets"][key] = [dx, dy]
+                    if combo.get("still"):
+                        manifest["combo_stills"].append(key)
+                    if combo.get("once"):
+                        manifest["combo_once"].append(key)
         except OSError:
-            pass
-        try:
-            with Image.open(base_path) as im:
-                manifest["size"] = list(im.size)
-        except Exception:
             pass
         return manifest
 
@@ -607,6 +771,9 @@ class WebHead:
         self.gaze = "center"
         self._mood = None
         self._mood_until = None
+        self._anim = None
+        self._anim_until = None
+        self.face_assets = None
         self._tts_text = ""
         self._lip_until = 0.0
         self._lip_active = False
@@ -633,6 +800,9 @@ class WebHead:
         if not name:
             return False
         key = str(name).strip().lower()
+        assets = getattr(self, "face_assets", None)
+        if assets is not None and key not in (assets.manifest.get("moods") or {}):
+            return False
         try:
             dur = float(duration) if duration not in (None, "") else 0.0
         except (TypeError, ValueError):
@@ -640,6 +810,8 @@ class WebHead:
         with self._lock:
             self._mood = key
             self._mood_until = (time.time() + dur) if dur > 0 else None
+            self._anim = None
+            self._anim_until = None
         print(f"[HEAD] Mood: {key}", flush=True)
         self.publish(force=True)
         return True
@@ -649,6 +821,58 @@ class WebHead:
             self._mood = None
             self._mood_until = None
         self.publish(force=True)
+
+    def set_anim(self, name, duration=None):
+        """Play a folder sequence.
+
+        A base combo (a folder carrying combo.json) replaces or overlays
+        the body frame, so it defaults to one short run rather than a 30 s
+        overlay loop.
+        An ordinary overlay animation keeps the old 30 s default.
+        """
+        if not name:
+            return False
+        key = str(name).strip().rstrip("/").lower()
+        assets = getattr(self, "face_assets", None)
+        anims = (assets.manifest.get("anims") or {}) if assets else {}
+        if assets is not None and key not in anims:
+            return False
+        try:
+            dur = float(duration) if duration not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            dur = 0.0
+        base_anims = (assets.manifest.get("base_anims") or []) if assets else []
+        combo_durations = ((assets.manifest.get("combo_durations") or {})
+                           if assets else {})
+        if dur <= 0:
+            default = combo_durations.get(key)
+            if default in (None, ""):
+                default = 3.0 if key in base_anims else 30.0
+            dur = float(default)
+        with self._lock:
+            self._anim = key
+            self._anim_until = time.time() + dur
+            self._mood = None
+            self._mood_until = None
+        print(f"[HEAD] Animation: {key} ({dur:.1f}s)", flush=True)
+        self.publish(force=True)
+        return True
+
+    def clear_anim(self):
+        with self._lock:
+            self._anim = None
+            self._anim_until = None
+        self.publish(force=True)
+
+    def anim_key_now(self, now=None):
+        with self._lock:
+            key, until = self._anim, self._anim_until
+        if key is None:
+            return None
+        if until is not None and (now if now is not None else time.time()) >= until:
+            self.clear_anim()
+            return None
+        return key
 
     def mood_key_now(self, now=None):
         with self._lock:
@@ -661,13 +885,26 @@ class WebHead:
         return key
 
     def mood_names(self):
-        return []
+        assets = getattr(self, "face_assets", None)
+        if assets is None:
+            return []
+        return sorted((assets.manifest.get("moods") or {}).keys())
 
     def anim_names(self):
-        return []
+        assets = getattr(self, "face_assets", None)
+        if assets is None:
+            return []
+        return sorted((assets.manifest.get("anims") or {}).keys())
 
     def anim_state(self, now=None):
-        return None
+        return self.anim_key_now(now)
+
+    def anim_frame_count(self, name):
+        assets = getattr(self, "face_assets", None)
+        if assets is None:
+            return 0
+        key = str(name or "").strip().rstrip("/").lower()
+        return len((assets.manifest.get("anims") or {}).get(key) or [])
 
     def set_tts_text(self, text):
         with self._lock:
@@ -743,12 +980,14 @@ class WebHead:
         with self._lock:
             speaking = self.state == "SPEAKING" or now < self._lip_until
             mood = self.mood_key_now(now)
+            anim = self.anim_key_now(now)
             viseme = self._current_viseme(now)
             tool_wait = self._tool_wait
             snap = {
                 "state": self.state,
                 "gaze": self.gaze,
                 "mood": mood,
+                "anim": anim,
                 "speaking": bool(speaking),
                 "viseme": viseme,
                 "tool_wait": bool(tool_wait),
@@ -828,8 +1067,8 @@ SETTINGS_GROUPS = [
     {
         "title": "Identity and Boundary Layer",
         "keys": ["boundary_enabled", "boundary_user",
-                 "boundary_require_identity", "boundary_face_url",
-                 "boundary_face_camera"],
+                 "boundary_require_identity", "boundary_local_face_enabled",
+                 "boundary_face_url", "boundary_face_camera"],
         "help": "Sepian answers people it knows. With 'Require a name' on, an "
                 "unidentified speaker is asked who they are instead of "
                 "getting an answer.",
@@ -858,7 +1097,7 @@ SETTINGS_SELECTS = {
     "server_type": ["ollama", "openai"],
     "tts_backend": ["auto", "paplay", "aplay", "ffplay", "mpg123",
                     "pico2wave"],
-    "whisper_device": ["cpu", "cuda", "cuda:0"],
+    "whisper_device": ["auto", "cpu", "cuda", "cuda:0"],
     "person_mode": ["wake", "follow"],
     "wake_mode": ["acknowledge", "command", "conversation"],
     "wake_ack_tone": ["off", "chime", "soft", "bright"],
@@ -888,17 +1127,20 @@ def _shared_whisper_model(cfg):
     if not WHISPER_AVAILABLE or whisper is None:
         return None
     name = str(cfg.get("whisper_model", "base") or "base")
-    device = str(cfg.get("whisper_device", "cpu") or "cpu")
+    device = resolve_whisper_device(cfg.get("whisper_device", "auto"))
     key = (name, device)
     with _STT_LOCK:
         if _STT_MODEL is not None and _STT_MODEL_KEY == key:
             return _STT_MODEL
         try:
-            model = whisper.load_model(name, device=device)
+            model, actual_device = load_whisper_model(name, device)
         except Exception as e:
             print(f"[WEB] whisper load failed: {e}", flush=True)
             return None
         _STT_MODEL, _STT_MODEL_KEY = model, key
+        if actual_device != device:
+            print(f"[WEB] whisper using {actual_device} "
+                  f"(requested {device})", flush=True)
         return model
 
 
@@ -964,7 +1206,8 @@ def transcribe_audio_bytes(data, cfg, voice_manager=None, timeout=45):
             return {"ok": False, "error": "speech recognition is not loaded"}
 
         try:
-            result = model.transcribe(wav, fp16=False, language="en")
+            result = model.transcribe(wav, fp16=whisper_fp16(model),
+                                      language="en")
         except Exception as e:
             return {"ok": False, "error": f"transcription failed: {e}"}
         text = str(result.get("text", "") or "").strip()
@@ -979,7 +1222,17 @@ def transcribe_audio_bytes(data, cfg, voice_manager=None, timeout=45):
                                  f"({mean_db:.0f} dB) — the microphone was "
                                  "muted, or another app is holding it"}
             return {"ok": False, "error": "nothing was recognised in that clip"}
-        return {"ok": True, "text": text}
+        # Use the same lazy speaker model as the hardware microphone while
+        # the decoded WAV is still on disk. A failure here is not a failed
+        # voice command; it only means this turn has no known speaker.
+        speaker = None
+        try:
+            identify = getattr(voice_manager, "identify_wav", None)
+            if identify is not None:
+                speaker = identify(wav)
+        except Exception as e:
+            print(f"[WEB] speaker ID unavailable: {e}", flush=True)
+        return {"ok": True, "text": text, "speaker": speaker}
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "decoding the recording timed out"}
     except Exception as e:
@@ -1086,6 +1339,7 @@ class WebBridge:
         except Exception as e:
             print(f"[WEB] face art unavailable: {e}", flush=True)
             self.face_assets = None
+        self.head.face_assets = self.face_assets
         self._refresh_pending_badge()
         self.publish({"type": "flags", "flags": self._web_flags()})
 
@@ -1105,6 +1359,13 @@ class WebBridge:
             print(f"[WEB] face art reload failed: {e}", flush=True)
             return {"ok": False, "error": str(e)}
         self.face_assets = assets
+        self.head.face_assets = assets
+        # The system prompt lists FaceMoodPlugin's current commands. Rebuild
+        # it here so a newly copied picture is callable immediately, not
+        # only after the next restart.
+        rebuild_prompt = getattr(self, "_rebuild_system_prompt", None)
+        if callable(rebuild_prompt):
+            rebuild_prompt()
         manifest = assets.manifest
         moods = len(manifest.get("moods") or {})
         anims = manifest.get("anims") or {}
@@ -1143,6 +1404,7 @@ class WebBridge:
         return {
             "terminal_chat": bool(self.terminal_chat),
             "barge_mode": bool(self.barge_mode),
+            "barge_in_enabled": bool(self.cfg.get("barge_in_enabled", False)),
             "dev_mode": bool(self.cfg.get("dev_mode_enabled", False)),
             "person_detector": bool(self.cfg.get("person_detector_enabled", True)),
             "person_mode": str(self.cfg.get("person_mode", "wake")),
@@ -1218,6 +1480,7 @@ class WebBridge:
         if buffered and not self._shutting_down:
             self._stream(buffered, "ai", "Sepian")
         self._flush_thinking()
+        self._flush_internal()
 
     def _display_thinking_chunk(self, text):
         if self._shutting_down:
@@ -1231,6 +1494,19 @@ class WebBridge:
         self._thinking_flush_id = None
         if buffered and not self._shutting_down:
             self._stream(buffered, "thinking", "Thinking")
+
+    def _display_internal_chunk(self, text):
+        if self._shutting_down:
+            return
+        self._internal_buffer = (getattr(self, "_internal_buffer", "") or "") + (text or "")
+        self._flush_internal()
+
+    def _flush_internal(self):
+        buffered = (getattr(self, "_internal_buffer", "") or "").strip()
+        self._internal_buffer = ""
+        self._internal_flush_id = None
+        if buffered and not self._shutting_down:
+            self._stream(buffered, "internal", "Internal")
 
     def _display_terminal(self, line):
         if self._shutting_down:
@@ -1250,6 +1526,38 @@ class WebBridge:
             except Exception as e:
                 print(f"[WEB] thumbnail failed: {e}", flush=True)
         self._add_item("User", text or "(image attached)", "user", **extra)
+
+    def _show_generated_image(self, path, prompt="", edited=False, caption=""):
+        """Put a plugin-generated, camera, or locally edited image in chat.
+
+        `buildItem` already knows how to render an `img` field. The extra
+        `img_large` flag lets generated art use more of the panel than a
+        normal attachment thumbnail. Camera snapshots pass an explicit
+        caption so they are not labelled as generated art.
+        """
+        if self._shutting_down:
+            return
+        prefix = "Edited image: " if edited else "Generated image: "
+        label = (str(caption).strip()[:240] if caption else
+                 (prefix + str(prompt).strip()[:240]
+                  if prompt else ("Edited image" if edited else "Generated image")))
+        if not PIL_AVAILABLE:
+            self._add_item("Adam", f"{label} (saved at {path})", "system")
+            return
+        try:
+            with Image.open(path) as source:
+                source.load()
+                thumb = source.copy()
+            thumb.thumbnail((720, 720))
+            buf = io.BytesIO()
+            thumb.convert("RGB").save(buf, format="JPEG", quality=88)
+            data_uri = ("data:image/jpeg;base64,"
+                        + base64.b64encode(buf.getvalue()).decode("ascii"))
+            self._add_item("Adam", label, "ai", img=data_uri,
+                           img_large=True, image_path=path)
+        except Exception as e:
+            print(f"[WEB] generated image display failed: {e}", flush=True)
+            self._add_item("Adam", f"{label} (saved at {path})", "system")
 
     def _set_status(self, text):
         if self._shutting_down:
@@ -1373,8 +1681,22 @@ class WebBridge:
             body = " ".join(argv) if argv else p.get("cmd", "")
         elif kind == "snapshot_restore":
             body = "\n".join(p.get("files") or []) or "(empty)"
+        elif kind == "desktop_input":
+            body = p.get("cmd", "")
+        elif kind == "homo_coder":
+            body = "Open this file in HoMo Coder:\n" + str(p.get("path", "?"))
+        elif kind == "homo_vision":
+            body = "Play this media in HoMo Vision:\n" + str(p.get("path", "?"))
+        elif kind == "homo_tunes":
+            track = p.get("track") if isinstance(p.get("track"), dict) else {}
+            label = " — ".join(str(part) for part in (
+                track.get("title"), track.get("artist")) if part)
+            body = "Play this song in HoMo Tunes:\n" + (label or "(unknown track)")
+            if track.get("preview"):
+                body += "\n\nThis is a 30-second iTunes preview."
         dto.update({
             "kind": kind or "dev", "path": p.get("path", ""),
+            "track": p.get("track") if isinstance(p.get("track"), dict) else {},
             "edit_id": p.get("edit_id", ""),
             "rationale": p.get("rationale", ""),
             "cmd": p.get("cmd", ""), "cwd": p.get("cwd", ""),
@@ -1433,6 +1755,8 @@ class WebBridge:
         return True
 
     def _shell_approval_request(self, payload):
+        # Desktop input uses the browser's generic approval dialog, not the
+        # sticky shell path: every pointer or key action needs fresh consent.
         owner = "shell" if payload.get("kind") == "shell_command" else "dev"
         return self._web_approval(payload, owner)
 
@@ -1645,6 +1969,7 @@ class WebBridge:
         self._chat_image_refs = []
         self._pending_image = None
         self._pending_files = []
+        self._last_user_image_b64 = None
         self._save_chat_history()
         self.publish({"type": "clear"})
         self.publish({"type": "attachments", "attachments": []})
@@ -1984,6 +2309,28 @@ class WebBridge:
         except Exception:
             pass
         self.barge_mode = bool(self.cfg.get("barge_mode", self.barge_mode))
+        barge_in = bool(self.cfg.get("barge_in_enabled", False))
+        # apply_settings used to update only self.barge_mode; the live
+        # VoiceManager and AecVadPlugin kept their old flags, so turning
+        # Barge off in Settings left the wake worker armed. Push both
+        # switches to both consumers, and update the toolbar label.
+        try:
+            if getattr(self, "voice", None) is not None:
+                self.voice.barge_mode = self.barge_mode
+                self.voice._barge_in_enabled = barge_in
+            _pm = getattr(self, "plugin_manager", None)
+            _aec = _pm.get_plugin("AecVadPlugin") if _pm is not None else None
+            if _aec is not None:
+                _aec.barge_wake_check = self.barge_mode and barge_in
+            _barge_on = self.barge_mode and barge_in
+            self._barge_mode_btn.config(
+                text="Barge: " + ("On" if _barge_on else "Off"),
+                state=("normal" if barge_in else "disabled"))
+        except Exception as e:
+            print(f"[WEB] barge settings apply failed: {e}", flush=True)
+        print(f"[Sepian] Barge mode {'enabled' if self.barge_mode else 'disabled'} "
+              f"(settings; barge-in {'enabled' if barge_in else 'disabled'})",
+              flush=True)
         self.terminal_chat = bool(self.cfg.get("terminal_chat", self.terminal_chat))
         self.publish({"type": "flags", "flags": self._web_flags()})
         self.publish({"type": "settings_saved",
@@ -1992,26 +2339,35 @@ class WebBridge:
         return {"ok": True}
 
     # ---- voice input from the browser ------------------------------------
-    def transcribe_voice(self, data):
+    def transcribe_voice(self, data, direct=True):
         """A clip recorded in the page becomes a spoken turn.
 
         It goes through `_on_command`, the same entry point the wake-word
         listener uses, so the boundary gate, the transcript, the peer relay
-        and the reply path are identical to real speech.
+        and the reply path are identical to real speech. ``direct=False``
+        is the continuous phone-conversation mode: the Conversation
+        Supervisor decides whether the utterance was addressed to Adam.
         """
         if getattr(self, "_shutting_down", False):
             return {"ok": False, "error": "shutting down"}
         if self._turn_active:
             return {"ok": False,
                     "error": "a reply is still running — wait for it to finish"}
-        print(f"[WEB] voice clip: {len(data)} bytes", flush=True)
+        label = "push-to-talk" if direct else "conversation"
+        print(f"[WEB] voice clip ({label}): {len(data)} bytes", flush=True)
         result = transcribe_audio_bytes(
             data, self.cfg, getattr(self, "voice", None))
+        result["direct"] = bool(direct)
         if result.get("ok"):
-            print(f"[WEB] voice: {result['text'][:90]!r}", flush=True)
-            self._after(0, self._on_command, result["text"])
+            print(f"[WEB] voice ({label}): {result['text'][:90]!r}",
+                  flush=True)
+            # Pass an empty dict on no match, not None: None means "use the
+            # hardware result" to _on_command, which would be stale here.
+            self._after(0, self._on_command, result["text"],
+                        result.get("speaker") or {}, direct)
         else:
-            print(f"[WEB] voice failed: {result.get('error')}", flush=True)
+            print(f"[WEB] voice failed ({label}): {result.get('error')}",
+                  flush=True)
         return result
 
     def _show_settings(self):
@@ -2058,7 +2414,8 @@ class WebBridge:
             return
         url = self.server_url
         try:
-            ok, msg = test_server_connection(url, self.server_type)
+            ok, msg = test_server_connection(
+                url, self.server_type, options=self.cfg)
         except Exception as e:
             ok, msg = False, str(e)
         if ok:
@@ -2086,7 +2443,8 @@ class WebBridge:
 
     def setup_test(self, url, server_type):
         try:
-            ok, msg = test_server_connection(url, server_type)
+            ok, msg = test_server_connection(
+                url, server_type, options=self.cfg)
         except Exception as e:
             ok, msg = False, str(e)
         return {"ok": bool(ok), "message": str(msg)}
@@ -2240,6 +2598,9 @@ class SepianWebApp(WebBridge, AppApproval, AppVoice, AppLLM, AppConsole,
     """`SepianApp` with a browser instead of Tk for a view."""
 
     def __init__(self, hub):
+        # Plugins check this before installing Tk menus or Tk timers; WebRoot
+        # has neither, and retrying a missing menubar would spin the scheduler.
+        self.web_ui = True
         self._web_init(hub)
         self.root = WebRoot()
         AppCore.__init__(self, self.root)

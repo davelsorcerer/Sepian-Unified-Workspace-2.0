@@ -52,6 +52,8 @@ class Voice:
         self.config = {"wake_word": "adam"}
         self.transcript = ""
         self.events = []
+        self._barge_in_enabled = True
+        self.barge_mode = True
         self._call = self._dispatch
 
     def _dispatch(self, name, *a):
@@ -86,9 +88,12 @@ def plugin():
 LOUD = (np.ones(32000, dtype=np.int16) * 9000).tobytes()
 
 
-def run(spoken_text, transcript, tts_active=True):
+def run(spoken_text, transcript, tts_active=True, barge_in=True,
+        barge_mode=True):
     v = Voice()
     v.transcript = transcript
+    v._barge_in_enabled = barge_in
+    v.barge_mode = barge_mode
     if tts_active:
         v._tts_active.set()
     p = plugin()
@@ -120,7 +125,16 @@ check("no wake event for our own echo", "on_wake_word" not in v.events)
 v = run("as i told adam yesterday", "so i told adam yesterday")
 check("echo of a name inside our reply is ignored", v.tts.stopped == 0)
 
-# ---- 3. ordinary speech must never stop anything ------------------------
+# ---- 3. either live switch off disables wake barge ----------------------
+v = run("unrelated reply", "adam stop", barge_in=False)
+check("barge-in setting off blocks wake barge", v.tts.stopped == 0,
+      f"stopped={v.tts.stopped}")
+
+v = run("unrelated reply", "adam stop", barge_mode=False)
+check("barge mode off blocks wake barge", v.tts.stopped == 0,
+      f"stopped={v.tts.stopped}")
+
+# ---- 4. ordinary speech must never stop anything ------------------------
 for spoken, tr in [
     ("here is a long answer about many things", "the answer is four"),
     ("i appreciate that david", "sure one moment please"),
