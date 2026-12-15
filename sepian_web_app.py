@@ -877,19 +877,19 @@ class WebHead:
 
     # -- state the app sets --------------------------------------------------
     def set_state(self, state):
+        # THINKING is also set when the model is asked again after a tool
+        # round. Do not drop the face here: a FaceMoodPlugin call made in
+        # that round must stay on screen. A new user turn clears it through
+        # SepianApp._begin_user_turn -> reset_face_actions().
         with self._lock:
             self.state = state or "IDLE"
-            thinking = self.state == "THINKING"
-        if thinking:
-            # A new turn starts: stop the last turn's chain, keep the kit.
-            self.reset_face_actions()
-        else:
-            self.publish(force=True)
+        self.publish(force=True)
 
     def reset_face_actions(self):
         """Stop the current face action and drop the waiting chain.
 
-        The clothes stay on: this only ends expressions and actions.
+        Called at the start of a new user turn. The clothes stay on: this
+        only ends expressions and actions.
         """
         with self._lock:
             self._queue.clear()
@@ -924,6 +924,10 @@ class WebHead:
             self._mood_until = time.time() + dur
             self._anim = None
             self._anim_until = None
+            # Last call wins: this face replaces a stage face on Adam,
+            # so the browser does not keep painting the older one over it.
+            self._feel.pop("adam", None)
+            self._feel_until.pop("adam", None)
         print(f"[HEAD] Mood: {key}", flush=True)
         self.publish(force=True)
         return True
@@ -976,6 +980,9 @@ class WebHead:
                 self._worn_anim = None
             self._mood = None
             self._mood_until = None
+            # Last call wins: this face replaces a stage face on Adam.
+            self._feel.pop("adam", None)
+            self._feel_until.pop("adam", None)
         print(f"[HEAD] Animation: {key} ({'held' if hold else '%.1fs' % dur})",
               flush=True)
         self.publish(force=True)
@@ -1254,6 +1261,14 @@ class WebHead:
             else:
                 self._feel[key] = name
                 self._feel_until[key] = self._until(duration)
+                if key == "adam":
+                    # Last call wins: the stage face replaces a running
+                    # FaceMoodPlugin face on Adam.
+                    self._mood = None
+                    self._mood_until = None
+                    self._anim = None
+                    self._anim_until = None
+                    self._queue.clear()
         print(f"[HEAD] Face: {key} {name or 'rest'}", flush=True)
         self.publish(force=True)
         return dict(self._feel)

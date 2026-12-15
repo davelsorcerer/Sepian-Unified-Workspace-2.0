@@ -604,7 +604,9 @@ _send (4212)
 - **Sequences.** `sequence` (alias `chain`) takes `faces`, `wear` and
   `take_off` in one call. `WebHead.play_sequence` queues the faces and
   starts the next when the current one ends; a new sequence replaces any
-  chain still waiting. `THINKING` at the next turn stops the old chain.
+  chain still waiting. A new user turn (`_begin_user_turn`) stops the old
+  chain through `reset_face_actions()`; a `THINKING` re-query after a
+  tool round keeps the face it just called.
   The overlay items go on at once; `speedo` returns as the body after the
   faces. A worn kit pose comes back after the sequence. `clear` empties
   the queue too. The page only receives the current mood or animation, so
@@ -1964,7 +1966,9 @@ _send (4212)
 - **Sequences.** `sequence` (alias `chain`) takes `faces`, `wear` and
   `take_off` in one call. `WebHead.play_sequence` queues the faces and
   starts the next when the current one ends; a new sequence replaces any
-  chain still waiting. `THINKING` at the next turn stops the old chain.
+  chain still waiting. A new user turn (`_begin_user_turn`) stops the old
+  chain through `reset_face_actions()`; a `THINKING` re-query after a
+  tool round keeps the face it just called.
   The overlay items go on at once; `speedo` returns as the body after the
   faces. A worn kit pose comes back after the sequence. `clear` empties
   the queue too. The page only receives the current mood or animation, so

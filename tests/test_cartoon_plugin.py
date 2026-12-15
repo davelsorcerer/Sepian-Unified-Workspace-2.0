@@ -1288,6 +1288,35 @@ with open(os.path.join(BASE, "sepian_app_llm.py"), encoding="utf-8") as fh:
 check("a silent tool result is not printed in chat",
       'res.get("silent")' in llm_py, "tool result would show the script")
 
+# ---- face calls survive the re-query; the last face call wins ----------
+# A bare FaceMoodPlugin call has no prose, so the model is asked again; the
+# re-query sets THINKING. That must not wipe the face that was just called.
+web = WebHead({}, lambda _event: None)
+web.set_anim("happy", 3)
+web.set_state("THINKING")
+check("a FaceMoodPlugin face survives the THINKING re-query",
+      web.snapshot().get("anim") == "happy",
+      str(web.snapshot().get("anim")))
+web.reset_face_actions()
+snap = web.snapshot()
+check("a new user turn clears the old face action",
+      snap.get("anim") is None and snap.get("mood") is None,
+      str((snap.get("anim"), snap.get("mood"))))
+check("_begin_user_turn resets the web face",
+      'reset_faces = getattr(self.head, "reset_face_actions", None)'
+      in llm_py, "the web-only reset is not wired into _begin_user_turn")
+web.set_expression("adam", "happy")
+web.set_anim("happy", 3)
+snap = web.snapshot()
+check("a FaceMoodPlugin call clears Adam's sticky stage face",
+      "adam" not in (snap.get("feel") or {}), str(snap.get("feel")))
+web.set_expression("adam", "sad")
+snap = web.snapshot()
+check("a stage face clears the FaceMoodPlugin action",
+      snap.get("anim") is None and snap.get("mood") is None
+      and (snap.get("feel") or {}).get("adam") == "sad",
+      str((snap.get("anim"), snap.get("mood"), snap.get("feel"))))
+
 if shutil.which("espeak-ng"):
     clip = SepianWebApp._espeak_voice_clip(
         "Hello from The Sorceress.", "sorceress")

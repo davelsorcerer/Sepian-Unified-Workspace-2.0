@@ -895,6 +895,16 @@ class AppLLM:
         self._incomplete_tool_round = False
         self._drop_supervisor_turn_notes()
         self._drop_supervisor_notes()
+        # The web head ends the last turn's expression or queued chain
+        # here, at the real start of a user turn. It must not clear on
+        # THINKING: the model also re-queries in THINKING after a tool
+        # round, and that used to wipe the face it had just called.
+        try:
+            reset_faces = getattr(self.head, "reset_face_actions", None)
+            if callable(reset_faces):
+                reset_faces()
+        except Exception:
+            pass
 
     def _drop_supervisor_notes(self):
         """Remove stale Supervisor whispers before a direct user turn.
