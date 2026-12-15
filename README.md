@@ -45,10 +45,40 @@ cannot change behaviour.
 ## Running it
 
 ```bash
-./venv/bin/python sepianai.py            # GUI (venv is a symlink to the original)
+./venv/bin/python sepianai.py            # GUI (this folder has its own venv)
 ./venv/bin/python sepianai.py --reindex --force
 ./venv/bin/python sepianai.py --recall "query" --raw
 ```
+
+### The desktop: HoMo as a login session
+
+The HoMo desktop is the window manager (`homo_wm.py`), the panel
+(`homo_panel.py`) and HoMo Sepian Manager, plus the daemons a session needs:
+`homo_session.py` (idle lock, media keys, autostart), `homo_notify.py`
+(org.freedesktop.Notifications) and `homo_polkit_agent.py` (password prompts).
+
+Install it as a session you can choose at login (the installer wants root for
+the two files it writes, `/usr/local/bin/homo-session` and
+`/usr/local/share/xsessions/homo.desktop`):
+
+```bash
+./install_homo_session.sh            # run as root
+./install_homo_session.sh --remove   # undo, GNOME untouched
+```
+
+Log out, then pick "HoMo" in the session menu of the login screen. GNOME stays
+installed; the choice is per login. To try it without logging out:
+
+```bash
+./homo_session.sh --nested     # inside a window (Xephyr)
+./homo_session.sh --dry-run    # print what would start, start nothing
+```
+
+Settings are in `~/.config/homo/session.json` (`idle_seconds`, `lock_on_idle`,
+`media_keys`, `autostart`, `brightness_step`). Shortcuts: Super+1…4 desktops,
+Super+Shift+1…4 move the focused window, Super+h minimise, Super+Return manager,
+Super+t terminal, Alt+Tab switch, Super+w close. The panel carries the open
+windows, the desktops, the clock, and lock / log out / restart / shut down.
 
 ### Web interface
 
@@ -105,8 +135,11 @@ Differences worth knowing:
   or the Save button, while images and other binaries get a bounded read-only
   preview (hex for binary, image preview for pictures). Adam can also open a
   file in it after a `homo_coder` approval. The standalone **HoMo Browser**
-  remains available from the toolbar for pages that need cookies, sign-in or
-  their own tab.
+  is the computer's own browser engine (Chromium when installed, otherwise
+  Firefox) opened full screen with a separate HoMo profile, so any address —
+  sign-in, video, downloads, web apps — works as in a normal browser. Its
+  HoMo start page keeps search, quick links, bookmarks and history, and
+  Sepian's sandboxed view is still available from its menu.
 - `T>` interactive programs run on a real PTY streamed into the page
   instead of an embedded xterm.
 - **Talk** records from the browsing device's own microphone and posts the
@@ -245,14 +278,14 @@ The endpoint keeps its single `/v1`; Sepian does not add a second one.
 
 | thing | where | shared? |
 |---|---|---|
-| venv | `venv` → symlink | yes |
+| venv | `venv/` | no — this copy has its own |
 | config, chat history | `~/sepian_server_mount/` | yes — one config for both |
-| memory corpus (docs/) | `docs` → symlink to the original's `docs/` | yes — one brain |
+| memory corpus (docs/) | `docs/` | no — this copy has its own |
 | code, plugins, art, tests | this directory | no (independent copy) |
 
-Because config and `docs/` are shared, running 2.0 and the original at the
-same time means both write to the same chat log and embedding index. Run one
-at a time.
+Config and chat history are shared, so two copies running at the same time
+write to the same chat log. Run one at a time. Each copy keeps its own
+`docs/` corpus.
 
 ## Deliberate differences from the original
 
@@ -356,10 +389,10 @@ refusal sticks for the day, so a refused person cannot spam their way
 back in; `/pardon` forgives them.
 
 **The cost.** Engaging someone below the threshold spends stability
-(`0.1` per point of trust below it). Below `0.4` the context is handed to
-the emotion engine's `apply_stability_noise`, so the existing `000000`
-glitch reaches the model through MoodController — that is roadmap phase
-3, wired to machinery that already existed.
+(`0.1` per point of trust below it). Below `0.3` (30%) the context is
+handed to the emotion engine's `apply_stability_noise`, so the existing
+`000000` glitch reaches the model through MoodController — that is
+roadmap phase 3, wired to machinery that already existed.
 
 **Sentiment → trust.** Each accepted turn is folded into the speaker's
 record (roadmap phase 1): valence moves affinity slowly (0.05/turn), and
@@ -635,10 +668,15 @@ silence, cooldown and per-session cap still apply on top.
 
 ## Desktop control (mouse and keyboard)
 
-`plugins/desktop_input_plugin.py` gives Adam an approval-gated desktop
-surface. It can capture the screen, resolve a natural-language target
-through the main model when that model is multimodal (Gemma 4 here), and
-then move the pointer, click, type, press a key or hotkey, or scroll.
+`plugins/desktop_input_plugin.py` gives Adam a desktop surface he works
+without asking. He captures the screen, resolves a natural-language
+target through the main model when that model is multimodal (Gemma 4
+here), then moves the pointer, clicks, types, presses a key or hotkey,
+scrolls, opens an app, a page or a file, and closes the focused window.
+Approval is off by default (`approval_required: false`), so a task like
+"open the browser and type this address" runs on its own. Set it to
+true to put every action back behind the approval dialog; a fresh
+trusted face can then authorize pointer actions without one.
 
 `find_target` reuses the app's configured `server_url`, `model` and
 `server_type`, so desktop control does not require a second vision endpoint.
@@ -654,30 +692,42 @@ move           move the pointer
 type           type text into the focused window
 key / hotkey   press enter, tab, ctrl+c, etc.
 scroll         scroll up or down
+open           start an app, a web page or a file
+close          close a named app, else the focused window (alt+F4)
 status         show the active backend and screen size
 ```
 
-On X11 it uses `python-xlib` XTEST, which is already in the requirements and
-needs no daemon. On Wayland it falls back to `ydotool` when the `ydotoold`
-socket is available. Pillow's `ImageGrab` is the primary screenshot backend,
-with `grim`, `gnome-screenshot`, `spectacle`, `scrot`, and `import` as
-fallbacks.
+On Wayland it uses a kernel virtual mouse and keyboard through
+`/dev/uinput` (`uinput_input.py`): the only input that reaches native
+Wayland windows. X11 falls back to `python-xlib` XTEST, then `ydotool`
+when the `ydotoold` socket is available. Pillow's `ImageGrab` is the
+primary screenshot backend, with `grim`, `gnome-screenshot`, `spectacle`,
+`scrot`, and `import` as fallbacks. On GNOME Wayland, where none of them
+reach the screen, the plugin uses the desktop's own screenshot tool: it
+presses Print and Enter through the virtual keyboard, then reads the file
+saved in `~/Pictures/Screenshots`. That tool shows for about three seconds
+and the capture must cover at least 40% of the screen; a smaller piece is
+deleted and reported as an error.
 
-Pointer actions (`click`, `move`, `scroll`) normally ask through the
-existing approval flow, but a fresh trusted face can authorize them
-without a dialog. The default trusted profile is `david`;
+With `approval_required: false` (the default) no action asks for
+permission. Set it to true to gate every action: pointer actions then
+run without a dialog when a fresh trusted face matches, while `type` and
+`key` always ask. The default trusted profile is `david`;
 `face_authorization` is on, with a 3-second signal window and a 0.25
 confidence floor calibrated from the enrolled David/Alex samples. That
-number is an LBPH match score, not a probability. `type` and `key` always
-ask, even when a face matches,
-because they can enter secrets or run shortcuts. Missing, stale, unknown,
+number is an LBPH match score, not a probability. Missing, stale, unknown,
 low-confidence, or non-owner faces fall back to the dialog. This is face
 matching, not liveness detection, so a photograph is not ruled out.
 
-`dry_run` returns the resolved plan without touching the pointer or
-keyboard. A natural-language click is resolved before authorization, so
-the dialog shows the actual coordinates. If `find_target` cannot find the
-target, Adam must not guess a click.
+A click or move outside the screen is refused with the real size, not
+clamped to the edge: a model that guesses coordinates on a wider grid
+then learns the size instead of clicking the wrong pixel and reporting
+success. `close` with no target sends alt+F4 to the focused window and returns
+`window_closed`: true or false when the front window is an X11 one
+(checked through its id), or `unknown` when it is a Wayland one, which
+X11 cannot see. Adam is told to take a screenshot for that case. `dry_run` returns the resolved
+plan without touching the pointer or keyboard. If `find_target` cannot
+find the target, Adam must not guess a click.
 
 Config lives in the plugin's `DesktopInputPlugin.config`: `backend` (`auto`,
 `xlib`, or `ydotool`), `display`, `approval_required`, `dry_run`,
@@ -735,6 +785,93 @@ toolbar. It reads and writes the same plugin config through
 and opens the reminder when the hour is up. The web bridge deliberately skips
 the Tk menu and Tk timer, so opening Sepian in a browser does not create a
 hidden menu-retry loop on the desktop.
+
+## Adam's telephone line (Twilio)
+
+Adam can have a real telephone number that any phone can dial, including
+the stock Android Phone app. He answers with his own voice, not a
+recording. One number works both ways: anyone can call it, and Adam can
+call the people on an allow-list.
+
+The setup script buys and configures the number (Twilio charges about
+$1.15 a month plus per-minute calls). Twilio sells a dedicated number
+only to a paid account: a trial gives free units (75 voice minutes) and
+a shared trial number that it cannot keep, and a trial can call only
+verified numbers. Upgrade the account before the buy step; Twilio asks
+for a first payment of about $20:
+
+```bash
+./venv/bin/python sepian_phone_setup.py --login
+./venv/bin/python sepian_phone_setup.py --search 519
+./venv/bin/python sepian_phone_setup.py --buy +15195550123
+./venv/bin/python sepian_phone_setup.py --owner +15195550000 --name David
+./venv/bin/python sepian_phone_setup.py --status
+```
+
+A Canadian number needs a postal address on the Twilio account before
+Twilio will sell it: create one in the console and pass
+`--address-sid AD…` to `--buy`. `--search` prints each number's
+`address_requirements`, and `--bundle-sid` covers regulated numbers. A US
+number (for example `--search 212 --country US`) needs no address, and
+still reaches the same server.
+
+`--login` saves the Account SID and Auth Token to
+`~/sepian_server_mount/phone.env` (mode 0600), never to `config.json`.
+`--buy` sets the number's voice webhook to
+`https://sepian6.com/phone/voice`, its status callback to
+`/phone/status`, and asks for a typed `yes` first. The public URL must be
+the same one Twilio signs; `--public` changes it.
+
+**The page.** Open **Phone** in the toolbar (or `/phone`) for the number,
+a copy button, and **Save to Android contacts**, which downloads a vCard
+that the Phone or Contacts app imports. The page also has a small dialler
+for outbound calls, the allow-list, recent calls and voicemail playback.
+
+**Inbound.** Twilio's speech recognition takes one utterance at a time
+and posts the text to `/phone/turn`; Adam's reply is generated by the
+configured model from a short telephone prompt (one or two sentences, no
+markdown, no tools) and spoken through espeak-ng as an 8 kHz WAV clip.
+`/phone/wait` holds the line while a slow model finishes. Two silent
+turns offer voicemail, a caller who says goodbye is hung up on politely,
+and a call is capped at 20 turns / 20 minutes (Twilio's `TimeLimit`).
+Each webhook is checked against Twilio's `X-Twilio-Signature` before it
+can spend anything; the audio clips carry a short HMAC tag instead.
+
+**Outbound.** Adam can place a call with the `PhonePlugin.call` tool
+("call David and say the news is on") or from the phone page. Only the
+owner and the saved contacts may be dialled — the plugin cannot be
+argued into a premium number — and outbound calls are capped at 10 an
+hour. The callee hears Adam's greeting (and an optional message) and can
+talk back through the same loop.
+
+Call metadata, voicemail ids and each call's last utterance are appended
+to `~/sepian_server_mount/phone_calls.jsonl` (mode 0600) and announced in
+chat as a Phone line; the full conversation is not written to the chat
+log. The line reads `phone.env` on every request, so a number bought
+while the server is running appears on the next reload without a restart.
+
+**Keep it running.** The number only answers while `sepian_web.py` is up.
+The tunnel already has a user unit (`cloudflared-gary`); give the web
+server one too, or the line goes dead after a reboot:
+
+```ini
+# ~/.config/systemd/user/sepian-web.service
+[Unit]
+Description=Sepian web interface
+After=network-online.target
+[Service]
+WorkingDirectory=%h/Downloads/Sepian-Unified-Workspace-2.0-main
+ExecStart=%h/Downloads/Sepian-Unified-Workspace-2.0-main/venv/bin/python sepian_web.py --host 0.0.0.0
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable sepian-web.service   # stop the terminal copy first
+```
 
 ## Messenger video calls
 
@@ -814,6 +951,92 @@ landing page, nothing can ring, and the watcher just sits idle: open the
 Messenger window and log in once again. Check it with a probe of the
 conversation count — a logged-out page has 0 and ~312 characters of body
 text, a logged-in one has your chat list.
+
+## Blink cameras
+
+`plugins/blink_cam_plugin.py` puts Amazon's Blink cameras inside Sepian
+through `blinkpy` (Blink publishes no official API; the library is
+community-maintained). Adam gets the camera list with battery, temperature,
+Wi-Fi and motion state plus snapshots, clips and arm/disarm, and Sepian
+serves a **Blink Cameras** page at `/blink` (Vision → Blink Cameras) with a
+still from every camera.
+
+Sign in once: open `/blink`, type the Blink email and password, and — if the
+account uses two-factor authentication — the code Blink emails. Blink's own
+access token is then written to `~/sepian_server_mount/blink_token.json`
+(mode 0600) and reused, so the password itself is never stored and is only
+needed again when that token expires. A headless box can export
+`BLINK_EMAIL` and `BLINK_PASSWORD` before starting Sepian instead; the
+plugin expands `${BLINK_EMAIL}` / `${BLINK_PASSWORD}` from
+`plugins/plugin_config.json`.
+
+Stills and clips land in `~/Pictures/Sepian Blink`. Adam understands
+"snapshot of the back garden", "arm blink", "disarm the blink cameras" and
+"what do the blink cameras see", and the plugin exposes the same actions as
+`status`, `snapshot`, `clip`, `arm`, `disarm`, `refresh`, `connect` and
+`disconnect`.
+
+**Live view:** every card has a **Live** button. It asks Blink's cloud for a
+live session (`blinkpy`'s `init_livestream`) and relays that session — plain
+MPEG-TS on a loopback port — through `ffmpeg` as MJPEG at `/api/blink/live`,
+so the dialog shows video rather than stills. `POST /api/blink/live/stop`
+closes the session; the poll pauses while the dialog is open. Live view needs
+the camera online and a Blink plan that allows it, and it wakes a battery
+camera, so it is started on demand only.
+
+The API is unofficial and throttled: arm/disarm applies to the sync module
+unless a camera name is given, and a sleeping battery camera can take a few
+seconds to answer a snapshot.
+
+## Wyze cameras
+
+`plugins/wyze_cam_plugin.py` brings Wyze cameras in through `wyze-sdk`, the
+community client for Wyze's cloud. Wyze has no open camera API: since July
+2023 a login also needs an API key and key ID from
+[developer-api-console.wyze.com](https://developer-api-console.wyze.com/)
+(free, one key per account, good for a year). Accounts with two-factor
+authentication need the authenticator-app (TOTP) secret — Wyze's emailed or
+SMS codes are not part of the SDK's login flow.
+
+Open **Vision → Wyze Cameras** (`/wyze`) once and fill in the email,
+password, API key ID, API key and — only with 2FA — the authenticator secret.
+Sepian caches the access and refresh tokens plus the key pair in
+`~/sepian_server_mount/wyze_token.json` (mode 0600) and signs in with the
+refresh token after that, so the password is only needed when that token
+expires and is never written to disk. Headless boxes can export
+`WYZE_EMAIL`, `WYZE_PASSWORD`, `WYZE_KEY_ID`, `WYZE_API_KEY` and optionally
+`WYZE_TOTP_KEY` before starting Sepian instead.
+
+The page shows each camera's online and power state, model, firmware and the
+latest motion/sound event, and can turn a camera on or off (its power switch
+in the Wyze app) or restart it. Adam understands "turn off the porch wyze
+cam", "turn on the garage wyze camera", "restart the … wyze camera" and
+"what do the wyze cameras say"; the plugin exposes `status`, `turn_on`,
+`turn_off`, `restart`, `events`, `refresh`, `connect` and `disconnect`.
+
+Wyze's cloud does not give this API live stills, so the cards show the
+product picture and state rather than a snapshot.
+
+**Live view** goes through a separate bridge, because `wyze-sdk` cannot
+stream: `./wyze_bridge.sh login` (once) and `./wyze_bridge.sh start` run
+[IDisposable/docker-wyze-bridge](https://github.com/IDisposable/docker-wyze-bridge)
+4.x (Docker required, loopback ports only) and republish each camera at
+`rtsp://127.0.0.1:8554/<camera_name>`. That is the maintained Go/go2rtc
+build: the older Python one (`mrlt8` 2.10.3) only speaks TUTK, which Wyze's
+4.52.9.x firmware on the Cam v4 turned off — it connects, then repeats
+`IOTC_ER_TIMEOUT` and never publishes a frame. The new bridge keeps TUTK for
+cameras that still have it and falls back to Wyze's WebRTC backend for the
+v4; here the fallback is pinned via `MODEL_OVERRIDES` so no failing TUTK
+attempts happen first. The **Live** button on `/wyze` pulls the RTSP stream
+through `ffmpeg` and serves it as MJPEG at `/api/wyze/live`. `login` reuses
+the email, API key ID and API key Sepian already saved in
+`~/sepian_server_mount/wyze_token.json` and only asks for the Wyze password,
+writing `~/sepian_server_mount/wyze_bridge.env` (mode 0600). The bridge's own
+Web UI is at `http://127.0.0.1:5080`, and `./wyze_bridge.sh logs` shows why a
+camera is not streaming. Change `rtsp_base` in `plugins/plugin_config.json`
+if the bridge runs on another host or port.
+Event history is capped to the last `event_days` (default 1) and 20 records,
+and Wyze throttles logins, so a wrong password reports back slowly.
 
 ## Verifying
 

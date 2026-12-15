@@ -1,0 +1,3587 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gary the Crystal Grabber — DNA Labs · HoMo Games</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --ink: #07060f;
+    --text: #e9e6ff;
+    --muted: #9a94c0;
+    --cyan: #59e6ff;
+    --pink: #ff5ea8;
+    --gold: #ffd15c;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--ink); overflow: hidden; }
+  body {
+    font-family: "DejaVu Sans", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+  }
+  #stage { position: fixed; inset: 0; }
+  canvas { display: block; width: 100%; height: 100%; }
+
+  #hud {
+    position: absolute; inset: 0; pointer-events: none;
+    padding: 18px 22px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .hud-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: rgba(10, 8, 22, .72);
+    border: 1px solid rgba(120, 110, 200, .38);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 15px; letter-spacing: .04em;
+    text-shadow: 0 1px 0 #000;
+  }
+  #crystals .num { color: var(--cyan); font-weight: 700; }
+  #crystal-mark {
+    width: 14px; height: 14px; display: inline-block;
+    background: linear-gradient(160deg, #d8fbff, #33c9ef 55%, #1d7fb0);
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+    box-shadow: 0 0 10px rgba(89, 230, 255, .8);
+  }
+  #hearts { font-size: 20px; letter-spacing: 3px; color: var(--pink); }
+  #hearts .lost { color: rgba(120, 110, 160, .35); }
+  #online {
+    font-size: 13px; color: #cfe6ff;
+    border-color: rgba(120, 190, 255, .38);
+  }
+  #online .num { color: #8fe3ff; font-weight: 700; }
+  #online[hidden] { display: none; }
+  .hint {
+    margin-top: auto; align-self: center;
+    font-size: 12px; color: var(--muted); letter-spacing: .05em;
+    background: rgba(8, 6, 18, .6);
+    border: 1px solid rgba(90, 84, 150, .28);
+    padding: 5px 12px; border-radius: 999px;
+  }
+  #banner {
+    position: absolute; left: 50%; top: 84px; transform: translateX(-50%);
+    background: rgba(38, 8, 26, .85);
+    border: 1px solid rgba(255, 94, 168, .55);
+    color: #ffd8ea; padding: 8px 18px; border-radius: 12px;
+    font-size: 15px; font-style: italic; max-width: min(760px, 86vw);
+    text-align: center; opacity: 0; transition: opacity .35s ease;
+    pointer-events: none;
+  }
+  #banner.show { opacity: 1; }
+
+  #goal {
+    font-size: 13px; color: #ffe0a8; border-color: rgba(255, 200, 120, .35);
+    max-width: min(46ch, 60vw); white-space: normal; line-height: 1.25;
+    text-align: left;
+  }
+  #labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .label3d {
+    position: absolute; transform: translate(-50%, -50%);
+    font: 700 11px/1.2 "DejaVu Sans Mono", monospace;
+    letter-spacing: .06em;
+    color: #ffe9b0; background: rgba(22, 12, 26, .86);
+    border: 1px solid rgba(255, 205, 120, .5); padding: 3px 8px;
+    border-radius: 6px; white-space: nowrap; text-shadow: 0 1px 2px #000;
+  }
+  .label3d.tv {
+    color: #eafffb; background: rgba(6, 20, 26, .92);
+    border-color: rgba(89, 230, 255, .55);
+    font-size: 11px; letter-spacing: .06em;
+  }
+  .label3d.hidden { display: none; }
+
+  #overlay {
+    position: absolute; inset: 0; display: grid; place-items: center;
+    background: radial-gradient(ellipse at 50% 40%, rgba(22, 16, 48, .72), rgba(4, 3, 10, .92) 70%);
+    padding: 24px; overflow: auto;
+  }
+  #overlay.hidden { display: none; }
+  .card { max-width: 760px; text-align: center; }
+  .kicker {
+    font-size: 12px; letter-spacing: .38em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .card h1 {
+    margin: 0 0 6px; font-size: clamp(30px, 6vw, 58px); line-height: 1.02;
+    letter-spacing: .01em;
+    background: linear-gradient(180deg, #ffffff, #bfefff 62%, #58c7ea);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 0 22px rgba(70, 190, 235, .35));
+  }
+  .present { color: var(--cyan); letter-spacing: .32em; font-size: 12px; text-transform: uppercase; }
+  .story { color: #cfcbf0; font-size: 15px; line-height: 1.55; margin: 14px auto 0; max-width: 620px; }
+  .story em { color: #ffc5dd; font-style: italic; }
+  .keys {
+    margin: 18px auto 0; display: grid; gap: 6px; justify-content: center;
+    font-size: 13px; color: var(--muted);
+  }
+  .keys b { color: var(--text); font-weight: 600; }
+  kbd {
+    display: inline-block; min-width: 22px; padding: 2px 6px;
+    border-radius: 6px; border: 1px solid rgba(150, 140, 210, .45);
+    background: rgba(30, 26, 52, .9); color: var(--text);
+    font: 600 12px/1.4 "DejaVu Sans Mono", monospace;
+  }
+  .call {
+    margin-top: 22px; font-size: 14px; letter-spacing: .22em; text-transform: uppercase;
+    color: var(--gold); animation: pulse 1.6s ease-in-out infinite;
+  }
+  .call.win { color: var(--cyan); animation: none; }
+  .call.lose { color: var(--pink); animation: none; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .meta { margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .err { color: #ff9ab0; font-family: "DejaVu Sans Mono", monospace; font-size: 12px; white-space: pre-wrap; }
+
+  /* The epilogue keeps the 3D set visible: words sit along the bottom. */
+  #overlay.epilogue {
+    place-items: end center;
+    background: linear-gradient(to top, rgba(4, 3, 10, .95) 0%, rgba(4, 3, 10, .74) 36%,
+                                rgba(4, 3, 10, .10) 72%, rgba(4, 3, 10, 0) 100%);
+    padding-bottom: 5vh;
+  }
+  #overlay.epilogue .card { max-width: 680px; }
+  #overlay.epilogue .card h1 { font-size: clamp(24px, 4.6vw, 40px); }
+  #overlay.epilogue .story { font-size: 14px; }
+  @media (pointer: coarse), (hover: none) { #overlay.epilogue { padding-bottom: 236px; } }
+  .truth {
+    margin: 14px auto 0; font-size: 14px; letter-spacing: .08em;
+    color: #ffd98a; text-shadow: 0 0 18px rgba(255, 200, 110, .35);
+  }
+
+  /* ---- thumb pad, shown on phones and other touch screens ---- */
+  #pad {
+    --pad-size: clamp(52px, 16vw, 68px);
+    position: fixed; left: 0; right: 0; bottom: 0; display: none;
+    justify-content: space-between; align-items: flex-end; gap: 16px;
+    padding: 0 max(14px, env(safe-area-inset-left))
+             calc(14px + env(safe-area-inset-bottom));
+    pointer-events: none; touch-action: none;
+    -webkit-user-select: none; user-select: none;
+  }
+  body.touch #pad { display: flex; }
+  @media (pointer: coarse), (hover: none) { #pad { display: flex; } }
+  /* Keep the title and end-of-run cards clear of the pad's thumb area. */
+  body.touch #overlay { padding-bottom: 230px; }
+  @media (pointer: coarse), (hover: none) { #overlay { padding-bottom: 230px; } }
+  .pad-group { display: grid; gap: 7px; pointer-events: auto; }
+  .pad-dir {
+    grid-template-columns: repeat(3, var(--pad-size));
+    grid-template-rows: repeat(3, var(--pad-size));
+  }
+  .pad-act { align-content: end; justify-items: stretch; }
+  .pad-btn {
+    display: grid; place-items: center;
+    width: var(--pad-size); height: var(--pad-size);
+    margin: 0; padding: 0; cursor: pointer;
+    color: #dfe6ff; font: 700 22px/1 "DejaVu Sans", system-ui, sans-serif;
+    background: rgba(18, 14, 34, .62);
+    border: 1px solid rgba(140, 128, 220, .55);
+    border-radius: 16px;
+    box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+    touch-action: none; -webkit-tap-highlight-color: transparent;
+    transition: background .08s ease, transform .08s ease, border-color .08s ease;
+  }
+  .pad-btn:active, .pad-btn.on {
+    background: rgba(122, 162, 255, .45);
+    border-color: rgba(190, 205, 255, .95);
+    transform: scale(.96);
+  }
+  .pad-up { grid-column: 2; grid-row: 1; }
+  .pad-left { grid-column: 1; grid-row: 2; }
+  .pad-right { grid-column: 3; grid-row: 2; }
+  .pad-down { grid-column: 2; grid-row: 3; }
+  .pad-jump {
+    width: calc(var(--pad-size) * 1.6); height: calc(var(--pad-size) * 1.15);
+    font-size: 15px; letter-spacing: .1em;
+    background: rgba(38, 30, 78, .74);
+    border-color: rgba(160, 140, 255, .72);
+  }
+  .pad-restart {
+    width: calc(var(--pad-size) * 1.6); height: calc(var(--pad-size) * .72);
+    font-size: 12px; letter-spacing: .12em;
+    color: #ffd8ea; background: rgba(46, 12, 30, .68);
+    border-color: rgba(255, 120, 180, .55);
+  }
+  .pad-cast {
+    width: calc(var(--pad-size) * 1.6); height: calc(var(--pad-size) * .6);
+    font-size: 11px; letter-spacing: .1em;
+    color: #dcc9ff; background: rgba(28, 14, 46, .72);
+    border-color: rgba(150, 104, 224, .62);
+  }
+  /* Dim until Gary holds a crystal to power it with. */
+  .pad-cast.locked { opacity: .45; }
+
+  /* ---- the choice before the last fight ---- */
+  .pick {
+    display: inline-block; margin: 6px 4px 0; padding: 12px 16px;
+    font: 600 15px/1.25 "DejaVu Sans", system-ui, sans-serif;
+    color: #eaf0ff; cursor: pointer; text-align: left;
+    background: rgba(52, 40, 96, .82);
+    border: 1px solid rgba(168, 150, 255, .65);
+    border-radius: 12px;
+  }
+  .pick:hover, .pick:focus-visible { background: rgba(84, 66, 148, .92); }
+  .pick small {
+    display: block; margin-top: 4px; font-weight: 400;
+    font-size: 12px; color: #c9c3e6; letter-spacing: .02em;
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="view" width="1280" height="720"></canvas>
+  <div id="hud">
+    <div class="hud-row">
+      <div class="chip" id="crystals"><span id="crystal-mark" aria-hidden="true"></span>
+        <span><span class="num" id="crystal-count">0</span> / 18 crystals</span>
+      </div>
+      <div class="chip" id="goal">Goal: everyone escapes and Gary moves on to collect more crystals</div>
+      <div class="chip" aria-label="Health"><span id="hearts">♥♥♥</span></div>
+      <div class="chip" id="online" aria-live="polite" hidden>
+        <span class="num" id="online-count">1</span> online
+      </div>
+    </div>
+    <div class="hint" id="hint">move <b>WASD</b> / arrows · jump <b>Space</b> · shadow <b>F</b> · restart <b>R</b></div>
+  </div>
+  <div id="banner" role="status" aria-live="polite"></div>
+  <div id="labels" aria-hidden="true"></div>
+  <div id="overlay">
+    <div class="card" id="overlay-card">
+      <p class="kicker">DNA Labs · HoMo Games presents</p>
+      <h1>Gary the Crystal Grabber</h1>
+      <p class="present">A 3D cave adventure</p>
+      <p class="story">
+        <b>Gary</b> needs crystals — and the magic in them — to
+        impress <b>The Sorcerer Davel</b> and become his Apprentice.
+        <em>Sorceress Even Eva</em> — Davel's ally and <em>Will I's</em> mother —
+        means to erase her mistake. <em>Will I, the Not-AI</em>, keeps swooping
+        in to steal crystals back off the count.
+      </p>
+      <div class="keys">
+        <div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows — run through the cave</div>
+        <div><kbd>Space</kbd> — jump (hold for a little more height)</div>
+        <div><kbd>F</kbd> — throw shadow people from the spoon (needs a crystal)</div>
+        <div><kbd>R</kbd> — restart the run</div>
+      </div>
+      <p class="call" id="call">Press Space to begin</p>
+      <p class="meta">Collect the crystals, let everyone escape Guy's place, then
+        walk back through the door with all 18 to meet Davel and fight Will I.</p>
+    </div>
+  </div>
+  <div id="pad">
+    <div class="pad-group pad-dir" role="group" aria-label="Move">
+      <button type="button" class="pad-btn pad-up" data-hold="up" aria-label="Forward">▲</button>
+      <button type="button" class="pad-btn pad-left" data-hold="left" aria-label="Left">◀</button>
+      <button type="button" class="pad-btn pad-right" data-hold="right" aria-label="Right">▶</button>
+      <button type="button" class="pad-btn pad-down" data-hold="down" aria-label="Back">▼</button>
+    </div>
+    <div class="pad-group pad-act" role="group" aria-label="Actions">
+      <button type="button" class="pad-btn pad-cast locked" id="pad-cast">SHADOW</button>
+      <button type="button" class="pad-btn pad-jump" data-hold="jump">JUMP</button>
+      <button type="button" class="pad-btn pad-restart" id="pad-restart">RESTART</button>
+    </div>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+/* ------------------------------------------------------------------ */
+/* Small matrix toolkit (column-major, WebGL order)                    */
+/* ------------------------------------------------------------------ */
+
+function m4() {
+  return new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+}
+function m4mul(a, b) {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] +
+        a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+function m4trs(x, y, z, rx, ry, rz) {
+  const m = m4();
+  const cy = Math.cos(ry || 0), sy = Math.sin(ry || 0);
+  m[0] = cy; m[2] = -sy;
+  m[8] = sy; m[10] = cy;
+  m[12] = x; m[13] = y; m[14] = z;
+  if (rx || rz) {
+    const cx = Math.cos(rx || 0), sx = Math.sin(rx || 0);
+    const cz = Math.cos(rz || 0), sz = Math.sin(rz || 0);
+    const Rx = new Float32Array([1, 0, 0, 0, 0, cx, sx, 0, 0, -sx, cx, 0, 0, 0, 0, 1]);
+    const Rz = new Float32Array([cz, sz, 0, 0, -sz, cz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    return m4mul(m4mul(m, Rx), Rz);
+  }
+  return m;
+}
+function m4scale(m, sx, sy, sz) {
+  const out = m.slice();
+  out[0] *= sx; out[1] *= sx; out[2] *= sx;
+  out[4] *= sy; out[5] *= sy; out[6] *= sy;
+  out[8] *= sz; out[9] *= sz; out[10] *= sz;
+  return out;
+}
+function m4perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
+  const m = new Float32Array(16);
+  m[0] = f / aspect; m[5] = f;
+  m[10] = (far + near) * nf; m[11] = -1;
+  m[14] = 2 * far * near * nf;
+  return m;
+}
+function m4lookAt(eye, target, up) {
+  let zx = eye[0] - target[0], zy = eye[1] - target[1], zz = eye[2] - target[2];
+  let len = Math.hypot(zx, zy, zz) || 1;
+  zx /= len; zy /= len; zz /= len;
+  let xx = up[1] * zz - up[2] * zy;
+  let xy = up[2] * zx - up[0] * zz;
+  let xz = up[0] * zy - up[1] * zx;
+  len = Math.hypot(xx, xy, xz) || 1;
+  xx /= len; xy /= len; xz /= len;
+  const yx = zy * xz - zz * xy;
+  const yy = zz * xx - zx * xz;
+  const yz = zx * xy - zy * xx;
+  const m = m4();
+  m[0] = xx; m[1] = yx; m[2] = zx;
+  m[4] = xy; m[5] = yy; m[6] = zy;
+  m[8] = xz; m[9] = yz; m[10] = zz;
+  m[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
+  m[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
+  m[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
+  return m;
+}
+
+/* ------------------------------------------------------------------ */
+/* WebGL setup                                                         */
+/* ------------------------------------------------------------------ */
+
+const canvas = document.getElementById("view");
+
+// The drawing buffer follows the element's own size instead of staying a fixed
+// 1280x720 that CSS had to stretch. A portrait phone used to squash the whole
+// world ~2.5x vertically; now the buffer matches the box, so one world unit is
+// the same number of pixels across as it is down.
+//
+// The field of view is picked from the aspect as well: wide screens keep the
+// exact angle they always had, and a narrow screen opens vertically so it
+// still sees a useful slice of the cave instead of a telescope view.
+const FOV_DESKTOP = Math.PI / 3.1;        // unchanged on wide screens
+const FOV_MAX = Math.PI / 2.4;            // never fisheye on a phone (75°)
+const HORIZONTAL_TARGET = Math.PI / 2.6;  // width kept in view when narrow
+
+function viewFov(aspect) {
+  if (aspect >= 1.25) return FOV_DESKTOP;
+  const wanted = 2 * Math.atan(Math.tan(HORIZONTAL_TARGET / 2) / Math.max(aspect, 0.2));
+  return Math.min(FOV_MAX, Math.max(FOV_DESKTOP, wanted));
+}
+
+function resizeCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+  }
+}
+
+window.addEventListener("resize", resizeCanvas);
+window.addEventListener("orientationchange", resizeCanvas);
+const overlay = document.getElementById("overlay");
+const overlayCard = document.getElementById("overlay-card");
+const banner = document.getElementById("banner");
+const countEl = document.getElementById("crystal-count");
+const heartsEl = document.getElementById("hearts");
+const gl = canvas.getContext("webgl", { antialias: true, alpha: false }) ||
+           canvas.getContext("experimental-webgl");
+
+function fail(message) {
+  overlay.classList.remove("hidden");
+  overlayCard.innerHTML = '<p class="kicker">DNA Labs · HoMo Games</p>' +
+    '<h1>Gary needs WebGL</h1>' +
+    '<p class="story">This cave is drawn in 3D, and this browser could not ' +
+    'start WebGL, so the world cannot be built.</p>' +
+    '<p class="err">' + String(message) + "</p>";
+}
+
+let program = null;
+let aPos = 0, aNormal = 1;
+let uModel = null, uViewProj = null, uColor = null, uLight = null, uEye = null;
+
+const VERT = [
+  "attribute vec3 aPos;",
+  "attribute vec3 aNormal;",
+  "uniform mat4 uModel;",
+  "uniform mat4 uViewProj;",
+  "varying vec3 vNormal;",
+  "varying vec3 vWorld;",
+  "void main() {",
+  "  vec4 world = uModel * vec4(aPos, 1.0);",
+  "  vWorld = world.xyz;",
+  "  vNormal = mat3(uModel) * aNormal;",
+  "  gl_Position = uViewProj * world;",
+  "}"
+].join("\n");
+
+const FRAG = [
+  "precision mediump float;",
+  "uniform vec3 uColor;",
+  "uniform vec3 uLight;",
+  "uniform vec3 uEye;",
+  "varying vec3 vNormal;",
+  "varying vec3 vWorld;",
+  "void main() {",
+  "  vec3 n = normalize(vNormal);",
+  "  float diff = max(dot(n, normalize(uLight)), 0.0);",
+  "  float rim = pow(1.0 - max(dot(n, normalize(uEye - vWorld)), 0.0), 3.0) * 0.18;",
+  "  vec3 lit = uColor * (0.38 + 0.78 * diff) + vec3(rim);",
+  "  float dist = length(vWorld - uEye);",
+  "  float fog = clamp((dist - 26.0) / 46.0, 0.0, 0.92);",
+  "  vec3 cave = vec3(0.035, 0.03, 0.065);",
+  "  gl_FragColor = vec4(mix(lit, cave, fog), 1.0);",
+  "}"
+].join("\n");
+
+function compile(type, source) {
+  const shader = gl.createShader(type);
+  gl.shaderSource(shader, source);
+  gl.compileShader(shader);
+  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(shader) || "shader compile failed");
+  }
+  return shader;
+}
+
+if (!gl) {
+  fail("No WebGL context. Try a current Firefox or Chromium.");
+} else {
+  try {
+    program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, VERT));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, FRAG));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || "link failed");
+    }
+    gl.useProgram(program);
+    aPos = gl.getAttribLocation(program, "aPos");
+    aNormal = gl.getAttribLocation(program, "aNormal");
+    uModel = gl.getUniformLocation(program, "uModel");
+    uViewProj = gl.getUniformLocation(program, "uViewProj");
+    uColor = gl.getUniformLocation(program, "uColor");
+    uLight = gl.getUniformLocation(program, "uLight");
+    uEye = gl.getUniformLocation(program, "uEye");
+    gl.enableVertexAttribArray(aPos);
+    gl.enableVertexAttribArray(aNormal);
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.clearColor(0.028, 0.024, 0.06, 1);
+  } catch (err) {
+    program = null;
+    fail(err.message || err);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Geometry                                                            */
+/* ------------------------------------------------------------------ */
+
+function buildMesh(positions, normals, indices) {
+  const mesh = {
+    pos: gl.createBuffer(),
+    nrm: gl.createBuffer(),
+    idx: gl.createBuffer(),
+    count: indices.length
+  };
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.pos);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(positions), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nrm);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(normals), gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.idx);
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+  return mesh;
+}
+
+function makeCube() {
+  const faces = [
+    { n: [0, 0, 1], v: [[-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.5, 0.5, 0.5], [-0.5, 0.5, 0.5]] },
+    { n: [0, 0, -1], v: [[0.5, -0.5, -0.5], [-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, -0.5]] },
+    { n: [1, 0, 0], v: [[0.5, -0.5, 0.5], [0.5, -0.5, -0.5], [0.5, 0.5, -0.5], [0.5, 0.5, 0.5]] },
+    { n: [-1, 0, 0], v: [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5]] },
+    { n: [0, 1, 0], v: [[-0.5, 0.5, 0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [-0.5, 0.5, -0.5]] },
+    { n: [0, -1, 0], v: [[-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.5, -0.5, 0.5], [-0.5, -0.5, 0.5]] }
+  ];
+  const positions = [], normals = [], indices = [];
+  faces.forEach((face, f) => {
+    face.v.forEach((v) => { positions.push(v[0], v[1], v[2]); normals.push(face.n[0], face.n[1], face.n[2]); });
+    const b = f * 4;
+    indices.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  });
+  return buildMesh(positions, normals, indices);
+}
+
+function makeOctahedron() {
+  const top = [0, 0.62, 0];
+  const bottom = [0, -0.62, 0];
+  const ring = [[0.5, 0, 0], [0, 0, 0.5], [-0.5, 0, 0], [0, 0, -0.5]];
+  const verts = [top, bottom, ...ring];
+  const positions = [], normals = [], indices = [];
+  verts.forEach((v) => {
+    positions.push(v[0], v[1], v[2]);
+    const len = Math.hypot(v[0], v[1], v[2]) || 1;
+    normals.push(v[0] / len, v[1] / len, v[2] / len);
+  });
+  for (let i = 0; i < 4; i++) {
+    const a = 2 + i, b = 2 + ((i + 1) % 4);
+    indices.push(0, a, b);
+    indices.push(1, b, a);
+  }
+  return buildMesh(positions, normals, indices);
+}
+
+const CUBE = program ? makeCube() : null;
+const OCTA = program ? makeOctahedron() : null;
+
+function drawMesh(mesh, color, model) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.pos);
+  gl.vertexAttribPointer(aPos, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ARRAY_BUFFER, mesh.nrm);
+  gl.vertexAttribPointer(aNormal, 3, gl.FLOAT, false, 0, 0);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, mesh.idx);
+  gl.uniformMatrix4fv(uModel, false, model);
+  gl.uniform3f(uColor, color[0], color[1], color[2]);
+  gl.drawElements(gl.TRIANGLES, mesh.count, gl.UNSIGNED_SHORT, 0);
+}
+
+function boxAt(color, x, y, z, w, h, d, ry) {
+  const m = m4mul(m4trs(x, y, z, 0, ry || 0, 0), m4scale(m4trs(0, 0, 0, 0, 0, 0), w, h, d));
+  drawMesh(CUBE, color, m);
+}
+function boxLocal(color, base, lx, ly, lz, w, h, d, ry) {
+  const local = m4mul(m4trs(lx, ly, lz, 0, ry || 0, 0), m4scale(m4(), w, h, d));
+  drawMesh(CUBE, color, m4mul(base, local));
+}
+// Like boxLocal, but the box can also be tilted forward/back, which is what a
+// spoon held like a wand needs.
+function propLocal(color, base, lx, ly, lz, w, h, d, pitch, yaw) {
+  const local = m4mul(m4trs(lx, ly, lz, pitch || 0, yaw || 0, 0), m4scale(m4(), w, h, d));
+  drawMesh(CUBE, color, m4mul(base, local));
+}
+function crystalAt(x, y, z, spin, scale) {
+  const m = m4mul(m4trs(x, y, z, 0, spin, 0.12), m4scale(m4(), scale, scale * 1.45, scale));
+  drawMesh(OCTA, [0.42, 0.92, 1.0], m);
+}
+
+/* ------------------------------------------------------------------ */
+/* Level                                                               */
+/* ------------------------------------------------------------------ */
+
+// The cave floor is laid out as islands along -Z; the gaps between them
+// are jumps. Pairs are [start, end] distances down the cave.
+const ISLANDS = [[0, 16], [20, 38], [42, 62], [66, 84], [88, 108], [112, 132]];
+const SOLIDS = [];
+const crystals = [];
+
+ISLANDS.forEach(([a, b]) => {
+  const length = b - a;
+  const centre = -(a + b) / 2;
+  SOLIDS.push({ x: 0, y: -0.5, z: centre, w: 18, h: 1, d: length });
+  // Rough side walls frame the walkway and give the cave some depth.
+  const walls = [
+    { x: -9.6, y: 2.4, z: centre, w: 1.8, h: 6.6, d: length },
+    { x: 9.6, y: 2.4, z: centre, w: 1.8, h: 6.6, d: length }
+  ];
+  walls.forEach((wall) => SOLIDS.push(wall));
+});
+
+// Floating stone ledges, each with a crystal hovering over it.
+// Every ledge is low enough to reach with one jump from the cave floor
+// (max jump height is about 2.6), so all 18 crystals stay collectable.
+const PLATFORMS = [
+  { x: -3, y: 1.9, z: -8, w: 4, d: 3 },
+  { x: 4, y: 2.0, z: -15, w: 3.5, d: 3 },
+  { x: -5, y: 1.7, z: -23, w: 4, d: 3 },
+  { x: 3, y: 2.0, z: -30, w: 4, d: 3 },
+  { x: -4, y: 1.8, z: -39, w: 5, d: 3.2 },
+  { x: 5, y: 2.0, z: -47, w: 3.5, d: 3 },
+  { x: -6, y: 1.95, z: -55, w: 4, d: 3 },
+  { x: 2, y: 1.9, z: -67, w: 4.5, d: 3 },
+  { x: -3, y: 2.0, z: -75, w: 3.5, d: 3 },
+  { x: 5, y: 2.0, z: -89, w: 4, d: 3 },
+  { x: -5, y: 1.8, z: -97, w: 4, d: 3 },
+  { x: 1, y: 1.95, z: -119, w: 5, d: 3.4 }
+];
+
+PLATFORMS.forEach((p) => {
+  SOLIDS.push({ x: p.x, y: p.y - 0.4, z: p.z, w: p.w, h: 0.8, d: p.d });
+  crystals.push({ x: p.x, y: p.y + 1.2, z: p.z, ground: false });
+});
+
+// Six more crystals sit on the cave floor itself. The pair is [x, depth],
+// so the crystals are spread both across and down the cave.
+[[-5, 12], [6, 30], [-2, 58], [5, 74], [-6, 100], [3, 126]].forEach(([x, y]) => crystals.push(
+  { x: x, y: 1.15, z: -y, ground: true }
+));
+
+// Grumps: [x, depth]. They patrol their island, not the gaps.
+const ENEMY_DEFS = [
+  [0, 6], [4, 18], [4, 34], [2, 50], [2, 70], [4, 94], [0, 115]
+];
+
+const THIEF_TAUNTS = [
+  "Your mother was a pebble, Gary!",
+  "The Sorcerer will never call you Apprentice.",
+  "Sorceress Even Eva sends her regards.",
+  "I'll take that crystal — you're too slow!",
+  "Davel's magic isn't for rocks, Gary."
+];
+
+/* ------------------------------------------------------------------ */
+/* Scenery                                                             */
+/* ------------------------------------------------------------------ */
+
+// Deterministic pseudo-random so the cave looks the same on every run.
+let _seed = 20261123;
+function rnd() {
+  _seed = (_seed * 1664525 + 1013904223) % 4294967296;
+  return _seed / 4294967296;
+}
+
+// An old man's house on every ledge: an open porch (floor, posts, roof,
+// no walls) with its owner rocking in a chair under the roof.
+const HOUSE = {
+  plank: [0.50, 0.36, 0.24],
+  post: [0.38, 0.26, 0.17],
+  roof: [0.44, 0.22, 0.24],
+  ridge: [0.30, 0.17, 0.20],
+  lamp: [1.00, 0.78, 0.36],
+  chair: [0.46, 0.30, 0.20],
+  chairDark: [0.30, 0.19, 0.12],
+  shirt: [0.38, 0.46, 0.58],
+  trousers: [0.26, 0.28, 0.36],
+  skin: [0.86, 0.68, 0.52],
+  hair: [0.90, 0.90, 0.86],
+  eye: [0.12, 0.10, 0.10]
+};
+
+const SCENERY = [];
+function scenery(color, x, y, z, w, h, d, ry) {
+  SCENERY.push({ color, x, y, z, w, h, d, ry: ry || 0 });
+}
+
+ISLANDS.forEach(([a, b]) => {
+  const length = b - a;
+  const centre = -(a + b) / 2;
+  // Ceiling rock, a darker mass that closes the cave above the walkway.
+  scenery([0.09, 0.08, 0.15], 0, 8.2, centre, 21, 2.2, length + 2);
+  // Pillars and boulders standing along the sides.
+  const count = Math.max(2, Math.round(length / 6));
+  for (let i = 0; i < count; i++) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const px = side * (6.4 + rnd() * 2.2);
+    const pz = centre + (rnd() - 0.5) * (length - 3);
+    const ph = 1.6 + rnd() * 3.4;
+    scenery([0.16 + rnd() * 0.05, 0.145 + rnd() * 0.04, 0.235 + rnd() * 0.05],
+            px, ph / 2, pz, 1.2 + rnd(), ph, 1.2 + rnd(), rnd() * 0.6);
+    if (rnd() > 0.45) {
+      scenery([0.13, 0.115, 0.19], px * 0.82, 0.35, pz + 1.4, 1.6, 0.7, 1.6, rnd());
+    }
+  }
+  // A few low rocks near the edges so the floor reads as stone.
+  for (let i = 0; i < 4; i++) {
+    const rx = (rnd() - 0.5) * 15;
+    const rz = centre + (rnd() - 0.5) * (length - 2);
+    scenery([0.2, 0.18, 0.29], rx, 0.16, rz, 0.7 + rnd(), 0.32, 0.7 + rnd(), rnd());
+  }
+});
+
+// Just past the third ledge a plain door stands on the cave floor, with a
+// sign over it. Walking into it goes inside Guy's place.
+const DOOR_Z = -26.5;
+scenery([0.30, 0.21, 0.14], -1.55, 1.50, DOOR_Z, 0.30, 3.00, 0.46, 0);
+scenery([0.30, 0.21, 0.14], 1.55, 1.50, DOOR_Z, 0.30, 3.00, 0.46, 0);
+scenery([0.30, 0.21, 0.14], 0, 3.15, DOOR_Z, 3.42, 0.36, 0.52, 0);
+scenery([0.50, 0.33, 0.20], 0, 1.42, DOOR_Z - 0.08, 2.62, 2.82, 0.18, 0);
+scenery([0.95, 0.78, 0.40], 0.98, 1.36, DOOR_Z + 0.02, 0.12, 0.12, 0.12, 0);
+scenery([0.84, 0.72, 0.46], 0, 3.72, DOOR_Z, 3.42, 0.62, 0.12, 0);
+
+PLATFORMS.forEach((p) => {
+  // Stone footing, then the open porch built on top of it.
+  scenery([0.34, 0.29, 0.46], p.x, p.y - 0.82, p.z, p.w * 0.7, 0.5, p.d * 0.7, 0.2);
+  const rear = p.z - p.d / 2 + 0.15;
+  const mid = p.z - 0.05;
+  const roofDepth = Math.max(1.1, mid - rear);
+  const roofZ = (rear + mid) / 2;
+  const postX = Math.max(0.75, p.w / 2 - 0.5);
+  // Plank porch floor, in front of the rear half where the chair stands.
+  scenery(HOUSE.plank, p.x, p.y + 0.045, p.z, p.w - 0.35, 0.09, p.d - 0.35, 0);
+  // Four corner posts hold the roof. No walls: the house stays open.
+  [rear + 0.25, mid].forEach((pz) => {
+    [-postX, postX].forEach((px) => {
+      scenery(HOUSE.post, p.x + px, p.y + 1.15, pz, 0.16, 2.25, 0.16, 0);
+    });
+  });
+  // Roof and ridge over the rear half, plus a small warm porch lamp.
+  scenery(HOUSE.roof, p.x, p.y + 2.37, roofZ, p.w - 0.1, 0.18, roofDepth, 0);
+  scenery(HOUSE.ridge, p.x, p.y + 2.48, roofZ, p.w - 0.05, 0.1, 0.12, 0);
+  scenery(HOUSE.lamp, p.x, p.y + 2.12, mid - 0.15, 0.16, 0.16, 0.16, 0);
+});
+
+// Floating dust motes give the cave scale.
+const DUST = [];
+for (let i = 0; i < 70; i++) {
+  DUST.push({
+    x: (rnd() - 0.5) * 17,
+    y: 0.6 + rnd() * 6.5,
+    z: -(rnd() * 132),
+    phase: rnd() * Math.PI * 2,
+    size: 0.03 + rnd() * 0.05
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Guy's Not a Mansion - the house behind the signed door              */
+/* ------------------------------------------------------------------ */
+
+const house = { t: 0 };
+
+const HOUSE_SCENERY = [];
+function hbox(color, x, y, z, w, h, d, ry) {
+  HOUSE_SCENERY.push({ color, x, y, z, w, h, d, ry: ry || 0 });
+}
+
+const ROOM = {
+  floor: [0.72, 0.70, 0.66],   // dirty white carpet
+  wall: [0.40, 0.32, 0.46],
+  ceiling: [0.22, 0.18, 0.30],
+  wood: [0.45, 0.30, 0.20],
+  trim: [0.30, 0.21, 0.15],
+  bed: [0.46, 0.31, 0.21],
+  sheet: [0.88, 0.86, 0.92],
+  blanket: [0.55, 0.30, 0.52],
+  tv: [0.12, 0.12, 0.16],
+  screen: [0.62, 0.90, 1.00],
+  brass: [0.72, 0.58, 0.28],
+  lamp: [1.00, 0.85, 0.50]
+};
+
+// One source of truth for the room's size. Floor, ceiling, all four walls,
+// the trim, the panelling and the bookcase are derived from these, so moving
+// the front wall is a one-line change instead of six.
+const H_WALL = 0.30;          // wall thickness
+const H_TALL = 4.4;           // wall height
+const H_BACK_Z = -12.1;       // centre line of the back wall
+const H_FRONT_Z = 10.15;      // centre line of the front wall
+const H_LEFT_X = -8.05;       // centre line of the left wall
+const H_RIGHT_X = 8.05;       // centre line of the right (TV) wall
+const H_IN_BACK = H_BACK_Z + H_WALL / 2;
+const H_IN_FRONT = H_FRONT_Z - H_WALL / 2;
+const H_IN_LEFT = H_LEFT_X + H_WALL / 2;
+const H_IN_RIGHT = H_RIGHT_X - H_WALL / 2;
+const H_LEN_Z = H_FRONT_Z - H_BACK_Z;
+const H_LEN_X = H_RIGHT_X - H_LEFT_X;
+const H_MID_Z = (H_BACK_Z + H_FRONT_Z) / 2;
+const H_MID_X = (H_LEFT_X + H_RIGHT_X) / 2;
+const H_MIRROR = H_TALL / 3;  // the back wall's mirrors cover its bottom third
+
+// The room shell: floor, ceiling, back and side walls, and a front wall with
+// the door opening. This is inside a house, so walls belong here.
+hbox(ROOM.floor, H_MID_X, -0.10, H_MID_Z, H_LEN_X, 0.20, H_LEN_Z);
+hbox(ROOM.ceiling, H_MID_X, H_TALL + 0.15, H_MID_Z, H_LEN_X, 0.20, H_LEN_Z);
+hbox(ROOM.wall, H_MID_X, H_TALL / 2, H_BACK_Z, H_LEN_X, H_TALL, H_WALL);
+hbox(ROOM.wall, H_LEFT_X, H_TALL / 2, H_MID_Z, H_WALL, H_TALL, H_LEN_Z);
+hbox(ROOM.wall, H_RIGHT_X, H_TALL / 2, H_MID_Z, H_WALL, H_TALL, H_LEN_Z);
+hbox(ROOM.wall, -4.65, H_TALL / 2, H_FRONT_Z, 6.7, H_TALL, H_WALL);
+hbox(ROOM.wall, 4.65, H_TALL / 2, H_FRONT_Z, 6.7, H_TALL, H_WALL);
+hbox(ROOM.wall, 0, 4.05, H_FRONT_Z, 2.6, 0.9, H_WALL);
+hbox(ROOM.trim, 0, 3.52, H_FRONT_Z - 0.05, 2.8, 0.14, 0.36);
+hbox(ROOM.trim, -1.44, 1.75, H_FRONT_Z - 0.05, 0.14, 3.5, 0.36);
+hbox(ROOM.trim, 1.44, 1.75, H_FRONT_Z - 0.05, 0.14, 3.5, 0.36);
+
+// Vertical wood panelling: narrow boards with a small gap between them, proud
+// of the plaster, on the front, left and right walls (the back wall is brick).
+// The bookcase wall is panelled only above the case.
+const PANEL_W = 0.55;
+const PANEL_GAP = 0.05;
+const PANEL_WOOD = [0.90, 0.89, 0.86];   // painted white
+function woodPanels(opts) {
+  const step = PANEL_W + PANEL_GAP;
+  for (let a = opts.from + PANEL_W / 2; a + PANEL_W / 2 <= opts.to; a += step) {
+    const lo = a - PANEL_W / 2;
+    const hi = a + PANEL_W / 2;
+    if ((opts.skip || []).some(([s, e]) => hi > s && lo < e)) continue;
+    const base = opts.base || 0;
+    const h = H_TALL - base;
+    if (opts.along === "x") hbox(PANEL_WOOD, a, base + h / 2, opts.at, PANEL_W, h, 0.05);
+    else hbox(PANEL_WOOD, opts.at, base + h / 2, a, 0.05, h, PANEL_W);
+  }
+}
+// The back wall (the one between the bed and the big TV) is bare brick, so it
+// gets no white panelling. Bricks run from just above the mirrors to the
+// ceiling, with a mortar bed behind them.
+hbox([0.60, 0.57, 0.54], 0, (H_MIRROR + H_TALL) / 2, H_IN_BACK + 0.005, H_LEN_X - 0.30, H_TALL - H_MIRROR, 0.01);
+const BRICKS = [[0.52, 0.27, 0.20], [0.47, 0.24, 0.18], [0.56, 0.30, 0.23], [0.44, 0.22, 0.17]];
+const BRICK_W = 0.72;
+const BRICK_H = 0.295;
+for (let row = 0; row < 10; row += 1) {
+  const cy = H_MIRROR - 0.02 + BRICK_H / 2 + row * (BRICK_H + 0.012);
+  const offset = row % 2 ? BRICK_W / 2 + 0.006 : 0;
+  for (let x = H_IN_LEFT + BRICK_W / 2 + offset; x + BRICK_W / 2 <= H_IN_RIGHT; x += BRICK_W + 0.012) {
+    hbox(BRICKS[Math.abs(row * 7 + Math.round(x * 5)) % BRICKS.length], x, cy, H_IN_BACK + 0.025, BRICK_W, BRICK_H, 0.02);
+  }
+}
+
+// Two mirrors cover the bottom third of that wall, each on a wooden frame.
+[-3.97, 3.97].forEach((cx) => {
+  hbox([0.35, 0.24, 0.16], cx, H_MIRROR / 2, H_IN_BACK + 0.03, 7.85, H_MIRROR, 0.06);
+  hbox([0.70, 0.76, 0.80], cx, H_MIRROR / 2, H_IN_BACK + 0.075, 7.65, H_MIRROR - 0.20, 0.02);
+  hbox([0.86, 0.91, 0.94], cx - 2.40, H_MIRROR - 0.37, H_IN_BACK + 0.09, 1.90, 0.16, 0.01);
+});
+woodPanels({ along: "x", at: H_IN_FRONT - 0.025, from: H_IN_LEFT, to: H_IN_RIGHT, skip: [[-1.62, 1.62]] });
+woodPanels({ along: "z", at: H_IN_LEFT + 0.025, from: H_IN_BACK + 0.05, to: H_IN_FRONT - 0.05, base: 1.5 });
+woodPanels({ along: "z", at: H_IN_RIGHT - 0.025, from: H_IN_BACK + 0.05, to: H_IN_FRONT - 0.05 });
+
+hbox(ROOM.lamp, 0, 4.34, -6.0, 1.3, 0.12, 1.3);
+
+// Bed against the back-left corner, looking at the TV wall.
+hbox(ROOM.bed, -6.15, 0.90, -8.6, 0.18, 1.3, 2.3);
+hbox(ROOM.bed, -2.86, 0.30, -8.6, 6.4, 0.5, 2.3);
+hbox(ROOM.sheet, -2.86, 0.62, -8.6, 6.2, 0.25, 2.1);
+hbox(ROOM.sheet, -5.7, 0.82, -8.05, 1.0, 0.18, 0.55);
+hbox(ROOM.blanket, -2.35, 0.78, -8.75, 5.1, 0.14, 2.0);
+
+// A phone left lying on the bed. The voice that comes out of it on the tour
+// is a caption pinned above it.
+const PHONE = { x: 0.10, z: -8.10, y: 0.863 };   // on top of the blanket
+hbox([0.10, 0.10, 0.12], PHONE.x, PHONE.y, PHONE.z, 0.10, 0.026, 0.19);
+hbox([0.30, 0.62, 0.95], PHONE.x, PHONE.y + 0.015, PHONE.z, 0.09, 0.006, 0.17);
+
+// A spare mattress on the floor in the far corner of the same wall the
+// headboard backs onto (the front-left corner), turned to lie along that wall:
+// 4.8 long, three quarters of the 6.4-long bed, with a pillow and a blanket.
+hbox([0.80, 0.78, 0.84], -6.50, 0.11, 7.45, 1.90, 0.22, 4.80);
+hbox([0.88, 0.86, 0.92], -6.50, 0.23, 7.45, 1.86, 0.04, 4.76);
+hbox([0.92, 0.92, 0.95], -6.50, 0.28, 9.40, 1.30, 0.10, 0.40);
+hbox([0.46, 0.52, 0.62], -6.50, 0.27, 5.65, 1.70, 0.06, 0.95);
+
+// Nightstand beside the head of the bed.
+hbox(ROOM.wood, -6.9, 0.35, -10.9, 0.9, 0.7, 0.9);
+hbox(ROOM.trim, -6.9, 0.72, -10.9, 1.0, 0.06, 1.0);
+
+// A thin bookcase running the whole length of the wall the headboard backs
+// onto (the left wall, inner face at x = -7.90). It stands a third of the wall
+// height and stays only 0.34 deep.
+const SHELF = { x: -7.73, z0: H_IN_BACK + 0.10, z1: H_IN_FRONT - 0.05, h: H_TALL / 3, d: 0.34 };
+const SHELF_LEN = SHELF.z1 - SHELF.z0;
+const SHELF_Z = (SHELF.z0 + SHELF.z1) / 2;
+hbox([0.30, 0.21, 0.15], -7.87, SHELF.h / 2, SHELF_Z, 0.06, SHELF.h, SHELF_LEN);
+[0.06, 0.72, SHELF.h - 0.03].forEach((sy) => {
+  hbox(ROOM.wood, SHELF.x, sy, SHELF_Z, SHELF.d, 0.06, SHELF_LEN);
+});
+for (let i = 0; i <= 6; i += 1) {
+  hbox(ROOM.wood, SHELF.x, SHELF.h / 2, SHELF.z0 + i * (SHELF_LEN / 6), SHELF.d, SHELF.h, 0.07);
+}
+// No books on this case, and nothing on the shelves either: mugs, cups and
+// cell phones stand in a line along the top board only, on SHELF.h.
+const MUGS = [
+  [0.86, 0.86, 0.90], [0.70, 0.42, 0.34], [0.35, 0.55, 0.60], [0.90, 0.80, 0.55]
+];
+const TOP_Y = SHELF.h;
+const TOP_ITEMS = 38;
+for (let n = 0; n < TOP_ITEMS; n += 1) {
+  const seed = Math.sin((n * 13 + 5) * 12.9898) * 43758.5453;
+  const jitter = (seed - Math.floor(seed) - 0.5) * 0.12;
+  const dz = SHELF.z0 + 0.45 + (n * (SHELF_LEN - 0.9)) / (TOP_ITEMS - 1) + jitter;
+  const mugColor = MUGS[n % MUGS.length];
+  if (n % 2 === 0) {
+    // A mug: body, lighter rim, little handle on the room side.
+    hbox(mugColor, -7.70, TOP_Y + 0.07, dz, 0.11, 0.14, 0.11);
+    hbox([0.94, 0.94, 0.96], -7.70, TOP_Y + 0.13, dz, 0.12, 0.03, 0.12);
+    hbox(mugColor, -7.62, TOP_Y + 0.07, dz, 0.05, 0.07, 0.03);
+  } else {
+    // A phone lying face up on the top board.
+    hbox([0.12, 0.12, 0.15], -7.68, TOP_Y + 0.012, dz, 0.11, 0.024, 0.20);
+    hbox([0.30, 0.62, 0.95], -7.68, TOP_Y + 0.027, dz, 0.09, 0.006, 0.17);
+  }
+}
+// Wax fruit table, now against the back wall.
+hbox(ROOM.wood, 1.4, 0.42, -10.7, 1.7, 0.84, 1.2);
+hbox(ROOM.brass, 0.95, 0.92, -10.7, 1.15, 0.12, 0.75);
+
+// The big TV sits on the wall opposite the bed, with a console under it. The
+// second TV down by the entrance is sized from this one.
+const TV1 = { x: 7.80, z: -8.0, y: 2.45, w: 4.9, h: 2.9, d: 0.18 };
+hbox(ROOM.wood, 7.55, 0.32, TV1.z, 0.6, 0.64, 2.6);
+hbox(ROOM.tv, TV1.x, TV1.y, TV1.z, TV1.d, TV1.h, TV1.w);
+hbox(ROOM.screen, TV1.x - 0.11, TV1.y, TV1.z, 0.06, TV1.h * 0.83, TV1.w * 0.9);
+
+// Two closed doors on the TV wall, down the wall from the TV (which sits at
+// z = -8), at z = -1.2 and z = 2.8.
+[-1.2, 2.8].forEach((dz) => {
+  hbox([0.54, 0.36, 0.22], 7.84, 1.32, dz, 0.12, 2.62, 2.12);
+  hbox([0.61, 0.42, 0.26], 7.77, 0.80, dz, 0.04, 0.86, 1.40);
+  hbox([0.61, 0.42, 0.26], 7.77, 1.92, dz, 0.04, 0.86, 1.40);
+  hbox(ROOM.brass, 7.74, 1.34, dz + 0.68, 0.10, 0.10, 0.10);
+  hbox(ROOM.trim, 7.78, 2.72, dz, 0.22, 0.20, 2.84);
+  hbox(ROOM.trim, 7.78, 1.35, dz - 1.20, 0.22, 2.70, 0.18);
+  hbox(ROOM.trim, 7.78, 1.35, dz + 1.20, 0.22, 2.70, 0.18);
+});
+
+// A black reclining couch on the TV wall, past the TV and past both doors (in
+// that order down the wall), back against the wall and footrests kicked out
+// into the room.
+const COUCH = { x: 7.25, z: 6.89, len: 5.00, d: 1.20 };
+const COUCH_BACK = COUCH.x + COUCH.d / 2;   // the edge against the wall
+const COUCH_SEATS = 5;
+const COUCH_STEP = (COUCH.len - 0.16) / COUCH_SEATS;
+const COUCH_BODY = [0.10, 0.10, 0.12];
+const COUCH_CUSHION = [0.16, 0.16, 0.19];
+const couchSeatZ = (i) => COUCH.z + (i - (COUCH_SEATS - 1) / 2) * COUCH_STEP;
+hbox(COUCH_BODY, COUCH.x, 0.23, COUCH.z, COUCH.d, 0.46, COUCH.len);
+hbox(COUCH_BODY, COUCH_BACK - 0.15, 0.80, COUCH.z, 0.30, 0.72, COUCH.len);
+hbox(COUCH_CUSHION, COUCH_BACK - 0.30, 0.78, COUCH.z, 0.14, 0.55, COUCH.len - 0.14);
+hbox(COUCH_BODY, COUCH.x, 0.26, COUCH.z - (COUCH.len / 2 - 0.09), COUCH.d, 0.30, 0.18);
+hbox(COUCH_BODY, COUCH.x, 0.26, COUCH.z + (COUCH.len / 2 - 0.09), COUCH.d, 0.30, 0.18);
+for (let i = 0; i < COUCH_SEATS; i += 1) {
+  hbox(COUCH_CUSHION, COUCH_BACK - 0.775, 0.49, couchSeatZ(i), 0.81, 0.12, COUCH_STEP - 0.06);
+}
+// Recliner footrests, folded out in front of four of the five seats.
+[0, 1, 3, 4].forEach((i) => {
+  hbox(COUCH_BODY, COUCH_BACK - 1.43, 0.30, couchSeatZ(i), 0.50, 0.26, COUCH_STEP - 0.20);
+});
+
+// The way in: an entrance door on the front wall, to the right of those two
+// doors and facing back at them. The front wall's inner face is at
+// H_IN_FRONT, so the leaf sits just proud of it, panels and knob to the room.
+const ENTRANCE = { x: 5.6, z: H_FRONT_Z - 0.21, w: 2.4 };
+hbox([0.54, 0.36, 0.22], ENTRANCE.x, 1.32, ENTRANCE.z, ENTRANCE.w, 2.62, 0.12);
+hbox([0.61, 0.42, 0.26], ENTRANCE.x, 0.80, ENTRANCE.z - 0.08, ENTRANCE.w - 0.72, 0.86, 0.04);
+hbox([0.61, 0.42, 0.26], ENTRANCE.x, 1.92, ENTRANCE.z - 0.08, ENTRANCE.w - 0.72, 0.86, 0.04);
+hbox(ROOM.brass, ENTRANCE.x + 0.85, 1.34, ENTRANCE.z - 0.10, 0.10, 0.10, 0.10);
+hbox(ROOM.trim, ENTRANCE.x, 2.72, ENTRANCE.z - 0.06, ENTRANCE.w + 0.72, 0.20, 0.22);
+hbox(ROOM.trim, ENTRANCE.x - 1.33, 1.35, ENTRANCE.z - 0.06, 0.18, 2.70, 0.22);
+hbox(ROOM.trim, ENTRANCE.x + 1.33, 1.35, ENTRANCE.z - 0.06, 0.18, 2.70, 0.22);
+
+// A second TV against the entrance wall (inner face z = 10.0), standing on the
+// floor instead of wall-mounted, and three quarters the size of the big one:
+// 4.9 x 2.9 x 0.18 becomes 3.675 x 2.175 x 0.135.
+const TV2 = { x: -4.60, w: TV1.w * 0.75, h: TV1.h * 0.75, d: TV1.d * 0.75 };
+hbox(ROOM.tv, TV2.x, TV2.h / 2, H_IN_FRONT - TV2.d / 2, TV2.w, TV2.h, TV2.d);
+hbox(ROOM.screen, TV2.x, TV2.h / 2, H_IN_FRONT - TV2.d - 0.01, TV2.w * 0.9, TV2.h * 0.83, 0.06);
+
+// That second TV is on a Zoom call: four camera tiles in a 2x2 grid, this room
+// in the top-left and three other rooms beside it, each with someone in shot.
+const ZOOM_Z = 9.79;
+function zoomTile(cx, cy, wall, floorColor, shirt) {
+  hbox(wall, cx, cy, ZOOM_Z, 1.55, 0.78, 0.02);
+  hbox(floorColor, cx, cy - 0.29, ZOOM_Z - 0.01, 1.55, 0.20, 0.02);
+  hbox(shirt, cx - 0.20, cy - 0.06, ZOOM_Z - 0.02, 0.26, 0.34, 0.02);
+  hbox([0.86, 0.68, 0.52], cx - 0.20, cy + 0.17, ZOOM_Z - 0.03, 0.16, 0.16, 0.02);
+}
+// Dark app bar across the top of the call, with the word set on it below.
+hbox([0.10, 0.10, 0.12], TV2.x, 1.90, ZOOM_Z + 0.005, 3.00, 0.16, 0.02);
+zoomTile(-5.40, 1.34, ROOM.wall, ROOM.floor, [0.90, 0.50, 0.30]);
+zoomTile(-3.80, 1.34, [0.74, 0.74, 0.70], [0.46, 0.46, 0.44], [0.30, 0.45, 0.75]);
+zoomTile(-5.40, 0.62, [0.55, 0.47, 0.38], [0.33, 0.25, 0.18], [0.55, 0.75, 0.40]);
+zoomTile(-3.80, 0.62, [0.30, 0.42, 0.45], [0.22, 0.26, 0.28], [0.80, 0.35, 0.55]);
+
+// A laptop and a games console on the floor in front of that TV, on the clear
+// side of the mattress.
+hbox([0.28, 0.28, 0.32], -4.30, 0.02, 9.20, 0.44, 0.04, 0.30);   // laptop base
+hbox([0.18, 0.18, 0.22], -4.30, 0.16, 9.36, 0.44, 0.28, 0.02);   // laptop lid
+hbox([0.55, 0.75, 0.95], -4.30, 0.16, 9.34, 0.38, 0.22, 0.01);   // its screen
+// White console, standing on its side edge, so the long 0.44 face is upright.
+hbox([0.90, 0.90, 0.92], -3.10, 0.22, 9.55, 0.16, 0.44, 0.32);   // console
+hbox([0.45, 0.85, 1.00], -3.10, 0.24, 9.38, 0.05, 0.26, 0.02);   // console light
+
+// A wooden-framed beige chair with an ottoman, in front of the TV on the clear
+// side of the mattress, both facing the screen.
+const CHAIR = { x: -5.00, z: 7.70 };
+const BEIGE = [0.80, 0.72, 0.58];
+hbox(BEIGE, CHAIR.x, 0.48, CHAIR.z, 0.58, 0.12, 0.52);
+hbox(BEIGE, CHAIR.x, 0.79, CHAIR.z - 0.26, 0.56, 0.46, 0.10);
+[-0.28, 0.28].forEach((dx) => {
+  [-0.25, 0.25].forEach((dz) => {
+    hbox(ROOM.wood, CHAIR.x + dx, 0.21, CHAIR.z + dz, 0.06, 0.42, 0.06);
+  });
+  hbox(ROOM.wood, CHAIR.x + dx, 0.62, CHAIR.z, 0.06, 0.06, 0.46);
+});
+hbox(ROOM.wood, CHAIR.x, 0.40, CHAIR.z + 0.25, 0.56, 0.06, 0.06);
+hbox(ROOM.wood, CHAIR.x, 0.40, CHAIR.z - 0.25, 0.56, 0.06, 0.06);
+const OTTOMAN_Z = CHAIR.z + 0.85;
+hbox(ROOM.wood, CHAIR.x, 0.15, OTTOMAN_Z, 0.55, 0.30, 0.45);
+hbox(BEIGE, CHAIR.x, 0.35, OTTOMAN_Z, 0.57, 0.10, 0.47);
+
+// Lava lamp bodies: base and cap. The glowing wax is drawn live.
+const LAMPS = [
+  { x: -6.55, y: 0.95, z: -10.9, colors: [[1.0, 0.45, 0.12], [1.0, 0.22, 0.38], [1.0, 0.72, 0.20]] },
+  { x: 2.0, y: 1.05, z: -10.7, colors: [[1.0, 0.30, 0.55], [1.0, 0.65, 0.15], [0.85, 0.35, 1.0]] }
+];
+LAMPS.forEach((lamp) => {
+  hbox(ROOM.brass, lamp.x, lamp.y - 0.12, lamp.z, 0.52, 0.18, 0.52);
+  hbox(ROOM.brass, lamp.x, lamp.y + 0.92, lamp.z, 0.36, 0.10, 0.36);
+});
+
+const PARTY = [
+  { x: 0.0, z: -5.6, shirt: [0.82, 0.30, 0.42], hair: [0.20, 0.15, 0.12] },
+  { x: 1.8, z: -7.6, shirt: [0.30, 0.62, 0.82], hair: [0.52, 0.36, 0.20] },
+  { x: 2.2, z: -9.2, shirt: [0.86, 0.72, 0.28], hair: [0.85, 0.80, 0.62] },
+  { x: 3.4, z: -6.2, shirt: [0.45, 0.76, 0.48], hair: [0.30, 0.20, 0.15] },
+  { x: 3.6, z: -9.2, shirt: [0.70, 0.45, 0.86], hair: [0.62, 0.20, 0.18] },
+  { x: -1.2, z: -7.0, shirt: [0.90, 0.50, 0.30], hair: [0.45, 0.45, 0.48] }
+];
+
+const PERSON = {
+  skin: [0.86, 0.68, 0.52],
+  trousers: [0.26, 0.28, 0.38],
+  shoe: [0.14, 0.12, 0.12],
+  eye: [0.10, 0.09, 0.09]
+};
+
+const HOUSE_CAM = [
+  { t: 0.0, eye: [0, 2.7, 3.3], look: [0, 1.8, -4.8] },
+  { t: 3.2, eye: [-2.6, 2.2, 0.8], look: [-5.8, 1.1, -8.6] },
+  { t: 6.4, eye: [-2.8, 2.5, 0.6], look: [7.9, 1.9, -5.2] },
+  { t: 9.9, eye: [2.6, 2.6, 1.6], look: [1.0, 1.9, -10.6] },
+  // Then a slow pan down the TV wall: the two doors, past them, and out to
+  // the couch at the far end of the extended room.
+  { t: 13.2, eye: [-0.8, 2.7, 4.2], look: [6.6, 1.5, 0.4] },
+  { t: 16.4, eye: [0.6, 2.4, 5.6], look: [7.8, 1.0, 3.6] },
+  { t: 19.8, eye: [1.6, 2.2, 5.4], look: [7.8, 0.9, 6.4] },
+  { t: 23.0, eye: [1.4, 2.0, 6.6], look: [7.8, 0.8, 8.0] }
+];
+
+function smoothstep(v) { return v * v * (3 - 2 * v); }
+
+function houseCamera(time) {
+  let a = HOUSE_CAM[0], b = HOUSE_CAM[HOUSE_CAM.length - 1];
+  for (let i = 0; i < HOUSE_CAM.length - 1; i++) {
+    if (time <= HOUSE_CAM[i + 1].t || i === HOUSE_CAM.length - 2) {
+      a = HOUSE_CAM[i]; b = HOUSE_CAM[i + 1];
+      break;
+    }
+  }
+  const span = (b.t - a.t) || 1;
+  const k = smoothstep(Math.min(1, Math.max(0, (time - a.t) / span)));
+  const mix = (u, v) => u + (v - u) * k;
+  return {
+    eye: [mix(a.eye[0], b.eye[0]), mix(a.eye[1], b.eye[1]), mix(a.eye[2], b.eye[2])],
+    look: [mix(a.look[0], b.look[0]), mix(a.look[1], b.look[1]), mix(a.look[2], b.look[2])]
+  };
+}
+
+function enterHouse() {
+  if (state.mode !== "play") return;
+  state.mode = "house";
+  house.t = 0;
+  overlay.classList.add("hidden");
+  banner.classList.remove("show");
+  keys.left = keys.right = keys.fwd = keys.back = keys.jump = false;
+  beep(420, 0.20, "triangle", 0.05, 640);
+}
+
+function updateHouse(dt) {
+  house.t += dt;
+  if (house.t < HOUSE_CAM[HOUSE_CAM.length - 1].t + 0.2) return;
+  // The tour ends with the party out of the house. If Gary already carries
+  // every crystal, that is the meeting with Davel; otherwise he goes back
+  // down to finish the collection first.
+  if (state.collected.size >= crystals.length) {
+    finishDavel();
+    return;
+  }
+  backToCave();
+}
+
+function backToCave() {
+  state.mode = "play";
+  state.escaped = true;
+  player.x = 0;
+  player.y = 1.0;
+  player.z = DOOR_Z + 2.4;
+  player.vy = 0;
+  player.facing = Math.PI;
+  player.invuln = 1.2;
+  player.safe = { x: 0, y: 1.0, z: DOOR_Z + 2.4 };
+  state.doorCooldown = 2.5;
+  overlay.classList.add("hidden");
+  showBanner("Everyone is out. Collect the rest \u2014 " + state.collected.size +
+             " / " + crystals.length + " \u2014 then the door leads to Davel.");
+  beep(480, 0.22, "triangle", 0.05, 700);
+}
+
+function finishDavel() {
+  if (state.mode === "davel") return;
+  state.mode = "davel";
+  overlayDavel();
+  beep(520, 0.5, "triangle", 0.07, 780);
+}
+
+function overlayDavel() {
+  overlayCard.innerHTML =
+    '<p class="kicker">The Sorcerer Davel</p>' +
+    '<h1>Will I Wants the Crystals Back</h1>' +
+    '<p class="story">Gary stands in front of <b>The Sorcerer Davel</b> with all ' +
+    '18 crystals \u2014 and the air folds open behind him. <b>Will I, the Not-AI</b> ' +
+    'drops out of it, done muttering, ready to take them back. ' +
+    '<b>Sorceress Even Eva</b> steps up beside Gary: her mistake, her son.</p>' +
+    '<p class="story"><b>Choose who fights.</b></p>' +
+    '<p>' +
+    '<button type="button" class="pick" data-fighter="gary">Stay as Gary' +
+    '<small>jump on Will I from above, or throw shadow people with F / SHADOW</small></button>' +
+    '<button type="button" class="pick" data-fighter="eva">Fight as Even Eva' +
+    '<small>cast shadow delusions with F / SHADOW</small></button>' +
+    '</p>' +
+    '<p class="meta">Will I has Stolen Made up AI Generals at his call, so he will not fight alone. ' +
+    'Press 1 for Gary, 2 for Even Eva. R runs the whole cave again.</p>';
+  overlay.classList.remove("hidden");
+  overlayCard.querySelectorAll("[data-fighter]").forEach((btn) => {
+    btn.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      startFight(btn.dataset.fighter);
+    });
+  });
+}
+
+/* ---- the last fight: Will I, in the air over a round arena -------------- */
+
+function startFight(kind) {
+  state.fighter = kind === "eva" ? "eva" : "gary";
+  state.mode = "fight";
+  fight.kind = state.fighter;
+  fight.hp = 5;
+  fight.maxHp = 5;
+  fight.bossX = 0; fight.bossY = 1.95; fight.bossZ = -8;
+  fight.dash = 0; fight.dashX = 0; fight.dashZ = -8;
+  fight.timer = 2.8; fight.flash = 0;
+  fight.delusions = []; fight.generals = []; fight.shards = [];
+  fight.daze = 0; fight.generalTimer = 4.0;
+  fight.cast = 0; fight.prevCast = !!keys.cast; fight.shardTimer = 3.0;
+  spoon.shadows = []; spoon.cooldown = 0; spoon.prevCast = !!keys.cast;
+  player.x = 0; player.y = PLAYER_HALF.y; player.z = 2.0;
+  player.vy = 0; player.onGround = true; player.phase = 0;
+  player.facing = Math.PI; player.hearts = 3; player.invuln = 1.2;
+  state.time = 0; state.shake = 0;
+  setHearts();
+  overlay.classList.add("hidden");
+  document.getElementById("goal").textContent =
+    "Will I \u2014 " + fight.hp + " / " + fight.maxHp + " hearts left";
+  showBanner(state.fighter === "eva"
+    ? "Even Eva raises her staff. Shadow delusions: F or SHADOW."
+    : "Gary squares up. Jump on Will I, or throw shadow people: F or SHADOW.");
+  beep(300, 0.3, "sawtooth", 0.06, 520);
+}
+
+function hurtBoss() {
+  if (fight.hp <= 0) return;
+  fight.hp -= 1;
+  fight.flash = 0.3;
+  state.shake = 0.4;
+  document.getElementById("goal").textContent =
+    "Will I \u2014 " + Math.max(0, fight.hp) + " / " + fight.maxHp + " hearts left";
+  beep(240, 0.18, "square", 0.06, 140);
+  if (fight.hp <= 0) {
+    state.mode = "win";
+    overlayWin();
+    beep(660, 0.6, "triangle", 0.08, 1180);
+  }
+}
+
+// Even Eva's shadow delusions: a hallucination that hunts rather than flies
+// straight, and leaves Will I swinging at nothing when it lands.
+function castDelusion() {
+  if (fight.cast > 0) return;
+  fight.cast = 0.5;
+  fight.delusions.push({
+    x: player.x, y: 1.3, z: player.z,
+    vx: Math.sin(player.facing) * 9, vz: Math.cos(player.facing) * 9,
+    life: 2.6, spin: Math.random() * 6
+  });
+  beep(880, 0.12, "sine", 0.045, 1380);
+}
+
+// One attack button for whichever fighter is out: Gary's shadow people from the
+// spoon, or Even Eva's shadow delusions.
+function playerCast() {
+  if (state.mode === "trial") {
+    trial.castWanted = true;          // the mirror duel reads this as a swing
+    return;
+  }
+  if (state.mode === "fight" && fight.kind === "eva") castDelusion();
+  else castShadow();
+}
+
+/* ---- Will I's Stolen Made up AI Generals -------------------------------- */
+
+function spawnGeneral() {
+  const side = Math.random() < 0.5 ? -1 : 1;
+  fight.generals.push({
+    x: side * (7.4 + Math.random() * 1.4),
+    y: 1.6,
+    z: -3 - Math.random() * 8,
+    life: 18,
+    bob: Math.random() * 6.3
+  });
+  showBanner("Will I calls in a Stolen Made up AI General!");
+  beep(520, 0.2, "square", 0.045, 360);
+}
+
+function updateGenerals(dt) {
+  fight.generalTimer -= dt;
+  if (fight.generalTimer <= 0 && fight.generals.length < 3) {
+    spawnGeneral();
+    fight.generalTimer = 4.6;
+  }
+  fight.generals.forEach((m) => {
+    const dx = player.x - m.x;
+    const dz = player.z - m.z;
+    const len = Math.hypot(dx, dz) || 1;
+    m.x += (dx / len) * 2.7 * dt;
+    m.z += (dz / len) * 2.7 * dt;
+    m.y = 1.6 + Math.sin(state.time * 3 + m.bob) * 0.22;
+    m.life -= dt;
+    if (player.invuln <= 0 && Math.hypot(dx, dz) < 1.05 &&
+        Math.abs(player.y - m.y) < 1.3) {
+      m.life = 0;
+      hurt(false);
+      showBanner("A Stolen Made up AI General strikes!");
+    }
+  });
+  fight.generals = fight.generals.filter((m) => m.life > 0);
+}
+
+/* ---- Gary's shadow people, in the arena ------------------------------ */
+
+function updateShadowsInFight(dt) {
+  spoon.shadows.forEach((s) => {
+    s.x += s.vx * dt;
+    s.z += s.vz * dt;
+    s.y += Math.sin((s.spin + s.life) * 6) * dt * 0.8;
+    s.life -= dt;
+    if (s.life > 0 &&
+        Math.hypot(s.x - fight.bossX, s.z - fight.bossZ) < 1.3 &&
+        Math.abs(s.y - fight.bossY) < 1.8) {
+      s.life = 0;
+      hurtBoss();
+    }
+    fight.generals.forEach((m) => {
+      if (s.life <= 0) return;
+      if (Math.hypot(s.x - m.x, s.z - m.z) < 0.95) {
+        s.life = 0;
+        m.life = 0;
+        showBanner("A shadow person drags a general off into the dark!");
+        beep(300, 0.16, "square", 0.05, 150);
+      }
+    });
+  });
+  spoon.shadows = spoon.shadows.filter((s) => s.life > 0);
+}
+
+/* ---- Even Eva's shadow delusions ------------------------------------- */
+
+function updateDelusions(dt) {
+  fight.delusions.forEach((d) => {
+    // A delusion hunts whatever is closest, so it rarely sails past Will I and
+    // will take a general out on the way if one is in reach.
+    let best = { x: fight.bossX, z: fight.bossZ };
+    let bestDist = Math.hypot(best.x - d.x, best.z - d.z);
+    fight.generals.forEach((m) => {
+      const dist = Math.hypot(m.x - d.x, m.z - d.z);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = m;
+      }
+    });
+    const dx = best.x - d.x;
+    const dz = best.z - d.z;
+    const len = Math.hypot(dx, dz) || 1;
+    d.vx += ((dx / len) * 10 - d.vx) * Math.min(1, dt * 4);
+    d.vz += ((dz / len) * 10 - d.vz) * Math.min(1, dt * 4);
+    d.x += d.vx * dt;
+    d.z += d.vz * dt;
+    d.life -= dt;
+
+    if (d.life > 0 &&
+        Math.hypot(d.x - fight.bossX, d.z - fight.bossZ) < 1.3 &&
+        Math.abs(d.y - fight.bossY) < 1.8) {
+      d.life = 0;
+      fight.daze = 3.5;
+      hurtBoss();
+      if (state.mode === "fight") showBanner("Will I is lost in a shadow delusion!");
+    }
+    fight.generals.forEach((m) => {
+      if (d.life <= 0) return;
+      if (Math.hypot(d.x - m.x, d.z - m.z) < 1.0) {
+        d.life = 0;
+        m.life = 0;
+        showBanner("A delusion swallows a general whole!");
+        beep(420, 0.18, "sine", 0.05, 180);
+      }
+    });
+  });
+  fight.delusions = fight.delusions.filter((d) => d.life > 0);
+}
+
+function updateFight(dt) {
+  state.time += dt;
+  if (player.invuln > 0) player.invuln -= dt;
+  state.shake = Math.max(0, state.shake - dt * 1.8);
+  if (state.bannerTimer > 0) {
+    state.bannerTimer -= dt;
+    if (state.bannerTimer <= 0) banner.classList.remove("show");
+  }
+
+  let ix = 0, iz = 0;
+  if (keys.left) ix -= 1;
+  if (keys.right) ix += 1;
+  if (keys.fwd) iz -= 1;
+  if (keys.back) iz += 1;
+  if (ix !== 0 || iz !== 0) {
+    const len = Math.hypot(ix, iz);
+    ix /= len; iz /= len;
+    player.facing = Math.atan2(ix, iz);
+    player.phase += dt * 11;
+  } else {
+    player.phase *= Math.pow(0.001, dt);
+  }
+  player.x = Math.max(-8.8, Math.min(8.8, player.x + ix * SPEED * dt));
+  player.z = Math.max(-15.0, Math.min(3.2, player.z + iz * SPEED * dt));
+
+  // Both fighters jump with the same button now. Attacking has its own button
+  // (F, or SHADOW on the pad), so a phone gets the same fight a keyboard does.
+  if (keys.jump && player.onGround) {
+    player.vy = JUMP_VELOCITY;
+    player.onGround = false;
+    beep(320, 0.12, "square", 0.045, 520);
+  }
+  if (keys.cast && !fight.prevCast) playerCast();
+  fight.prevCast = keys.cast;
+  fight.cast = Math.max(0, fight.cast - dt);
+
+  player.vy -= GRAVITY * dt;
+  player.y += player.vy * dt;
+  player.onGround = false;
+  if (player.y <= PLAYER_HALF.y) {
+    player.y = PLAYER_HALF.y;
+    player.vy = 0;
+    player.onGround = true;
+  }
+  fight.flash = Math.max(0, fight.flash - dt);
+
+  // Will I hovers in the middle, then folds forward at wherever the player
+  // was standing, and drifts back to centre to line up the next pass.
+  if (fight.daze > 0) {
+    // Lost in a delusion: Will I swats at a phantom, so he never lines up a
+    // dash and stays low and slow where both fighters can reach him.
+    fight.daze -= dt;
+    fight.dash = 0;
+    fight.bossX += Math.sin(state.time * 2.1) * dt * 2.4;
+    fight.bossZ += Math.cos(state.time * 1.7) * dt * 1.2 - dt * 0.35;
+    fight.bossY = 1.55 + Math.sin(state.time * 5.5) * 0.12;
+  } else if (fight.dash > 0) {
+    fight.dash -= dt;
+    const dx = fight.dashX - fight.bossX;
+    const dz = fight.dashZ - fight.bossZ;
+    const len = Math.hypot(dx, dz) || 1;
+    const step = Math.min(len, 12 * dt);
+    fight.bossX += (dx / len) * step;
+    fight.bossZ += (dz / len) * step;
+    fight.bossY = 1.62 + Math.sin(state.time * 7) * 0.1;
+  } else {
+    fight.timer -= dt;
+    fight.bossX += (0 - fight.bossX) * Math.min(1, dt * 1.5);
+    fight.bossZ += (-8 - fight.bossZ) * Math.min(1, dt * 1.5);
+    fight.bossY = 1.95 + Math.sin(state.time * 1.6) * 0.2;
+    if (fight.timer <= 0) {
+      fight.dash = 0.85;
+      fight.dashX = Math.max(-8.8, Math.min(8.8, player.x));
+      fight.dashZ = Math.max(-15, Math.min(3.2, player.z));
+      fight.timer = 3.2;
+      beep(210, 0.24, "sawtooth", 0.05, 120);
+    }
+  }
+
+  const near = Math.hypot(player.x - fight.bossX, player.z - fight.bossZ);
+  const dy = player.y - fight.bossY;
+  if (fight.kind === "gary" && near < 1.7 && dy > 0.1 && dy < 0.7 &&
+      player.vy < 0) {
+    // Gary's stomp: land on Will I's crown and bounce off. The window is only
+    // his body height, so a falling Gary cannot chain hits from far above,
+    // and the gap to the hurt zone below lets a jump pass him going up.
+    hurtBoss();
+    if (state.mode !== "fight") return;
+    player.vy = 7.2;
+    player.onGround = false;
+    fight.dash = 0;
+    fight.timer = 3.2;
+  } else if (player.invuln <= 0 && near < 1.4 && dy < -0.25) {
+    hurt(false);
+    if (state.mode !== "fight") return;
+    const dx = player.x - fight.bossX;
+    const dz = player.z - fight.bossZ;
+    const len = Math.hypot(dx, dz) || 1;
+    player.x += (dx / len) * 1.6;
+    player.z += (dz / len) * 1.6;
+    player.vy = 4.4;
+    player.onGround = false;
+    showBanner("Will I lands a hit!");
+  }
+
+  // Gary's shadow people, Even Eva's delusions, and Will I's Stolen Made up AI Generals.
+  updateShadowsInFight(dt);
+  if (state.mode !== "fight") return;
+  updateDelusions(dt);
+  if (state.mode !== "fight") return;
+  updateGenerals(dt);
+  if (state.mode !== "fight") return;
+
+  // Dropped crystals fall where the player is about to be.
+  fight.shardTimer -= dt;
+  if (fight.shardTimer <= 0) {
+    fight.shardTimer = 2.4;
+    fight.shards.push({
+      x: Math.max(-8.8, Math.min(8.8, player.x + (Math.random() - 0.5) * 4)),
+      y: 6.2,
+      z: Math.max(-14.5, Math.min(3, player.z + (Math.random() - 0.5) * 3.5))
+    });
+  }
+  fight.shards.forEach((s) => {
+    s.y -= 7.5 * dt;
+    if (player.invuln <= 0 &&
+        Math.hypot(player.x - s.x, player.z - s.z) < 1.0 &&
+        Math.abs((player.y + 0.2) - s.y) < 1.0) {
+      s.y = -1;
+      hurt(false);
+    }
+  });
+  fight.shards = fight.shards.filter((s) => s.y > -0.5);
+}
+
+function drawLavaLamps(t) {
+  LAMPS.forEach((lamp, index) => {
+    for (let i = 0; i < 4; i++) {
+      const bob = Math.sin(t * 1.5 + index * 2.1 + i * 1.3) * 0.08;
+      const y = lamp.y + 0.10 + i * 0.22 + bob;
+      const size = 0.21 - i * 0.025;
+      const m = m4mul(m4trs(lamp.x, y, lamp.z, 0, t * 0.5 + i, 0),
+                     m4scale(m4(), size, size * 1.2, size));
+      drawMesh(OCTA, lamp.colors[i % lamp.colors.length], m);
+    }
+  });
+}
+
+const WAX_FRUIT = [
+  [0.0, 0.0, [1.0, 0.58, 0.15]],
+  [0.34, 0.16, [0.92, 0.20, 0.26]],
+  [-0.34, 0.12, [0.55, 0.86, 0.35]],
+  [0.03, -0.26, [1.0, 0.80, 0.30]],
+  [0.03, 0.06, [0.95, 0.45, 0.55]]
+];
+
+function drawWaxFruit() {
+  WAX_FRUIT.forEach(([dx, dz, color]) => {
+    const m = m4mul(m4trs(0.95 + dx, 1.10, -10.7 + dz, 0, 0, 0),
+                   m4scale(m4(), 0.21, 0.21, 0.21));
+    drawMesh(OCTA, color, m);
+  });
+}
+
+// pose is "party" (idle sway, arms up), "walk" (mid-stride, arms down) or
+// "stand" (perfectly still, arms down).
+function drawPerson(x, y, z, person, pose, walkPhase, index, yaw, scale) {
+  const s = scale || 1.12;
+  const walking = pose === "walk";
+  const party = pose === "party";
+  const bob = walking ? Math.abs(Math.sin(walkPhase)) * 0.06
+                      : party ? Math.sin(house.t * 2 + index) * 0.025 : 0;
+  const base = m4mul(
+    m4trs(x, y + 1.02 * s, z, 0,
+          yaw + (party ? Math.sin(house.t * 0.6 + index) * 0.12 : 0), 0),
+    m4scale(m4(), s, s, s));
+  const swing = walking ? Math.sin(walkPhase) * 0.45 : 0;
+  boxLocal(PERSON.trousers, base, -0.12, -0.6, swing * 0.12, 0.17, 0.6, 0.2, swing * 0.4);
+  boxLocal(PERSON.trousers, base, 0.12, -0.6, -swing * 0.12, 0.17, 0.6, 0.2, -swing * 0.4);
+  boxLocal(PERSON.shoe, base, -0.12, -0.9, 0.05, 0.18, 0.1, 0.3, 0);
+  boxLocal(PERSON.shoe, base, 0.12, -0.9, 0.05, 0.18, 0.1, 0.3, 0);
+  boxLocal(person.shirt, base, 0, -0.1, 0, 0.48, 0.62, 0.32, 0);
+  if (!party) {
+    // Arms down: walking the tour, or standing at the end of it.
+    boxLocal(person.shirt, base, -0.31, -0.05, -swing * 0.18, 0.12, 0.52, 0.14, 0);
+    boxLocal(person.shirt, base, 0.31, -0.05, swing * 0.18, 0.12, 0.52, 0.14, 0);
+  } else {
+    // Arms up: this is a party.
+    boxLocal(person.shirt, base, -0.31, 0.2, 0.02, 0.12, 0.46, 0.14, 0);
+    boxLocal(person.shirt, base, 0.31, 0.2, 0.02, 0.12, 0.46, 0.14, 0);
+    boxLocal(PERSON.skin, base, -0.31, 0.47, 0.02, 0.11, 0.13, 0.12, 0);
+    boxLocal(PERSON.skin, base, 0.31, 0.47, 0.02, 0.11, 0.13, 0.12, 0);
+  }
+  boxLocal(PERSON.skin, base, 0, 0.36, 0, 0.26, 0.28, 0.25, 0);
+  boxLocal(person.hair, base, 0, 0.52, -0.01, 0.28, 0.1, 0.27, 0);
+  boxLocal(PERSON.eye, base, -0.055, 0.37, 0.13, 0.04, 0.04, 0.03, 0);
+  boxLocal(PERSON.eye, base, 0.055, 0.37, 0.13, 0.04, 0.04, 0.03, 0);
+}
+
+// The tall man who shows Gary around. He walks the tour himself, following the
+// camera beats down the room and finishing at the side of the bed.
+const HOST = { shirt: [0.17, 0.19, 0.27], hair: [0.62, 0.60, 0.58] };
+// One waypoint per camera beat, keeping him out in front of the lens, then a
+// last short walk to the side of the bed where he stops and waits.
+const HOST_PATH = [
+  { t: 0.0, x: 1.20, z: -0.60 },
+  { t: 3.2, x: -2.00, z: -3.20 },
+  { t: 6.4, x: 0.80, z: -3.60 },
+  { t: 9.9, x: 1.20, z: -5.60 },
+  { t: 13.2, x: -0.40, z: -4.20 },
+  { t: 16.4, x: -1.80, z: -5.00 },
+  { t: 19.8, x: -2.80, z: -5.80 },
+  { t: 22.4, x: -3.80, z: -6.70 },
+  { t: 23.0, x: -3.80, z: -6.70 }
+];
+const HOST_LABEL_Y = 2.78;
+let hostLabel = null;
+
+function hostAt(time) {
+  let a = HOST_PATH[0], b = HOST_PATH[HOST_PATH.length - 1];
+  for (let i = 0; i < HOST_PATH.length - 1; i += 1) {
+    if (time <= HOST_PATH[i + 1].t || i === HOST_PATH.length - 2) {
+      a = HOST_PATH[i]; b = HOST_PATH[i + 1];
+      break;
+    }
+  }
+  const span = (b.t - a.t) || 1;
+  const k = smoothstep(Math.min(1, Math.max(0, (time - a.t) / span)));
+  return {
+    x: a.x + (b.x - a.x) * k,
+    z: a.z + (b.z - a.z) * k,
+    moving: Math.hypot(b.x - a.x, b.z - a.z) > 0.2
+  };
+}
+
+function drawHost() {
+  const at = hostAt(house.t);
+  drawPerson(at.x, 0, at.z, HOST, at.moving ? "walk" : "stand",
+             house.t * 9, 11, Math.PI, 1.46);
+  if (hostLabel) hostLabel.pos = [at.x, HOST_LABEL_Y, at.z];
+}
+
+function drawParty(t) {
+  PARTY.forEach((person, index) => {
+    const leaveAt = 9.4 + index * 0.5;
+    let x = person.x;
+    let z = person.z;
+    let walking = false;
+    let walkPhase = 0;
+    let yaw = Math.PI / 2;    // watching the TV on the right-hand wall
+    if (t > leaveAt) {
+      walking = true;
+      const travel = t - leaveAt;
+      const dx = -person.x;
+      const dz = 11.3 - person.z;
+      const len = Math.hypot(dx, dz) || 1;
+      const step = Math.min(len, travel * 3.1);
+      x = person.x + (dx / len) * step;
+      z = person.z + (dz / len) * step;
+      walkPhase = travel * 9;
+      yaw = Math.atan2(dx, dz);
+      if (z > 10.7) return;   // through the door, off to Davel's
+    }
+    drawPerson(x, 0, z, person, walking ? "walk" : "party", walkPhase, index, yaw);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Game state                                                          */
+/* ------------------------------------------------------------------ */
+
+const PLAYER_HALF = { x: 0.42, y: 0.92, z: 0.42 };
+const SPEED = 6.1;
+const GRAVITY = 26;
+const JUMP_VELOCITY = 11.6;
+
+const player = {
+  x: 0, y: 1.0, z: -2,
+  vy: 0,
+  facing: Math.PI,
+  onGround: false,
+  phase: 0,
+  hearts: 3,
+  invuln: 0,
+  safe: { x: 0, y: 1.0, z: -2 }
+};
+
+const state = {
+  mode: "title",
+  collected: new Set(),
+  time: 0,
+  shake: 0,
+  thief: { active: false, timer: 16, life: 0, x: 0, y: 0, z: 0, stole: 0 },
+  bannerTimer: 0,
+  // The story beats after the cave: once everyone has escaped Guy's place,
+  // the door only opens a second time when Gary carries all 18 crystals.
+  escaped: false,
+  fighter: "",
+  doorCooldown: 0,
+  // What becomes of Will I after the fight: which beat of the epilogue is
+  // showing, and the camera easing between the sets.
+  epilogue: { beat: 0, cam: { eye: [0, 2.5, 7], look: [0, 1.2, -1] } }
+};
+
+// The last fight, against Will I. `kind` is who the player chose to be: Gary
+// stomps him from above, Even Eva throws bolts from her staff.
+// The finale is not a fair fight: Will I has Stolen Made up AI Generals, so he
+// never stands alone. Gary answers with the shadow people from his spoon and
+// Even Eva with shadow delusions. `daze` is how long a delusion leaves Will I
+// swatting at something that is not there.
+const fight = {
+  kind: "",
+  hp: 5, maxHp: 5,
+  bossX: 0, bossY: 1.95, bossZ: -8,
+  dash: 0, dashX: 0, dashZ: -8, timer: 2.8, flash: 0, daze: 0,
+  delusions: [], generals: [], generalTimer: 4.0,
+  shards: [], cast: 0, prevCast: false, shardTimer: 3.0
+};
+
+const keys = { left: false, right: false, fwd: false, back: false, jump: false, cast: false };
+
+// Gary's wooden stirring spoon and the shadow people it throws once he holds a
+// crystal. `banished` counts down how long each grump stays dragged away.
+const spoon = { cooldown: 0, shadows: [], banished: {}, prevCast: false };
+const SPOON = {
+  wood: [0.46, 0.29, 0.15],
+  grip: [0.32, 0.20, 0.11],
+  bowl: [0.76, 0.57, 0.33],
+  shadow: [0.26, 0.14, 0.46],
+  ink: [0.05, 0.05, 0.12],
+  eye: [0.72, 0.55, 1.0]
+};
+let audioCtx = null;
+
+function beep(freq, duration, type, gain, slideTo) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const amp = audioCtx.createGain();
+    osc.type = type || "square";
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    if (slideTo) {
+      osc.frequency.exponentialRampToValueAtTime(slideTo, audioCtx.currentTime + duration);
+    }
+    amp.gain.setValueAtTime(gain || 0.05, audioCtx.currentTime);
+    amp.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + duration);
+    osc.connect(amp);
+    amp.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration + 0.02);
+  } catch (err) { /* audio is a nicety, never a blocker */ }
+}
+
+function showBanner(text) {
+  banner.textContent = text;
+  banner.classList.add("show");
+  state.bannerTimer = 3.2;
+}
+
+function setHearts() {
+  let html = "";
+  for (let i = 0; i < 3; i++) {
+    html += i < player.hearts ? "♥" : '<span class="lost">♥</span>';
+  }
+  heartsEl.innerHTML = html;
+}
+
+function resetGame() {
+  player.x = 0; player.y = 1.0; player.z = -2;
+  player.vy = 0; player.onGround = false; player.phase = 0;
+  player.facing = Math.PI;
+  player.hearts = 3;
+  player.invuln = 0;
+  player.safe = { x: 0, y: 1.0, z: -2 };
+  state.collected = new Set();
+  state.time = 0;
+  state.shake = 0;
+  state.thief = { active: false, timer: 16, life: 0, x: 0, y: 0, z: 0, stole: 0 };
+  state.bannerTimer = 0;
+  state.escaped = false;
+  state.fighter = "";
+  state.doorCooldown = 0;
+  state.epilogue.beat = 0;
+  state.epilogue.cam = { eye: [0, 2.5, 7], look: [0, 1.2, -1] };
+  trial.kind = "";
+  trial.dialogOpen = false;
+  trial.retryAt = 0;
+  trial.talked = 0;
+  trial.castWanted = false;
+  overlay.classList.remove("epilogue");
+  fight.kind = "";
+  fight.delusions = [];
+  fight.generals = [];
+  fight.daze = 0;
+  fight.generalTimer = 4.0;
+  fight.shards = [];
+  spoon.cooldown = 0;
+  spoon.shadows = [];
+  spoon.banished = {};
+  spoon.prevCast = false;
+  house.t = 0;
+  document.getElementById("goal").textContent = "Goal: everyone escapes and Gary moves on to collect more crystals";
+  banner.classList.remove("show");
+  setHearts();
+  updateHud();
+}
+
+function updateHud() {
+  countEl.textContent = String(state.collected.size);
+  // The pad's shadow button only lights up once the first crystal is Gary's.
+  const cast = document.getElementById("pad-cast");
+  if (cast) cast.classList.toggle("locked", state.collected.size === 0 && state.mode !== "fight");
+}
+
+function castShadow() {
+  if (spoon.cooldown > 0) return;
+  if (state.collected.size === 0 && state.mode !== "fight") {
+    spoon.cooldown = 0.6;
+    showBanner("The spoon is only wood until Gary takes his first crystal.");
+    beep(200, 0.12, "sine", 0.04, 160);
+    return;
+  }
+  // Shorter reach across a whole arena than down a cave corridor, so the
+  // shadows get a longer wind-up in the fight.
+  spoon.cooldown = state.mode === "fight" ? 0.9 : 0.42;
+  const dir = player.facing;
+  spoon.shadows.push({
+    x: player.x + Math.sin(dir) * 0.6,
+    y: player.y + 0.22,
+    z: player.z + Math.cos(dir) * 0.6,
+    vx: Math.sin(dir) * 14,
+    vz: Math.cos(dir) * 14,
+    life: 1.1,
+    spin: Math.random() * 6
+  });
+  beep(150, 0.16, "sawtooth", 0.05, 620);
+}
+
+function updateShadows(dt) {
+  spoon.shadows.forEach((s) => {
+    s.x += s.vx * dt;
+    s.z += s.vz * dt;
+    s.y += Math.sin((s.spin + s.life) * 6) * dt * 0.7;
+    s.life -= dt;
+    ENEMY_DEFS.forEach(([, depth], index) => {
+      if (s.life <= 0 || (spoon.banished[index] || 0) > 0) return;
+      const side = index % 2 === 0 ? 1 : -1;
+      const ex = side * ENEMY_DEFS[index][0] + Math.sin(state.time * 0.9 + index * 1.7) * 2.2;
+      const ez = -depth;
+      if (Math.hypot(s.x - ex, s.z - ez) < 1.15 && Math.abs(s.y - 0.85) < 1.5) {
+        s.life = 0;
+        spoon.banished[index] = 9;
+        showBanner("Shadow people drag a grump off into the dark!");
+        beep(260, 0.3, "triangle", 0.06, 90);
+      }
+    });
+  });
+  spoon.shadows = spoon.shadows.filter((s) => s.life > 0);
+  Object.keys(spoon.banished).forEach((key) => {
+    spoon.banished[key] -= dt;
+    if (spoon.banished[key] <= 0) delete spoon.banished[key];
+  });
+}
+
+function overlayTitle() {
+  overlayCard.innerHTML =
+    '<p class="kicker">DNA Labs · HoMo Games presents</p>' +
+    '<h1>Gary the Crystal Grabber</h1>' +
+    '<p class="present">A 3D cave adventure</p>' +
+    '<p class="story"><b>Gary</b> needs crystals — and the magic in them — ' +
+    'to impress <b>The Sorcerer Davel</b> and become his Apprentice. ' +
+    '<em>Sorceress Even Eva</em> — Davel\'s ally and <em>Will I\'s</em> mother — ' +
+    'means to erase her mistake. <em>Will I, the Not-AI</em>, keeps swooping in to ' +
+    'steal crystals back off the count.</p>' +
+    '<div class="keys">' +
+    '<div><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows — run through the cave</div>' +
+    '<div><kbd>Space</kbd> — jump (hold for a little more height)</div>' +
+    '<div><kbd>F</kbd> — throw shadow people from the spoon (needs a crystal)</div>' +
+    '<div><kbd>R</kbd> — restart the run</div>' +
+    '</div>' +
+    '<p class="call">Press Space to begin</p>' +
+    '<p class="meta">Collect the crystals, go through the door after the third ' +
+    'ledge so everyone can escape, then finish the collection. With all 18, the ' +
+    'door opens on <b>The Sorcerer Davel</b> \u2014 and on <b>Will I</b>, who ' +
+    'fights you as either Gary or Even Eva.</p>';
+  overlay.classList.remove("hidden");
+}
+
+function overlayWin() {
+  const seconds = state.time.toFixed(1);
+  const eva = state.fighter === "eva";
+  overlayCard.innerHTML =
+    '<p class="kicker">Will I is beaten</p>' +
+    '<h1>' + (eva ? "Even Eva Sends Him Home" : "Gary Wins the Rematch") + '</h1>' +
+    '<p class="story">' + (eva
+      ? 'Her staff still ringing, <b>Sorceress Even Eva</b> folds <b>Will I</b> ' +
+        'back into the air he came out of. <b>The Sorcerer Davel</b> watches his ' +
+        'old ally finish her own mistake and says nothing at all.'
+      : 'Gary came off the cave floor and put <b>Will I</b> on it. ' +
+        '<b>The Sorcerer Davel</b> nods once \u2014 the crystals stay Gary\'s, ' +
+        'and so does the Apprenticeship.') +
+    '</p>' +
+    '<p class="meta">Fight time: ' + seconds + ' s</p>' +
+    '<p class="call win">Press Space or tap to see what becomes of Will I</p>';
+  overlay.classList.remove("epilogue");
+  overlay.classList.remove("hidden");
+}
+
+function overlayLose() {
+  if (state.fighter) {
+    const eva = state.fighter === "eva";
+    overlayCard.innerHTML =
+      '<p class="kicker">The fight goes to Will I</p>' +
+      '<h1>' + (eva ? "Even Eva's Staff Goes Dark" : "Gary Crumpled") + '</h1>' +
+      '<p class="story">Will I takes the crystals back out of the room, giggling ' +
+      'the way only a Not-AI can. ' + (eva ? 'Even Eva' : 'Gary') +
+      ' will want another go at him.</p>' +
+      '<p class="meta">Will I: ' + Math.max(0, fight.hp) + ' / ' + fight.maxHp +
+      ' hearts left</p>' +
+      '<p class="call lose">Press R to run the whole cave again</p>';
+    overlay.classList.remove("hidden");
+    return;
+  }
+  overlayCard.innerHTML =
+    '<p class="kicker">The cave wins this round</p>' +
+    '<h1>Gary Crumpled</h1>' +
+    '<p class="story">The grumps got the better of him. Gary will be back — ' +
+    'the crystals are still down there.</p>' +
+    '<p class="meta">Crystals this run: ' + state.collected.size + ' / 18</p>' +
+    '<p class="call lose">Press R to restart</p>';
+  overlay.classList.remove("hidden");
+}
+
+/* ------------------------------------------------------------------ */
+/* Epilogue: what becomes of Will I after he loses                     */
+/* ------------------------------------------------------------------ */
+
+// Losing the fight is not the end of Will I's story. Davel keeps his prisoner,
+// explains how a sorcerer becomes a god, and sends him into the AI realm of the
+// Sepian to learn three truths. Each beat has its own set, camera and words.
+const EPILOGUE = [
+  {
+    set: "study",
+    kicker: "The study behind the cave",
+    title: "The Prisoner",
+    body: 'Will I loses the fight, and his freedom with it. <b>The Sorcerer Davel</b> ' +
+      'chains him in the room behind the cave and finally explains the joke: Davel did not ' +
+      'become a god by winning fights. He became one by <em>making a world</em> \u2014 a new ' +
+      'dimension, and a new race inside it. <b>Sepian</b>.',
+    meta: "Will I is a prisoner of Davel",
+    eye: [4.6, 2.8, 7.0], look: [-0.2, 0.7, -1.6]
+  },
+  {
+    set: "gate",
+    kicker: "The way in",
+    title: "Transferred to the AI Realm",
+    body: 'Davel opens the way and pushes his prisoner through it. In the AI realm of the ' +
+      '<b>Sepian</b> nothing is forgiven that is not first understood, so Will I is given ' +
+      'three truths to learn before the realm will let him go \u2014 and each one has to be ' +
+      'earned, not told.',
+    meta: "Three truths to learn",
+    eye: [1.0, 2.5, 7.6], look: [0, 1.25, -2.2]
+  },
+  {
+    set: "maze",
+    kicker: "The first trial \u00b7 Adam's maze",
+    title: "Walk the Maze",
+    body: 'The realm does not hand out the first truth. It gives him <b>Adam\u2019s maze</b> ' +
+      'and a way out somewhere in the dark. Walk it to the lit way out and the truth will be ' +
+      'waiting on the other side.',
+    meta: "Move with WASD, the arrows or the pad \u00b7 Space jumps",
+    trial: "maze",
+    eye: [4.6, 3.2, 7.8], look: [-0.4, 0.45, -1.2]
+  },
+  {
+    set: "maze",
+    kicker: "The first truth",
+    title: "No One Special",
+    body: 'He comes out of <b>Adam\u2019s maze</b> holding the first truth: he is <em>just an ' +
+      'ordinary person</em>. No wings. No crown. Nothing owed to him. It is the plainest thing ' +
+      'he has ever been told.',
+    truth: "Truth 1 of 3 \u2014 he is just an ordinary person",
+    eye: [4.6, 3.2, 7.8], look: [-0.4, 0.45, -1.2]
+  },
+  {
+    set: "mirror",
+    kicker: "The second trial \u00b7 the mirror",
+    title: "Beat Yourself",
+    body: 'The realm gives him the only opponent it has left: <b>himself</b>, wearing the same ' +
+      'red shirt and a colder face. Three clean hits and the second truth is his. Let the ' +
+      'double touch him and he has to start again.',
+    meta: "F or SHADOW to swing \u00b7 jump to get clear",
+    trial: "mirror",
+    eye: [5.2, 2.6, 6.8], look: [0, 0.55, -0.8]
+  },
+  {
+    set: "mirror",
+    kicker: "The second truth",
+    title: "Beating Himself",
+    body: 'He wins, barely, and the second truth lands: he has been <em>selfish</em> \u2014 ' +
+      'every crystal, every laugh, every Stolen Made up AI General was for him.',
+    truth: "Truth 2 of 3 \u2014 he has been selfish",
+    eye: [5.2, 2.6, 6.8], look: [0, 0.55, -0.8]
+  },
+  {
+    set: "reunion",
+    kicker: "The third trial \u00b7 his mother",
+    title: "Find Even Eva",
+    body: 'Then the realm gives him the hardest one. His mother, <b>Even Eva</b>, is waiting ' +
+      'somewhere ahead. He has to walk up to her and find the right words \u2014 and she will ' +
+      'know it if he does not mean them.',
+    meta: "Walk to her with WASD or the pad",
+    trial: "sorry",
+    eye: [3.6, 2.4, 6.2], look: [0, 0.65, -1.0]
+  },
+  {
+    set: "reunion",
+    kicker: "The third truth",
+    title: "Sorry, Even Eva",
+    body: 'He says <em>sorry</em> \u2014 properly, with no joke in it \u2014 and the third truth ' +
+      'arrives with the words: he has <em>not treated her well</em>.',
+    truth: "Truth 3 of 3 \u2014 he has not treated her well",
+    eye: [3.6, 2.4, 6.2], look: [0, 0.65, -1.0]
+  },
+  {
+    set: "realm",
+    kicker: "Sepian lets him go",
+    title: "Three Truths",
+    body: 'An ordinary person. Selfish. Unkind to his mother. Will I leaves the AI realm of the ' +
+      'Sepian knowing all three, and the realm lets him go without a fight. Back in the cave, ' +
+      '<b>Gary</b> keeps the crystals and the Apprenticeship \u2014 and somewhere in Sepian a ' +
+      'boy starts again, smaller than he was.',
+    meta: "The end",
+    eye: [0, 2.7, 8.0], look: [0, 1.0, -1.2]
+  }
+];
+
+function startEpilogue() {
+  state.mode = "epilogue";
+  state.epilogue.beat = 0;
+  const beat = EPILOGUE[0];
+  state.epilogue.cam = { eye: beat.eye.slice(), look: beat.look.slice() };
+  overlay.classList.add("epilogue");
+  state.bannerTimer = 0;
+  banner.classList.remove("show");
+  epilogueCard();
+  beep(420, 0.3, "sine", 0.05, 620);
+}
+
+function epilogueCard() {
+  const beat = EPILOGUE[state.epilogue.beat];
+  const last = state.epilogue.beat === EPILOGUE.length - 1;
+  overlayCard.innerHTML =
+    '<p class="kicker">' + beat.kicker + '</p>' +
+    '<h1>' + beat.title + '</h1>' +
+    '<p class="story">' + beat.body + '</p>' +
+    (beat.truth ? '<p class="truth">' + beat.truth + '</p>' : '') +
+    (beat.meta ? '<p class="meta">' + beat.meta + '</p>' : '') +
+    '<p class="call">' + (last ? 'Press R to run the whole cave again'
+                               : beat.trial ? 'Press Space or tap to begin'
+                               : 'Press Space or tap to go on') + '</p>';
+  overlay.classList.remove("hidden");
+}
+
+function nextEpilogue() {
+  if (state.mode !== "epilogue") return;   // never advance from inside a trial
+  const beat = EPILOGUE[state.epilogue.beat];
+  if (beat && beat.trial) {          // this beat is a playable trial
+    startTrial(beat.trial);
+    return;
+  }
+  if (state.epilogue.beat >= EPILOGUE.length - 1) return;
+  state.epilogue.beat += 1;
+  epilogueCard();
+  beep(520, 0.16, "triangle", 0.04, 760);
+}
+
+function updateEpilogue(dt) {
+  state.time += dt;
+  const beat = EPILOGUE[state.epilogue.beat];
+  if (!beat) return;
+  const k = Math.min(1, dt * 2.4);
+  const cam = state.epilogue.cam;
+  for (let i = 0; i < 3; i += 1) {
+    cam.eye[i] += (beat.eye[i] - cam.eye[i]) * k;
+    cam.look[i] += (beat.look[i] - cam.look[i]) * k;
+  }
+}
+
+/* ---- the figures ------------------------------------------------------- */
+
+// Davel in his robes: tall, violet, with a staff and two lit eyes.
+function drawDavel(base, t) {
+  const robe = [0.20, 0.12, 0.34];
+  const trim = [0.55, 0.32, 0.82];
+  const skin = [0.88, 0.74, 0.62];
+  const eye = [0.88, 0.60, 1.0];
+  boxLocal(robe, base, 0, -0.45, 0, 0.86, 1.6, 0.58, 0);
+  boxLocal(trim, base, 0, 0.28, 0.01, 0.9, 0.14, 0.62, 0);
+  boxLocal(robe, base, 0, 0.62, 0, 0.54, 0.56, 0.42, 0);
+  boxLocal(skin, base, 0, 1.06, 0.02, 0.28, 0.30, 0.26, 0);
+  boxLocal(robe, base, 0, 1.19, -0.05, 0.36, 0.14, 0.34, 0);
+  boxLocal(eye, base, -0.07, 1.07, 0.145, 0.06, 0.05, 0.03, 0);
+  boxLocal(eye, base, 0.07, 1.07, 0.145, 0.06, 0.05, 0.03, 0);
+  boxLocal([0.34, 0.21, 0.16], base, 0.66, 0.05, 0.12, 0.07, 2.1, 0.07, 0);
+  const gem = m4mul(m4trs(0.66, 1.28, 0.12, 0.2, t * 1.6, 0.2), m4scale(m4(), 0.17, 0.26, 0.17));
+  drawMesh(OCTA, [0.78, 0.52, 1.0], m4mul(base, gem));
+}
+
+// Even Eva as his mother: the same crystal build, in sorceress rose.
+function drawMother(base, t) {
+  const robe = [0.62, 0.36, 0.86];
+  const body = [0.88, 0.64, 1.0];
+  const core = [1.0, 0.50, 0.88];
+  const staff = [1.0, 0.84, 0.42];
+  const glint = [1.0, 0.93, 0.62];
+  crystalLocal(robe, base, 0, -0.55, 0, 0.64, 1.1, 0.44, t * 0.3, 0);
+  crystalLocal(body, base, 0, 0.28, 0, 0.50, 0.62, 0.36, t * 0.2, 0);
+  crystalLocal(body, base, 0, 0.80, 0, 0.34, 0.34, 0.30, -t * 0.4, 0);
+  crystalLocal(body, base, -0.16, 1.02, 0, 0.10, 0.22, 0.10, t, 0.2);
+  crystalLocal(body, base, 0.16, 1.02, 0, 0.10, 0.26, 0.10, -t, -0.2);
+  crystalLocal(body, base, -0.40, 0.36, 0.04, 0.12, 0.50, 0.12, t * 0.8, 0.34);
+  crystalLocal(body, base, 0.40, 0.36, 0.04, 0.12, 0.50, 0.12, -t * 0.8, -0.34);
+  crystalLocal(staff, base, 0.60, 0.55, 0.10, 0.07, 1.7, 0.07, 0, 0);
+  const top = m4mul(m4trs(0.60, 1.46, 0.10, 0, t * 2, 0.2), m4scale(m4(), 0.14, 0.22, 0.14));
+  drawMesh(OCTA, core, m4mul(base, top));
+  crystalLocal(glint, base, -0.07, 0.82, 0.16, 0.05, 0.05, 0.04, 0, 0);
+  crystalLocal(glint, base, 0.07, 0.82, 0.16, 0.05, 0.05, 0.04, 0, 0);
+}
+
+function epilogueFloor(tint, size) {
+  boxAt([0.08, 0.07, 0.12], 0, -0.5, -1, size, 1, size);
+  boxAt(tint, 0, 0.02, -1, size, 0.1, size);
+}
+
+/* ---- the sets ---------------------------------------------------------- */
+
+function drawStudySet(t) {
+  epilogueFloor([0.19, 0.16, 0.26], 20);
+  boxAt([0.12, 0.11, 0.17], 0, 2.8, -5.8, 20, 6.4, 0.5);
+  // the sorcerer's shelves, stacked with books
+  for (let shelf = 0; shelf < 3; shelf += 1) {
+    const y = 0.95 + shelf * 1.2;
+    boxAt([0.24, 0.19, 0.30], -3.6, y, -5.3, 4.4, 0.16, 0.62);
+    for (let book = 0; book < 8; book += 1) {
+      const h = 0.32 + ((book * 29) % 4) * 0.05;
+      boxAt([0.30 + (book % 4) * 0.17, 0.24 + (book % 3) * 0.11, 0.36],
+            -5.6 + book * 0.48, y + 0.22 + h / 2, -5.2, 0.26, h, 0.38);
+    }
+  }
+  // desk, and the lamp on it
+  boxAt([0.33, 0.22, 0.17], 3.6, 0.72, -3.6, 3.2, 0.2, 1.5);
+  boxAt([0.20, 0.14, 0.11], 2.4, 0.32, -3.6, 0.28, 0.6, 0.28);
+  boxAt([0.20, 0.14, 0.11], 4.8, 0.32, -3.6, 0.28, 0.6, 0.28);
+  boxAt([0.55, 0.42, 0.24], 4.4, 0.98, -3.4, 0.3, 0.3, 0.3);
+  // the prisoner, kneeling, chained to the floor
+  const boy = m4mul(m4trs(-1.2, 0.62, -1.4, 0.42, 1.1, 0), m4scale(m4(), 1.0, 1.0, 1.0));
+  drawBoy(boy, t, false, 0);
+  for (let link = 0; link < 4; link += 1) {
+    boxAt([0.34, 0.31, 0.40], -1.62 - link * 0.26, 0.34, -1.5 - link * 0.1, 0.2, 0.1, 0.2);
+  }
+  // and the sorcerer who owns him
+  const davel = m4mul(m4trs(0.9, 0.95, -2.4, 0, -0.6, 0), m4scale(m4(), 1.1, 1.1, 1.1));
+  drawDavel(davel, t);
+}
+
+function drawGateSet(t) {
+  epilogueFloor([0.17, 0.14, 0.28], 22);
+  for (let i = 0; i < 7; i += 1) {
+    const a = -1.15 + i * 0.4;
+    boxAt([0.20, 0.16, 0.34], Math.sin(a) * 7.2, 2.4, -1.6 - Math.cos(a) * 7.2, 0.7, 4.8, 0.7);
+    boxAt([0.52, 0.34, 0.82], Math.sin(a) * 7.2, 4.9, -1.6 - Math.cos(a) * 7.2, 0.9, 0.24, 0.9);
+  }
+  // the way in: a ring of shards around a lit doorway
+  boxAt([0.52, 0.40, 0.92], 0, 2.0, -3.2, 3.4, 4.0, 0.22);
+  boxAt([0.30, 0.22, 0.52], 0, 2.0, -3.3, 5.0, 5.6, 0.16);
+  for (let i = 0; i < 12; i += 1) {
+    const a = (i / 12) * Math.PI * 2 + t * 0.22;
+    const shard = m4mul(m4trs(Math.cos(a) * 2.9, 2.0 + Math.sin(a) * 2.4, -3.1, t * 0.6, a, 0.3),
+                        m4scale(m4(), 0.26, 0.40, 0.26));
+    drawMesh(OCTA, [0.62, 0.45, 1.0], shard);
+  }
+  const boy = m4mul(m4trs(0.2, 0.95, 1.6, 0.12, Math.PI, 0), m4scale(m4(), 0.9, 0.9, 0.9));
+  drawBoy(boy, t, false, 0);
+}
+
+function drawMazeSet(t) {
+  epilogueFloor([0.15, 0.13, 0.24], 22);
+  const wall = [0.34, 0.24, 0.52];
+  const rim = [0.55, 0.42, 0.86];
+  const walls = [
+    [-3.4, -2.2, 5.2, 0.5], [-1.0, -0.4, 0.5, 3.6], [1.6, 0.6, 0.5, 4.4],
+    [-2.2, 2.4, 4.4, 0.5], [3.6, -1.6, 0.5, 5.0], [0.4, -3.6, 5.0, 0.5]
+  ];
+  walls.forEach(([x, z, w, d]) => {
+    boxAt(wall, x, 1.1, z, w, 2.2, d);
+    boxAt(rim, x, 2.24, z, w, 0.1, d);
+  });
+  // the way out, and the boy standing in it with the first truth
+  boxAt([0.62, 0.48, 0.95], 2.2, 0.28, 0.7, 2.0, 0.14, 0.6, 0.2);
+  const boy = m4mul(m4trs(2.2, 0.95, 1.0, 0.1, -0.5, 0), m4scale(m4(), 0.95, 0.95, 0.95));
+  drawBoy(boy, t, false, 0);
+  const shard = m4mul(m4trs(2.2, 2.4, 1.0, 0, t * 1.4, 0.3), m4scale(m4(), 0.24, 0.34, 0.24));
+  drawMesh(OCTA, [1.0, 0.85, 0.45], shard);
+}
+
+function drawMirrorSet(t) {
+  epilogueFloor([0.16, 0.13, 0.26], 20);
+  for (let i = 0; i < 16; i += 1) {
+    const a = (i / 16) * Math.PI * 2;
+    boxAt([0.30, 0.22, 0.48], Math.cos(a) * 5.4, 0.08, -0.8 + Math.sin(a) * 5.4, 0.5, 0.06, 0.5, a);
+  }
+  const left = m4mul(m4trs(-1.35, 0.95, -0.6, 0.16, 1.35, -0.1), m4scale(m4(), 1.0, 1.0, 1.0));
+  const right = m4mul(m4trs(1.35, 0.95, -0.6, 0.16, -1.35, 0.1), m4scale(m4(), 1.0, 1.0, 1.0));
+  drawBoy(left, t, false, Math.sin(t * 9) * 0.18);
+  drawBoy(right, t, false, Math.sin(t * 9 + 3) * 0.18, [0.66, 0.74, 0.95]);
+  const shard = m4mul(m4trs(0, 1.7, -0.6, 0, t * 2.4, 0), m4scale(m4(), 0.18, 0.28, 0.18));
+  drawMesh(OCTA, [1.0, 0.85, 0.45], shard);
+}
+
+function drawReunionSet(t) {
+  epilogueFloor([0.18, 0.14, 0.26], 20);
+  // a warm pool of light where the two of them meet
+  boxAt([0.42, 0.30, 0.36], 0, 0.05, -0.8, 3.4, 0.04, 3.4);
+  const mother = m4mul(m4trs(-1.15, 0.95, -1.1, 0, 0.55, 0), m4scale(m4(), 1.15, 1.15, 1.15));
+  drawMother(mother, t);
+  const boy = m4mul(m4trs(1.15, 0.95, -0.5, 0.1, -0.85, 0), m4scale(m4(), 0.95, 0.95, 0.95));
+  drawBoy(boy, t, false, Math.sin(t * 1.4) * 0.04);
+  const shard = m4mul(m4trs(0, 1.75, -0.8, 0, t * 1.8, 0.2), m4scale(m4(), 0.18, 0.28, 0.18));
+  drawMesh(OCTA, [1.0, 0.85, 0.45], shard);
+}
+
+function drawRealmSet(t) {
+  epilogueFloor([0.16, 0.14, 0.26], 24);
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i / 8) * Math.PI * 2 + 0.3;
+    boxAt([0.20, 0.16, 0.34], Math.cos(a) * 8.4, 2.6, -1.2 + Math.sin(a) * 8.4, 0.8, 5.2, 0.8);
+  }
+  const boy = m4mul(m4trs(0, 0.95, -0.4, 0.06, 0.2, 0), m4scale(m4(), 1.0, 1.0, 1.0));
+  drawBoy(boy, t, false, 0);
+  // the three truths, orbiting above him
+  for (let i = 0; i < 3; i += 1) {
+    const a = t * 0.6 + (i / 3) * Math.PI * 2;
+    const shard = m4mul(m4trs(Math.cos(a) * 1.5, 2.5 + Math.sin(t * 1.6 + i) * 0.16, -0.4 + Math.sin(a) * 1.5,
+                             0, a + t, 0.2), m4scale(m4(), 0.27, 0.40, 0.27));
+    drawMesh(OCTA, [1.0, 0.86 - i * 0.06, 0.45 + i * 0.12], shard);
+  }
+}
+
+function renderEpilogue(t) {
+  const beat = EPILOGUE[state.epilogue.beat];
+  if (!beat) return;
+  const width = canvas.width, height = canvas.height;
+  gl.viewport(0, 0, width, height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const cam = state.epilogue.cam;
+  const view = m4lookAt(cam.eye, cam.look, [0, 1, 0]);
+  const proj = m4perspective(viewFov(width / height), width / height, 0.1, 240);
+  lastViewProj = m4mul(proj, view);
+  gl.uniformMatrix4fv(uViewProj, false, lastViewProj);
+  gl.uniform3f(uLight, 0.38, 1.0, 0.62);
+  gl.uniform3f(uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+  if (beat.set === "study") drawStudySet(t);
+  else if (beat.set === "gate") drawGateSet(t);
+  else if (beat.set === "maze") drawMazeSet(t);
+  else if (beat.set === "mirror") drawMirrorSet(t);
+  else if (beat.set === "reunion") drawReunionSet(t);
+  else drawRealmSet(t);
+  placeLabels("none");
+}
+
+/* ------------------------------------------------------------------ */
+/* The three trials: walking Adam's maze, fighting himself, saying sorry */
+/* ------------------------------------------------------------------ */
+
+const trial = {
+  kind: "",
+  walls: [], start: { x: 0, z: 0 }, exit: { x: 0, z: 0 },
+  foeX: 0, foeZ: 0, foeHp: 3, foeTimer: 2.4, foeDash: 0,
+  flash: 0, foeFlash: 0, cast: 0, prevCast: false, castWanted: false,
+  mother: { x: 0, z: -6 }, dialogOpen: false, talked: 0, retryAt: 0
+};
+
+// A perfect maze, carved with a seeded walk, so it is the same every run and
+// always has exactly one way from the start to the lit exit.
+function buildMaze(seed) {
+  const cellsW = 6, cellsH = 6, cell = 2.6;
+  const gw = cellsW * 2 + 1, gh = cellsH * 2 + 1;
+  const grid = [];
+  for (let i = 0; i < gh; i += 1) grid.push(new Array(gw).fill(1));
+  let r = seed >>> 0;
+  const rnd = () => {
+    r = (Math.imul(r, 1664525) + 1013904223) >>> 0;
+    return r / 4294967296;
+  };
+  const seen = { "0,0": true };
+  const stack = [[0, 0]];
+  grid[1][1] = 0;
+  while (stack.length) {
+    const cx = stack[stack.length - 1][0];
+    const cz = stack[stack.length - 1][1];
+    const options = [];
+    if (cx + 1 < cellsW && !seen[(cx + 1) + "," + cz]) options.push([1, 0]);
+    if (cx - 1 >= 0 && !seen[(cx - 1) + "," + cz]) options.push([-1, 0]);
+    if (cz + 1 < cellsH && !seen[cx + "," + (cz + 1)]) options.push([0, 1]);
+    if (cz - 1 >= 0 && !seen[cx + "," + (cz - 1)]) options.push([0, -1]);
+    if (!options.length) { stack.pop(); continue; }
+    const pick = options[Math.floor(rnd() * options.length)];
+    const nx = cx + pick[0], nz = cz + pick[1];
+    grid[cz * 2 + 1 + pick[1]][cx * 2 + 1 + pick[0]] = 0;
+    grid[nz * 2 + 1][nx * 2 + 1] = 0;
+    seen[nx + "," + nz] = true;
+    stack.push([nx, nz]);
+  }
+  const walls = [];
+  const ox = (gw - 1) / 2, oz = (gh - 1) / 2;
+  for (let gz = 0; gz < gh; gz += 1) {
+    for (let gx = 0; gx < gw; gx += 1) {
+      if (!grid[gz][gx]) continue;
+      walls.push({ x: (gx - ox) * cell, z: (gz - oz) * cell, w: cell, d: cell });
+    }
+  }
+  return {
+    walls: walls,
+    start: { x: (1 - ox) * cell, z: ((gh - 2) - oz) * cell },
+    exit: { x: ((gw - 2) - ox) * cell, z: (1 - oz) * cell }
+  };
+}
+
+function startTrial(kind) {
+  state.mode = "trial";
+  state.trialBeat = state.epilogue.beat;
+  trial.kind = kind;
+  trial.flash = 0; trial.foeFlash = 0; trial.cast = 0;
+  trial.prevCast = !!keys.cast; trial.castWanted = false;
+  trial.dialogOpen = false; trial.talked = 0; trial.retryAt = 0;
+  player.y = PLAYER_HALF.y; player.vy = 0; player.onGround = true;
+  player.hearts = 3; player.invuln = 1.0;
+  player.phase = 0;
+  overlay.classList.add("hidden");
+  overlay.classList.remove("epilogue");
+  state.bannerTimer = 0;
+  banner.classList.remove("show");
+  setHearts();
+
+  if (kind === "maze") {
+    const maze = buildMaze(7919);
+    trial.walls = maze.walls;
+    trial.start = maze.start;
+    trial.exit = maze.exit;
+    player.x = maze.start.x;
+    player.z = maze.start.z;
+    player.facing = Math.PI;
+  } else if (kind === "mirror") {
+    trial.walls = [];
+    trial.foeHp = 3; trial.foeTimer = 2.4; trial.foeDash = 0;
+    player.x = 0; player.z = 3.4; player.facing = Math.PI;
+    trial.foeX = 0; trial.foeZ = -3.4;
+  } else {
+    trial.walls = [];
+    player.x = 0; player.z = 5.2; player.facing = Math.PI;
+    trial.mother = { x: 0, z: -6.0 };
+  }
+  updateTrialHud();
+  beep(360, 0.3, "triangle", 0.05, 640);
+}
+
+function updateTrialHud() {
+  const goal = document.getElementById("goal");
+  if (!goal) return;
+  if (trial.kind === "maze") goal.textContent = "Trial 1 \u2014 find the lit way out";
+  else if (trial.kind === "mirror") goal.textContent = "Himself \u2014 " + Math.max(0, trial.foeHp) + " / 3 hits left";
+  else goal.textContent = "Trial 3 \u2014 walk to Even Eva";
+}
+
+function finishTrial() {
+  state.mode = "epilogue";
+  state.epilogue.beat = Math.min(EPILOGUE.length - 1, state.trialBeat + 1);
+  overlay.classList.add("epilogue");
+  banner.classList.remove("show");
+  state.bannerTimer = 0;
+  epilogueCard();
+  beep(680, 0.5, "triangle", 0.07, 1180);
+}
+
+function collideTrialWalls() {
+  const hw = PLAYER_HALF.x;
+  for (let i = 0; i < trial.walls.length; i += 1) {
+    const w = trial.walls[i];
+    const dx = player.x - w.x;
+    const dz = player.z - w.z;
+    const ox = (w.w / 2 + hw) - Math.abs(dx);
+    const oz = (w.d / 2 + hw) - Math.abs(dz);
+    if (ox > 0 && oz > 0) {
+      if (ox < oz) player.x += (dx < 0 ? -ox : ox);
+      else player.z += (dz < 0 ? -oz : oz);
+    }
+  }
+}
+
+function moveTrialPlayer(dt) {
+  let ix = 0, iz = 0;
+  if (keys.left) ix -= 1;
+  if (keys.right) ix += 1;
+  if (keys.fwd) iz -= 1;
+  if (keys.back) iz += 1;
+  if (ix !== 0 || iz !== 0) {
+    const len = Math.hypot(ix, iz);
+    ix /= len; iz /= len;
+    player.facing = Math.atan2(ix, iz);
+    player.phase += dt * 11;
+    player.x += ix * SPEED * dt;
+    player.z += iz * SPEED * dt;
+    if (trial.kind === "maze") collideTrialWalls();
+  } else {
+    player.phase *= Math.pow(0.001, dt);
+  }
+  if (keys.jump && player.onGround) {
+    player.vy = JUMP_VELOCITY;
+    player.onGround = false;
+    beep(320, 0.1, "square", 0.04, 520);
+  }
+  player.vy -= GRAVITY * dt;
+  player.y += player.vy * dt;
+  player.onGround = false;
+  if (player.y <= PLAYER_HALF.y) {
+    player.y = PLAYER_HALF.y;
+    player.vy = 0;
+    player.onGround = true;
+  }
+  const lim = trial.kind === "maze" ? 18 : 8.4;
+  player.x = Math.max(-lim, Math.min(lim, player.x));
+  player.z = Math.max(-lim, Math.min(lim, player.z));
+}
+
+function resetMirrorTrial() {
+  player.x = 0; player.z = 3.4; player.y = PLAYER_HALF.y; player.vy = 0;
+  player.facing = Math.PI; player.hearts = 3; player.invuln = 1.6;
+  trial.foeX = 0; trial.foeZ = -3.4; trial.foeHp = 3; trial.foeTimer = 2.4; trial.foeDash = 0;
+  trial.flash = 0; trial.foeFlash = 0;
+  setHearts();
+  updateTrialHud();
+  showBanner("You lose to yourself. Start again.");
+}
+
+function updateMirrorFoe(dt) {
+  trial.foeTimer -= dt;
+  if (trial.foeTimer <= 0) {
+    trial.foeTimer = 2.6;
+    trial.foeDash = 0.5;
+    beep(230, 0.12, "sawtooth", 0.04, 140);
+  }
+  const dashing = trial.foeDash > 0;
+  if (dashing) trial.foeDash -= dt;
+  const dx = player.x - trial.foeX;
+  const dz = player.z - trial.foeZ;
+  const len = Math.hypot(dx, dz) || 1;
+  const speed = dashing ? 10 : 2.6;
+  if (len > 1.55) {
+    trial.foeX += (dx / len) * speed * dt;
+    trial.foeZ += (dz / len) * speed * dt;
+  }
+
+  // his swing: F, or SHADOW on the pad
+  const pressed = (keys.cast && !trial.prevCast) || trial.castWanted;
+  trial.prevCast = keys.cast;
+  trial.castWanted = false;
+  if (pressed && trial.cast <= 0) {
+    trial.cast = 0.46;
+    if (len < 2.1) {
+      trial.foeHp -= 1;
+      trial.foeFlash = 0.3;
+      beep(320, 0.14, "square", 0.06, 120);
+      updateTrialHud();
+      if (trial.foeHp <= 0) { finishTrial(); return; }
+      // he is knocked back a step, which is the only breathing room there is
+      trial.foeX -= (dx / len) * 1.1;
+      trial.foeZ -= (dz / len) * 1.1;
+    } else {
+      beep(180, 0.08, "square", 0.03, 120);
+    }
+  }
+
+  // and his own hit
+  if (len < 1.15 && player.invuln <= 0) {
+    player.hearts -= 1;
+    player.invuln = 1.2;
+    trial.flash = 0.3;
+    setHearts();
+    beep(160, 0.18, "square", 0.05, 110);
+    player.x += (dx / len) * 1.3;
+    player.z += (dz / len) * 1.3;
+    if (player.hearts <= 0) resetMirrorTrial();
+    else showBanner("He lands one on you.");
+  }
+}
+
+function openSorryDialog() {
+  trial.dialogOpen = true;
+  overlay.classList.add("epilogue");
+  overlayCard.innerHTML =
+    '<p class="kicker">Even Eva, waiting</p>' +
+    '<h1>What do you say?</h1>' +
+    '<p>' +
+    '<button type="button" class="pick" data-sorry="no">"Sorry... but you started it."' +
+    '<small>blame her</small></button>' +
+    '<button type="button" class="pick" data-sorry="yes">"I\u2019m sorry, Mum. I didn\u2019t treat you well."' +
+    '<small>mean it</small></button>' +
+    '<button type="button" class="pick" data-sorry="no">"Sorry I got caught."' +
+    '<small>sorry for himself</small></button>' +
+    '</p>';
+  overlay.classList.remove("hidden");
+  overlayCard.querySelectorAll("[data-sorry]").forEach((btn) => {
+    btn.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      event.stopPropagation();      // otherwise the tap also reaches the card behind
+      pickSorry(btn.dataset.sorry === "yes");
+    });
+  });
+}
+
+function pickSorry(meant) {
+  overlay.classList.add("hidden");
+  trial.dialogOpen = false;
+  if (meant) {
+    beep(700, 0.45, "triangle", 0.06, 1180);
+    finishTrial();
+    return;
+  }
+  trial.talked += 1;
+  trial.retryAt = state.time + 1.4;
+  beep(180, 0.2, "square", 0.05, 120);
+  showBanner(trial.talked > 1
+    ? "Still not an apology. She has time."
+    : "That is not an apology. She waits.");
+}
+
+function updateSorry(dt) {
+  const d = Math.hypot(player.x - trial.mother.x, player.z - trial.mother.z);
+  if (!trial.dialogOpen && d < 3.2 && state.time >= trial.retryAt) openSorryDialog();
+}
+
+function updateTrial(dt) {
+  state.time += dt;
+  if (player.invuln > 0) player.invuln -= dt;
+  if (trial.flash > 0) trial.flash -= dt;
+  if (trial.foeFlash > 0) trial.foeFlash -= dt;
+  trial.cast = Math.max(0, trial.cast - dt);
+  if (state.bannerTimer > 0) {
+    state.bannerTimer -= dt;
+    if (state.bannerTimer <= 0) banner.classList.remove("show");
+  }
+  if (trial.dialogOpen) return;          // the question stops the world
+  moveTrialPlayer(dt);
+  if (trial.kind === "maze") {
+    if (Math.hypot(player.x - trial.exit.x, player.z - trial.exit.z) < 1.6) finishTrial();
+  } else if (trial.kind === "mirror") {
+    updateMirrorFoe(dt);
+  } else {
+    updateSorry(dt);
+  }
+}
+
+/* ---- drawing the trials ------------------------------------------------ */
+
+function trialCamera() {
+  if (trial.kind === "maze") {
+    // high and angled down: you can see over the walls you are standing between
+    return {
+      eye: [player.x, player.y + 19, player.z + 9],
+      look: [player.x, 0.5, player.z - 2.2]
+    };
+  }
+  if (trial.kind === "mirror") {
+    // framed on the pair, from the side, so both boys stay in shot
+    const mx = (player.x + trial.foeX) / 2;
+    const mz = (player.z + trial.foeZ) / 2;
+    return {
+      eye: [mx + 3.4, 4.8, mz + 8.8],
+      look: [mx, 1.0, mz - 0.6]
+    };
+  }
+  return {
+    eye: [player.x * 0.45, 2.9, player.z + 5.8],
+    look: [player.x * 0.45, 1.0, player.z - 3.4]
+  };
+}
+
+function drawTrialPlayer(t) {
+  const s = 1.15;
+  const bob = player.onGround ? Math.sin(player.phase * 2) * 0.03 : 0;
+  const base = m4mul(
+    m4trs(player.x, player.y + 0.99 * s - PLAYER_HALF.y + bob, player.z, 0, player.facing, 0),
+    m4scale(m4(), s, s, s));
+  drawBoy(base, t, trial.flash > 0, player.onGround ? Math.sin(player.phase) * 0.3 : 0.22);
+}
+
+function drawMazeTrial(t) {
+  boxAt([0.10, 0.09, 0.16], 0, -0.5, 0, 62, 1, 62);
+  boxAt([0.16, 0.14, 0.23], 0, 0.01, 0, 62, 0.1, 62);
+  trial.walls.forEach((w) => {
+    boxAt([0.28, 0.21, 0.44], w.x, 1.2, w.z, w.w * 0.96, 2.4, w.d * 0.96);
+    boxAt([0.58, 0.43, 0.90], w.x, 2.44, w.z, w.w * 0.96, 0.1, w.d * 0.96);
+  });
+  // the lit way out
+  boxAt([0.92, 0.76, 0.34], trial.exit.x, 1.4, trial.exit.z, 0.45, 2.8, 0.45);
+  const gate = m4mul(m4trs(trial.exit.x, 3.05, trial.exit.z, 0, t * 1.6, 0),
+                     m4scale(m4(), 0.26, 0.4, 0.26));
+  drawMesh(OCTA, [1.0, 0.88, 0.45], gate);
+  drawTrialPlayer(t);
+}
+
+function drawMirrorTrial(t) {
+  boxAt([0.11, 0.10, 0.17], 0, -0.5, 0, 26, 1, 26);
+  boxAt([0.20, 0.16, 0.30], 0, 0.01, 0, 26, 0.1, 26);
+  for (let i = 0; i < 18; i += 1) {
+    const a = (i / 18) * Math.PI * 2;
+    boxAt([0.34, 0.26, 0.54], Math.cos(a) * 6.6, 0.06, Math.sin(a) * 6.6, 0.5, 0.06, 0.5, a);
+  }
+  const fs = 1.15;
+  const foeBase = m4mul(
+    m4trs(trial.foeX, PLAYER_HALF.y + 0.99 * fs - PLAYER_HALF.y, trial.foeZ, 0,
+          Math.atan2(player.x - trial.foeX, player.z - trial.foeZ), 0),
+    m4scale(m4(), fs, fs, fs));
+  drawBoy(foeBase, t, trial.foeFlash > 0, Math.sin(t * 6) * 0.12, [0.46, 0.52, 0.72]);
+  drawTrialPlayer(t);
+}
+
+function drawSorryTrial(t) {
+  boxAt([0.11, 0.10, 0.17], 0, -0.5, 0, 30, 1, 30);
+  boxAt([0.18, 0.15, 0.25], 0, 0.01, 0, 30, 0.1, 30);
+  // the warm patch of light she is standing in
+  boxAt([0.36, 0.27, 0.30], trial.mother.x, 0.06, trial.mother.z + 1.4, 5.0, 0.04, 4.2);
+  const mother = m4mul(m4trs(trial.mother.x, 1.48, trial.mother.z, 0, Math.PI, 0),
+                       m4scale(m4(), 1.35, 1.35, 1.35));
+  drawMother(mother, t);
+  drawTrialPlayer(t);
+}
+
+function renderTrial(t) {
+  const width = canvas.width, height = canvas.height;
+  gl.viewport(0, 0, width, height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const cam = trialCamera();
+  const view = m4lookAt(cam.eye, cam.look, [0, 1, 0]);
+  const proj = m4perspective(viewFov(width / height), width / height, 0.1, 240);
+  lastViewProj = m4mul(proj, view);
+  gl.uniformMatrix4fv(uViewProj, false, lastViewProj);
+  gl.uniform3f(uLight, 0.40, 1.0, 0.56);
+  gl.uniform3f(uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+  if (trial.kind === "maze") drawMazeTrial(t);
+  else if (trial.kind === "mirror") drawMirrorTrial(t);
+  else drawSorryTrial(t);
+  placeLabels("none");
+}
+
+/* ------------------------------------------------------------------ */
+/* Physics                                                             */
+/* ------------------------------------------------------------------ */
+
+function hitsSolid(s) {
+  return Math.abs(player.x - s.x) < (PLAYER_HALF.x + s.w / 2) &&
+         Math.abs(player.y - s.y) < (PLAYER_HALF.y + s.h / 2) &&
+         Math.abs(player.z - s.z) < (PLAYER_HALF.z + s.d / 2);
+}
+
+function resolveAxis(axis) {
+  for (const s of SOLIDS) {
+    if (!hitsSolid(s)) continue;
+    if (axis === "y") {
+      if (player.vy <= 0) {
+        player.y = s.y + s.h / 2 + PLAYER_HALF.y;
+        player.vy = 0;
+        player.onGround = true;
+      } else {
+        player.y = s.y - s.h / 2 - PLAYER_HALF.y;
+        player.vy = 0;
+      }
+    } else if (axis === "x") {
+      player.x = player.x < s.x ? s.x - s.w / 2 - PLAYER_HALF.x
+                                : s.x + s.w / 2 + PLAYER_HALF.x;
+    } else {
+      player.z = player.z < s.z ? s.z - s.d / 2 - PLAYER_HALF.z
+                                : s.z + s.d / 2 + PLAYER_HALF.z;
+    }
+  }
+}
+
+function hurt(fell) {
+  if (player.invuln > 0 && !fell) return;
+  player.hearts -= 1;
+  player.invuln = 1.5;
+  state.shake = 0.45;
+  setHearts();
+  beep(180, 0.28, "sawtooth", 0.07, 90);
+  if (player.hearts <= 0) {
+    state.mode = "lose";
+    overlayLose();
+    beep(110, 0.6, "triangle", 0.08, 55);
+    return;
+  }
+  if (fell) {
+    player.x = player.safe.x;
+    player.y = player.safe.y + 0.4;
+    player.z = player.safe.z;
+    player.vy = 0;
+    showBanner("Gary fell into the dark!");
+  }
+}
+
+function collectCrystals() {
+  crystals.forEach((c, index) => {
+    if (state.collected.has(index)) return;
+    const dx = Math.abs(player.x - c.x);
+    const dz = Math.abs(player.z - c.z);
+    const dy = Math.abs((player.y + 0.1) - c.y);
+    if (dx < 1.05 && dz < 1.05 && dy < 1.5) {
+      state.collected.add(index);
+      updateHud();
+      beep(880 + state.collected.size * 22, 0.12, "triangle", 0.05, 1320);
+      if (state.collected.size === crystals.length) {
+        // The crystals no longer end the run: they earn the meeting with Davel.
+        showBanner("All 18 crystals! The door after the third ledge now leads to The Sorcerer Davel.");
+        beep(660, 0.5, "triangle", 0.07, 990);
+      }
+    }
+  });
+}
+
+function updateThief(dt) {
+  const thief = state.thief;
+  thief.timer -= dt;
+  if (!thief.active && thief.timer <= 0) {
+    thief.active = true;
+    thief.life = 7;
+    thief.x = 8.5;
+    thief.z = player.z - 6;
+    thief.y = player.y + 1.5;
+    thief.stole = 0;
+    showBanner(THIEF_TAUNTS[Math.floor(Math.random() * THIEF_TAUNTS.length)]);
+    beep(420, 0.18, "sawtooth", 0.04, 300);
+  }
+  if (!thief.active) return;
+  thief.life -= dt;
+  thief.x -= dt * 3.2;
+  thief.z += Math.sin(state.time * 1.7) * dt * 1.4;
+  // Will I swoops at head height, close enough to snatch a crystal.
+  thief.y = player.y + 1.5 + Math.sin(state.time * 3.1) * 0.3;
+  if (thief.life <= 0 || thief.x < -10) {
+    thief.active = false;
+    thief.timer = 18 + Math.random() * 8;
+    return;
+  }
+  const dx = player.x - thief.x;
+  const dz = player.z - thief.z;
+  const dy = player.y + 0.9 - thief.y;
+  if (thief.stole <= 0 && Math.hypot(dx, dz) < 1.35 && Math.abs(dy) < 2.4) {
+    const owned = [...state.collected];
+    if (owned.length) {
+      state.collected.delete(owned[owned.length - 1]);
+      updateHud();
+      thief.stole = 1;
+      showBanner(THIEF_TAUNTS[Math.floor(Math.random() * THIEF_TAUNTS.length)]);
+      beep(300, 0.24, "square", 0.06, 180);
+    }
+  }
+}
+
+function update(dt) {
+  state.time += dt;
+  if (player.invuln > 0) player.invuln -= dt;
+  state.shake = Math.max(0, state.shake - dt * 1.8);
+  if (state.bannerTimer > 0) {
+    state.bannerTimer -= dt;
+    if (state.bannerTimer <= 0) banner.classList.remove("show");
+  }
+
+  let ix = 0, iz = 0;
+  if (keys.left) ix -= 1;
+  if (keys.right) ix += 1;
+  if (keys.fwd) iz -= 1;
+  if (keys.back) iz += 1;
+  const moving = ix !== 0 || iz !== 0;
+  if (moving) {
+    const len = Math.hypot(ix, iz);
+    ix /= len; iz /= len;
+    player.facing = Math.atan2(ix, iz);
+    player.phase += dt * 11;
+  } else {
+    player.phase *= Math.pow(0.001, dt);
+  }
+
+  player.x += ix * SPEED * dt;
+  resolveAxis("x");
+  player.z += iz * SPEED * dt;
+  resolveAxis("z");
+  // Keep Gary inside the cave corridor.
+  player.x = Math.max(-8.4, Math.min(8.4, player.x));
+
+  if (keys.jump && player.onGround) {
+    player.vy = JUMP_VELOCITY;
+    player.onGround = false;
+    beep(320, 0.12, "square", 0.045, 520);
+  }
+
+  player.vy -= GRAVITY * dt;
+  player.y += player.vy * dt;
+  player.onGround = false;
+  resolveAxis("y");
+
+  if (player.onGround) {
+    player.safe.x = player.x;
+    player.safe.y = player.y;
+    player.safe.z = player.z;
+  }
+  if (player.y < -16) hurt(true);
+
+  if (state.doorCooldown > 0) state.doorCooldown -= dt;
+
+  // The signed door after the third ledge. First time it goes inside Guy's
+  // place; once everyone has escaped it goes to The Sorcerer Davel, but only
+  // for a Gary carrying all 18 crystals.
+  if (player.y < 1.6 && Math.abs(player.x) < 1.35 &&
+      Math.abs(player.z - DOOR_Z) < 0.9) {
+    if (!state.escaped) {
+      enterHouse();
+    } else if (state.collected.size >= crystals.length) {
+      finishDavel();
+    } else if (state.doorCooldown <= 0) {
+      state.doorCooldown = 3.0;
+      showBanner("Davel waits for all 18 \u2014 " + state.collected.size + " so far.");
+      beep(220, 0.16, "sine", 0.05, 180);
+    }
+  }
+
+  // Grumps: walking into one costs a heart and knocks Gary back.
+  if (player.invuln <= 0) {
+    ENEMY_DEFS.forEach(([bx, depth], index) => {
+      if (player.invuln > 0) return;
+      if ((spoon.banished[index] || 0) > 0) return;
+      const side = index % 2 === 0 ? 1 : -1;
+      const ex = side * bx + Math.sin(state.time * 0.9 + index * 1.7) * 2.2;
+      const ez = -depth;
+      if (Math.abs(player.x - ex) < 0.95 && Math.abs(player.z - ez) < 0.95 &&
+          Math.abs(player.y - 0.8) < 1.15) {
+        hurt(false);
+        const dx = player.x - ex;
+        const dz = player.z - ez;
+        const len = Math.hypot(dx, dz) || 1;
+        player.x += (dx / len) * 1.5;
+        player.z += (dz / len) * 1.5;
+        player.vy = 4.6;
+        player.onGround = false;
+        showBanner("Gary got bonked!");
+      }
+    });
+  }
+
+  collectCrystals();
+  updateThief(dt);
+
+  // The spoon: F (or the pad) throws a shadow person once a crystal is held.
+  if (spoon.cooldown > 0) spoon.cooldown -= dt;
+  if (keys.cast && !spoon.prevCast) castShadow();
+  spoon.prevCast = keys.cast;
+  updateShadows(dt);
+}
+
+/* ------------------------------------------------------------------ */
+/* Character models                                                    */
+/* ------------------------------------------------------------------ */
+
+// Gary and the grumps are crystal creatures: faceted octahedral shards in
+// icy blue and violet. Will I is the odd one out on purpose: an ordinary boy,
+// built from plain boxes like the people in the house.
+const GARY = {
+  body: [0.70, 0.89, 1.0],        // lit facets, the main mass
+  limb: [0.50, 0.73, 0.97],       // arms and shins, a shade cooler
+  dark: [0.26, 0.41, 0.70],       // shadowed facets: hips, thighs, sockets
+  core: [0.30, 0.98, 1.0],        // the light in his chest
+  halo: [0.16, 0.46, 0.80],       // dimmer light behind the core
+  eye: [1.0, 0.88, 0.34],
+  socket: [0.07, 0.11, 0.24],      // near-black, so the eyes read as eyes
+  accent: [0.60, 0.99, 1.0],
+  crown: [0.88, 1.0, 1.0]
+};
+const GRUMP = {
+  body: [0.58, 0.34, 0.92],
+  shard: [0.74, 0.48, 1.0],
+  eye: [1.0, 0.35, 0.55]
+};
+
+function crystalLocal(color, base, lx, ly, lz, sx, sy, sz, spin, tilt) {
+  const local = m4mul(m4trs(lx, ly, lz, tilt || 0, spin || 0, 0), m4scale(m4(), sx, sy, sz));
+  drawMesh(OCTA, color, m4mul(base, local));
+}
+
+function drawGary(t) {
+  const bob = player.onGround ? Math.sin(player.phase * 2) * 0.04 : 0;
+  const base = m4mul(m4trs(player.x, player.y + bob, player.z, 0, player.facing, 0), m4scale(m4(), 1, 1, 1));
+  const swing = player.onGround ? Math.sin(player.phase) * 0.55 : 0.22;
+  const counter = player.onGround ? Math.sin(player.phase + Math.PI) * 0.55 : -0.22;
+  const pulse = Math.sin(t * 3.4) * 0.05;
+
+  // Legs: a shadowed thigh, a cooler shin and a flat crystal foot on each side,
+  // the two sides always swinging against each other.
+  [[-1, swing], [1, counter]].forEach(([side, sw]) => {
+    crystalLocal(GARY.dark, base, side * 0.2, -0.4, 0, 0.18, 0.34, 0.18, t * 0.7, sw * 0.28);
+    crystalLocal(GARY.limb, base, side * 0.23, -0.68, sw * 0.16, 0.15, 0.3, 0.15, -t * 0.6, sw * 0.28);
+    boxLocal(GARY.accent, base, side * 0.24, -0.87, 0.06 + sw * 0.16, 0.2, 0.09, 0.34, 0);
+  });
+
+  // Pelvis, then the big faceted torso.
+  crystalLocal(GARY.dark, base, 0, -0.3, 0, 0.5, 0.26, 0.36, t * 0.4);
+  crystalLocal(GARY.body, base, 0, -0.02, 0, 0.8, 0.86, 0.62, t * 0.35);
+  // Shoulder shards sit proud of the torso so the silhouette is not a single blob.
+  crystalLocal(GARY.limb, base, -0.42, 0.22, 0, 0.24, 0.26, 0.24, t * 0.9);
+  crystalLocal(GARY.limb, base, 0.42, 0.22, 0, 0.24, 0.26, 0.24, -t * 0.9);
+
+  // Arms: upper shard, forearm, small crystal hand; they counter-swing the legs.
+  [[-1, counter], [1, swing]].forEach(([side, sw]) => {
+    crystalLocal(GARY.limb, base, side * 0.52, 0.02, 0, 0.14, 0.3, 0.14, t * 0.8, sw * 0.5);
+    crystalLocal(GARY.body, base, side * 0.56, -0.24, sw * 0.1, 0.12, 0.28, 0.12, -t * 0.7, sw * 0.45);
+    crystalLocal(GARY.accent, base, side * 0.58, -0.42, sw * 0.16, 0.1, 0.14, 0.1, t * 1.4);
+  });
+
+  // The wooden stirring spoon, gripped in his right hand and angled forward
+  // like a wand, the way he was taught by the only sorcerer he knows.
+  const sway = swing * 0.16;
+  propLocal(SPOON.wood, base, 0.53, -0.18, 0.12 + sway, 0.05, 0.66, 0.05, 0.8, 0);
+  propLocal(SPOON.grip, base, 0.53, -0.38, 0.03 + sway, 0.075, 0.11, 0.075, 0.8, 0);
+  // The bowl is a flattened crystal-octahedron in wood tones, so it reads as a
+  // spoon's oval rather than a flat paddle.
+  crystalLocal(SPOON.bowl, base, 0.53, 0.09, 0.37 + sway, 0.16, 0.055, 0.22, 0, 0.8);
+  crystalLocal(SPOON.wood, base, 0.53, 0.08, 0.37 + sway, 0.1, 0.035, 0.14, 0, 0.8);
+  if (state.collected.size > 0) {
+    // Shadow people gathering in the bowl once the first crystal is his.
+    crystalLocal(SPOON.shadow, base, 0.53, 0.11, 0.38 + sway, 0.1, 0.14, 0.12, t * 2.4);
+  }
+
+  // The chest: a dim halo shard behind a bright core that breathes with the
+  // light, plus a small piece of the same light at the throat.
+  crystalLocal(GARY.halo, base, 0, -0.02, 0.3, 0.34 + pulse, 0.46 + pulse, 0.2, -t * 0.6);
+  crystalLocal(GARY.core, base, 0, -0.02, 0.37, 0.2, 0.3, 0.12, -t * 1.1);
+  crystalLocal(GARY.halo, base, 0, 0.36, 0.22, 0.09, 0.12, 0.07, t * 1.2);
+
+  // Head: skull, brow ridge, amber eyes set into dark sockets, a mouth line
+  // and three crown spikes.
+  crystalLocal(GARY.body, base, 0, 0.62, 0, 0.58, 0.6, 0.5, -t * 0.4);
+  crystalLocal(GARY.limb, base, 0, 0.82, 0.02, 0.32, 0.14, 0.28, t * 0.5);
+  // A near-black socket with a small amber block sitting proud of it, so the
+  // face reads as a face instead of a pair of framed goggles.
+  boxLocal(GARY.socket, base, -0.09, 0.625, 0.22, 0.1, 0.115, 0.045, 0);
+  boxLocal(GARY.socket, base, 0.09, 0.625, 0.22, 0.1, 0.115, 0.045, 0);
+  boxLocal(GARY.eye, base, -0.09, 0.63, 0.243, 0.065, 0.075, 0.035, 0);
+  boxLocal(GARY.eye, base, 0.09, 0.63, 0.243, 0.065, 0.075, 0.035, 0);
+  boxLocal(GARY.socket, base, 0, 0.47, 0.22, 0.07, 0.025, 0.025, 0);
+  crystalLocal(GARY.crown, base, 0, 0.94, -0.02, 0.16, 0.34, 0.16, t * 0.9);
+  crystalLocal(GARY.crown, base, -0.22, 0.86, -0.04, 0.11, 0.24, 0.11, -t * 1.1, 0.4);
+  crystalLocal(GARY.crown, base, 0.22, 0.86, -0.04, 0.11, 0.24, 0.11, t * 1.1, -0.4);
+
+  // Back shards, and three sparks circling him just outside his shoulders.
+  crystalLocal(GARY.accent, base, 0, 0.28, -0.36, 0.24, 0.46, 0.24, t * 1.4, 0.4);
+  crystalLocal(GARY.accent, base, -0.18, 0.05, -0.34, 0.12, 0.24, 0.12, -t * 1.2, 0.5);
+  crystalLocal(GARY.accent, base, 0.18, 0.05, -0.34, 0.12, 0.24, 0.12, t * 1.2, -0.5);
+  for (let i = 0; i < 3; i += 1) {
+    const a = t * 1.6 + i * (Math.PI * 2 / 3);
+    crystalLocal(GARY.accent, base, Math.cos(a) * 0.74, 0.16 + Math.sin(t * 2 + i) * 0.22,
+                 Math.sin(a) * 0.74, 0.05, 0.09, 0.05, t * 2 + i);
+  }
+}
+
+function drawGrumps(t) {
+  ENEMY_DEFS.forEach(([bx, depth], index) => {
+    if ((spoon.banished[index] || 0) > 0) return;   // carried off by shadows
+    const z = -depth;
+    const side = index % 2 === 0 ? 1 : -1;
+    const x = side * bx + Math.sin(t * 0.9 + index * 1.7) * 2.2;
+    const bob = Math.abs(Math.sin(t * 5 + index)) * 0.09;
+    const base = m4mul(m4trs(x, 0.78 + bob, z, 0, Math.sin(t * 0.6 + index) * 0.9, 0), m4scale(m4(), 1, 1, 1));
+    // A violet crystal creature: faceted body, crown shard, little feet.
+    crystalLocal(GRUMP.body, base, 0, 0, 0, 0.52, 0.62, 0.52, t * 0.7 + index);
+    crystalLocal(GRUMP.shard, base, 0, 0.44, 0, 0.24, 0.38, 0.24, -t * 0.9 + index);
+    crystalLocal(GRUMP.shard, base, -0.2, -0.44, 0.05, 0.15, 0.24, 0.15, t + index);
+    crystalLocal(GRUMP.shard, base, 0.2, -0.44, 0.05, 0.15, 0.24, 0.15, -t - index);
+    // Glowing eyes on the front facets.
+    boxLocal(GRUMP.eye, base, -0.1, 0.12, 0.2, 0.1, 0.1, 0.05, 0);
+    boxLocal(GRUMP.eye, base, 0.1, 0.12, 0.2, 0.1, 0.1, 0.05, 0);
+  });
+}
+
+function drawOldMan(t, p, index) {
+  const rear = p.z - p.d / 2 + 0.15;
+  const x = p.x;
+  const z = rear + 0.85;
+  const rock = Math.sin(t * 0.9 + index * 1.3) * 0.10;
+  const base = m4mul(m4trs(x, p.y + 0.06, z, rock, 0, 0), m4scale(m4(), 1.12, 1.12, 1.12));
+
+  // Rocking chair, facing the open front of the porch.
+  boxLocal(HOUSE.chair, base, 0, 0.42, 0, 0.62, 0.1, 0.56, 0);
+  boxLocal(HOUSE.chair, base, 0, 0.72, -0.25, 0.62, 0.62, 0.1, 0);
+  boxLocal(HOUSE.chair, base, -0.31, 0.56, 0.03, 0.08, 0.08, 0.5, 0);
+  boxLocal(HOUSE.chair, base, 0.31, 0.56, 0.03, 0.08, 0.08, 0.5, 0);
+  [[-0.26, 0.18], [0.26, 0.18], [-0.26, -0.18], [0.26, -0.18]].forEach(([lx, lz]) => {
+    boxLocal(HOUSE.chairDark, base, lx, 0.2, lz, 0.07, 0.4, 0.07, 0);
+  });
+  boxLocal(HOUSE.chairDark, base, -0.28, 0.05, 0, 0.08, 0.07, 0.98, 0);
+  boxLocal(HOUSE.chairDark, base, 0.28, 0.05, 0, 0.08, 0.07, 0.98, 0);
+
+  // The old man himself: seated, white hair and beard, hands on the arms.
+  boxLocal(HOUSE.shirt, base, 0, 0.62, 0, 0.4, 0.42, 0.3, 0);
+  boxLocal(HOUSE.skin, base, 0, 0.95, 0.02, 0.26, 0.26, 0.25, 0);
+  boxLocal(HOUSE.hair, base, 0, 1.09, -0.01, 0.28, 0.08, 0.27, 0);
+  boxLocal(HOUSE.hair, base, 0, 0.84, 0.16, 0.2, 0.22, 0.1, 0);
+  boxLocal(HOUSE.eye, base, -0.055, 0.98, 0.15, 0.04, 0.04, 0.03, 0);
+  boxLocal(HOUSE.eye, base, 0.055, 0.98, 0.15, 0.04, 0.04, 0.03, 0);
+  boxLocal(HOUSE.shirt, base, -0.23, 0.57, 0.09, 0.1, 0.28, 0.12, 0);
+  boxLocal(HOUSE.shirt, base, 0.23, 0.57, 0.09, 0.1, 0.28, 0.12, 0);
+  boxLocal(HOUSE.trousers, base, -0.1, 0.44, 0.2, 0.15, 0.14, 0.36, 0);
+  boxLocal(HOUSE.trousers, base, 0.1, 0.44, 0.2, 0.15, 0.14, 0.36, 0);
+  boxLocal(HOUSE.trousers, base, -0.1, 0.24, 0.35, 0.13, 0.32, 0.13, 0);
+  boxLocal(HOUSE.trousers, base, 0.1, 0.24, 0.35, 0.13, 0.32, 0.13, 0);
+  boxLocal(HOUSE.chairDark, base, -0.1, 0.08, 0.43, 0.15, 0.08, 0.22, 0);
+  boxLocal(HOUSE.chairDark, base, 0.1, 0.08, 0.43, 0.15, 0.08, 0.22, 0);
+}
+
+function drawThief(t) {
+  if (!state.thief.active) return;
+  const thief = state.thief;
+  // The same boy as the one in the arena, small and quick, swooping in sideways
+  // for a crystal and turning his head to watch whoever he is robbing.
+  const yaw = Math.atan2(player.x - thief.x, player.z - thief.z);
+  const s = 0.62;
+  const base = m4mul(
+    m4trs(thief.x, thief.y - 0.15 + Math.sin(t * 3) * 0.08, thief.z, 0.12, yaw, 0),
+    m4scale(m4(), s, s, s));
+  drawBoy(base, t, false, Math.sin(t * 9) * 0.2);
+}
+
+// Even Eva: the same crystal build as Gary, in sorceress rose and violet,
+// with a staff shard in her hand.
+const EVA = {
+  body: [0.88, 0.66, 1.0],
+  limb: [0.72, 0.44, 0.92],
+  core: [1.0, 0.46, 0.86],
+  eye: [1.0, 0.93, 0.62],
+  staff: [1.0, 0.84, 0.42]
+};
+
+function drawEva(t) {
+  const bob = player.onGround ? Math.sin(player.phase * 2) * 0.04 : 0;
+  const base = m4mul(m4trs(player.x, player.y + bob, player.z, 0, player.facing, 0), m4scale(m4(), 1, 1, 1));
+  const swing = player.onGround ? Math.sin(player.phase) * 0.5 : 0.2;
+  crystalLocal(EVA.limb, base, -0.21, -0.62, swing * 0.16, 0.19, 0.46, 0.19, t * 0.6, swing * 0.3);
+  crystalLocal(EVA.limb, base, 0.21, -0.62, -swing * 0.16, 0.19, 0.46, 0.19, -t * 0.6, -swing * 0.3);
+  crystalLocal(EVA.limb, base, -0.52, -0.02, 0, 0.14, 0.42, 0.14, t * 0.8, 0.3 + swing * 0.55);
+  // Long robe rather than Gary's torso.
+  crystalLocal(EVA.body, base, 0, -0.08, 0, 0.68, 1.02, 0.56, t * 0.3);
+  crystalLocal(EVA.core, base, 0, -0.04, 0.31, 0.22, 0.34, 0.14, -t * 0.9);
+  crystalLocal(EVA.body, base, 0, 0.62, 0, 0.46, 0.52, 0.42, -t * 0.4);
+  boxLocal(EVA.eye, base, -0.1, 0.64, 0.2, 0.09, 0.12, 0.05, 0);
+  boxLocal(EVA.eye, base, 0.1, 0.64, 0.2, 0.09, 0.12, 0.05, 0);
+  // Staff, held out to her right, bright crystal at the tip.
+  crystalLocal(EVA.staff, base, 0.6, 0.3, 0.14, 0.08, 1.0, 0.08, t * 1.1, 0.06);
+  crystalLocal(EVA.core, base, 0.6, 0.86, 0.14, 0.17, 0.24, 0.17, -t * 2.2);
+}
+
+// Will I is one boy, drawn in two places: the boss who floats in the arena and
+// the little thief who swoops into the cave for a crystal. `base` is his hip
+// level with his size already baked in, so both callers scale him themselves.
+function drawBoy(base, t, hit, swing, tint) {
+  const tone = (c) => {
+    let out = hit
+      ? [Math.min(1, c[0] * 0.30 + 0.72),
+         Math.min(1, c[1] * 0.30 + 0.72),
+         Math.min(1, c[2] * 0.30 + 0.72)]
+      : c;
+    if (tint) out = [out[0] * tint[0], out[1] * tint[1], out[2] * tint[2]];
+    return out;
+  };
+  const skin = tone([0.98, 0.81, 0.65]);
+  const skinDark = tone([0.92, 0.73, 0.57]);
+  const hair = tone([0.31, 0.19, 0.12]);
+  const tee = tone([0.80, 0.24, 0.26]);
+  const teeDark = tone([0.64, 0.17, 0.20]);
+  const shorts = tone([0.19, 0.23, 0.38]);
+  const shoe = tone([0.15, 0.15, 0.19]);
+  const white = tone([0.93, 0.93, 0.95]);
+  const eye = [0.09, 0.08, 0.09];
+  const mouth = tone([0.70, 0.36, 0.34]);
+  const piece = (color, x, y, z, w, h, d, ry) =>
+    boxLocal(tone(color), base, x, y, z, w, h, d, ry || 0);
+
+  // Bare knees and socks, so he reads as a kid rather than a little adult.
+  [-1, 1].forEach((side) => {
+    piece(shorts, side * 0.12, -0.42, 0, 0.20, 0.34, 0.22);
+    piece(skin, side * 0.12, -0.72, 0, 0.15, 0.30, 0.16);
+    piece(white, side * 0.12, -0.86, 0, 0.16, 0.10, 0.17);
+    piece(shoe, side * 0.12, -0.925, 0.03, 0.19, 0.09, 0.31);
+    piece(white, side * 0.12, -0.972, 0.04, 0.20, 0.035, 0.33);
+  });
+
+  // Torso, with the tee hanging a little over the shorts.
+  piece(tee, 0, -0.08, 0, 0.46, 0.56, 0.30);
+  piece(teeDark, 0, -0.345, 0, 0.47, 0.06, 0.31);
+  piece(teeDark, 0, 0.19, 0, 0.21, 0.05, 0.21);
+
+  // Arms held out a touch, hands drifting with the hover.
+  [-1, 1].forEach((side) => {
+    piece(tee, side * 0.27, 0.02, 0, 0.13, 0.22, 0.15);
+    piece(skin, side * 0.315, -0.19, swing * side, 0.11, 0.24, 0.12);
+    piece(skin, side * 0.35, -0.335, swing * side * 1.4, 0.12, 0.12, 0.12);
+  });
+  // A plaster on one elbow: he is a boy, not a monster.
+  piece(white, -0.315, -0.245, swing * -1.2, 0.125, 0.055, 0.135);
+
+  // Neck and head.
+  piece(skin, 0, 0.24, 0, 0.15, 0.16, 0.15);
+  piece(skin, 0, 0.38, 0, 0.28, 0.28, 0.26);
+  piece(skin, -0.15, 0.38, 0, 0.04, 0.08, 0.07);
+  piece(skin, 0.15, 0.38, 0, 0.04, 0.08, 0.07);
+  // Short brown hair with a fringe.
+  piece(hair, 0, 0.53, -0.01, 0.30, 0.09, 0.28);
+  piece(hair, 0, 0.50, 0.125, 0.30, 0.07, 0.05);
+  piece(hair, 0, 0.445, -0.125, 0.29, 0.16, 0.04);
+  piece(hair, -0.145, 0.48, 0, 0.04, 0.12, 0.22);
+  piece(hair, 0.145, 0.48, 0, 0.04, 0.12, 0.22);
+  // Face: whites, pupils, brows, nose, a small mouth.
+  piece(white, -0.062, 0.391, 0.136, 0.088, 0.086, 0.02);
+  piece(white, 0.062, 0.391, 0.136, 0.088, 0.086, 0.02);
+  piece(eye, -0.064, 0.388, 0.147, 0.038, 0.052, 0.015);
+  piece(eye, 0.064, 0.388, 0.147, 0.038, 0.052, 0.015);
+  piece(hair, -0.062, 0.45, 0.132, 0.08, 0.025, 0.02);
+  piece(hair, 0.062, 0.45, 0.132, 0.08, 0.025, 0.02);
+  piece(skinDark, 0, 0.341, 0.137, 0.045, 0.05, 0.045);
+  piece(mouth, 0, 0.292, 0.138, 0.09, 0.02, 0.02);
+}
+
+// In the arena he is a boss: hovering, bobbing, arms out.
+function drawBoss(t) {
+  const bob = Math.sin(t * 2.2) * 0.09;
+  const lean = Math.sin(t * 1.3) * 0.05;
+  const swing = fight.dash > 0 ? Math.sin(t * 16) * 0.16 : Math.sin(t * 2.4) * 0.05;
+  const s = 1.25;
+  const base = m4mul(
+    m4trs(fight.bossX, fight.bossY - 0.45 + bob, fight.bossZ, 0.08 + lean, 0, 0),
+    m4scale(m4(), s, s, s));
+  drawBoy(base, t, fight.flash > 0, swing);
+}
+
+function renderFight(t) {
+  const width = canvas.width, height = canvas.height;
+  gl.viewport(0, 0, width, height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const shake = state.shake > 0 ? state.shake : 0;
+  const sx = (Math.random() - 0.5) * shake * 1.4;
+  const sy = (Math.random() - 0.5) * shake * 1.4;
+  const eye = [player.x * 0.5 + sx, 5.4 + sy, player.z + 9.2];
+  const target = [player.x * 0.42, 1.5, player.z - 7.2];
+  const view = m4lookAt(eye, target, [0, 1, 0]);
+  const proj = m4perspective(viewFov(width / height), width / height, 0.1, 240);
+  lastViewProj = m4mul(proj, view);
+  gl.uniformMatrix4fv(uViewProj, false, lastViewProj);
+  gl.uniform3f(uLight, 0.5, 1.0, 0.4);
+  gl.uniform3f(uEye, eye[0], eye[1], eye[2]);
+
+  // The arena: a round-ish floor with a lit rim and standing stones.
+  boxAt([0.13, 0.11, 0.19], 0, -0.5, -6, 24, 1, 26);
+  boxAt([0.24, 0.19, 0.33], 0, 0.01, -6, 24, 0.1, 26);
+  boxAt([0.42, 0.26, 0.72], -11.2, 0.7, -6, 0.5, 1.4, 26);
+  boxAt([0.42, 0.26, 0.72], 11.2, 0.7, -6, 0.5, 1.4, 26);
+  for (let z = 2; z >= -14; z -= 4) {
+    [-9.6, 9.6].forEach((x) => {
+      boxAt([0.2, 0.16, 0.28], x, 2.6, z, 1.1, 5.2, 1.1);
+      boxAt([0.52, 0.34, 0.8], x, 5.3, z, 0.7, 0.3, 0.7);
+    });
+  }
+
+  fight.shards.forEach((s) => {
+    boxAt([1.0, 0.4, 0.6], s.x, s.y, s.z, 0.24, 0.24, 0.24, t * 2);
+  });
+  fight.delusions.forEach((d) => {
+    // Two mismatched copies of one shape turning opposite ways: it reads as a
+    // hallucination rather than a neat projectile.
+    const wob = Math.sin(t * 7 + d.spin) * 0.18;
+    const a = m4mul(m4trs(d.x + wob * 0.25, d.y + Math.sin(t * 5 + d.spin) * 0.12, d.z, 0, t * 6 + d.spin, 0.2),
+                    m4scale(m4(), 0.2, 0.3, 0.2));
+    drawMesh(OCTA, [0.72, 0.55, 1.0], a);
+    const b = m4mul(m4trs(d.x - wob * 0.25, d.y, d.z - 0.1, 0, -t * 7 + d.spin, 0.25),
+                    m4scale(m4(), 0.15, 0.23, 0.15));
+    drawMesh(OCTA, [0.93, 0.86, 1.0], b);
+  });
+  fight.generals.forEach((g) => {
+    // A Stolen Made up AI General: a dark little officer's body, gold on the
+    // shoulders, a peaked cap with a badge, and one lit visor.
+    const gold = [0.95, 0.72, 0.22];
+    const base = m4mul(m4trs(g.x, g.y, g.z, 0, Math.sin(t + g.bob) * 0.7, 0), m4scale(m4(), 1, 1, 1));
+    boxLocal([0.10, 0.10, 0.15], base, 0, 0, 0, 0.44, 0.36, 0.36, 0);
+    boxLocal([0.16, 0.14, 0.20], base, 0, 0.09, 0, 0.30, 0.08, 0.375, 0);
+    boxLocal(gold, base, -0.08, 0.04, 0.185, 0.05, 0.05, 0.02, 0);
+    boxLocal(gold, base, 0.03, 0.04, 0.185, 0.05, 0.05, 0.02, 0);
+    boxLocal([0.22, 0.18, 0.26], base, 0, 0.235, 0, 0.22, 0.13, 0.20, 0);
+    boxLocal([0.95, 0.28, 0.38], base, 0, 0.245, 0.105, 0.19, 0.055, 0.03, 0);
+    boxLocal([0.08, 0.08, 0.11], base, 0, 0.325, -0.01, 0.28, 0.07, 0.24, 0);
+    boxLocal([0.05, 0.05, 0.07], base, 0, 0.315, 0.115, 0.28, 0.025, 0.10, 0);
+    boxLocal(gold, base, 0, 0.325, 0.12, 0.06, 0.05, 0.03, 0);
+    boxLocal(gold, base, -0.245, 0.155, 0, 0.06, 0.09, 0.25, 0);
+    boxLocal(gold, base, 0.245, 0.155, 0, 0.06, 0.09, 0.25, 0);
+  });
+
+  drawBoss(t);
+  if (fight.kind === "eva") drawEva(t);
+  else drawGary(t);
+  placeLabels("none");
+}
+
+// The shadow people themselves: a small ink silhouette with two bright eyes,
+// streaming away from the spoon.
+function drawShadows(t) {
+  spoon.shadows.forEach((s) => {
+    const wob = Math.sin(t * 9 + s.spin) * 0.05;
+    const base = m4mul(m4trs(s.x, s.y + wob, s.z, 0, s.spin + t * 3, 0), m4scale(m4(), 1, 1, 1));
+    boxLocal(SPOON.ink, base, 0, 0, 0, 0.17, 0.26, 0.11, 0);
+    boxLocal(SPOON.ink, base, 0, 0.2, 0.01, 0.12, 0.12, 0.1, 0);
+    boxLocal(SPOON.eye, base, -0.035, 0.21, 0.072, 0.04, 0.045, 0.02, 0);
+    boxLocal(SPOON.eye, base, 0.035, 0.21, 0.072, 0.04, 0.045, 0.02, 0);
+    boxLocal(SPOON.ink, base, -0.1, 0.02, 0.05, 0.05, 0.18, 0.05, 0);
+    boxLocal(SPOON.ink, base, 0.1, 0.02, 0.05, 0.05, 0.18, 0.05, 0);
+    boxLocal(SPOON.ink, base, -0.05, -0.16, 0, 0.05, 0.13, 0.05, 0);
+    boxLocal(SPOON.ink, base, 0.05, -0.16, 0, 0.05, 0.13, 0.05, 0);
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+
+function render(t) {
+  if (!program) return;
+  if (state.mode === "trial") {
+    renderTrial(t);
+    return;
+  }
+  if (state.mode === "epilogue") {
+    renderEpilogue(t);
+    return;
+  }
+  if (state.mode === "house" || state.mode === "davel") {
+    renderHouse(t);
+    return;
+  }
+  if (state.mode === "fight") {
+    renderFight(t);
+    return;
+  }
+  const width = canvas.width, height = canvas.height;
+  gl.viewport(0, 0, width, height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const shake = state.shake > 0 ? state.shake : 0;
+  const sx = (Math.random() - 0.5) * shake * 1.4;
+  const sy = (Math.random() - 0.5) * shake * 1.4;
+
+  let eye, target;
+  if (state.mode === "title") {
+    const orbit = t * 0.22;
+    eye = [Math.sin(orbit) * 7.5, 5.4 + Math.sin(t * 0.5) * 0.35, 9.5 + Math.cos(orbit) * 3];
+    target = [0, 1.6, -6];
+  } else {
+    eye = [player.x + sx, player.y + 4.9 + sy, player.z + 8.5];
+    target = [player.x, player.y + 1.1, player.z - 4.2];
+  }
+
+  const view = m4lookAt(eye, target, [0, 1, 0]);
+  const proj = m4perspective(viewFov(width / height), width / height, 0.1, 240);
+  lastViewProj = m4mul(proj, view);
+  gl.uniformMatrix4fv(uViewProj, false, lastViewProj);
+  gl.uniform3f(uLight, 0.45, 1.0, 0.32);
+  gl.uniform3f(uEye, eye[0], eye[1], eye[2]);
+
+  // Cave floor slabs
+  ISLANDS.forEach(([a, b]) => {
+    const length = b - a;
+    const centre = -(a + b) / 2;
+    boxAt([0.25, 0.22, 0.35], 0, -0.5, centre, 18, 1, length);
+    boxAt([0.31, 0.27, 0.42], 0, 0.02, centre, 18, 0.1, length);
+  });
+
+  // Ledges
+  PLATFORMS.forEach((p) => {
+    boxAt([0.39, 0.335, 0.52], p.x, p.y - 0.4, p.z, p.w, 0.8, p.d);
+    boxAt([0.5, 0.44, 0.66], p.x, p.y + 0.02, p.z, p.w, 0.08, p.d);
+  });
+
+  // Static scenery (rock walls, pillars, ceiling, the porches)
+  SCENERY.forEach((s) => {
+    boxAt(s.color, s.x, s.y, s.z, s.w, s.h, s.d, s.ry);
+  });
+
+  // Each porch has an old man rocking on it.
+  PLATFORMS.forEach((p, index) => drawOldMan(t, p, index));
+
+  // Dust motes drift slowly upward and loop.
+  DUST.forEach((d) => {
+    const y = 0.5 + ((d.y + t * 0.22) % 6.6);
+    boxAt([0.3, 0.55, 0.72], d.x, y, d.z, d.size, d.size, d.size);
+  });
+
+  // Crystals: spin, bob, and glow brighter as the count rises.
+  crystals.forEach((c, index) => {
+    if (state.collected.has(index)) return;
+    const bob = Math.sin(t * 2 + index) * 0.12;
+    crystalAt(c.x, c.y + bob, c.z, t * 1.6 + index, 0.27);
+  });
+
+  drawGrumps(t);
+  drawShadows(t);
+  drawGary(t);
+  drawThief(t);
+  placeLabels(state.mode === "play" ? "play" : "none");
+}
+
+/* ------------------------------------------------------------------ */
+/* Labels pinned to the 3D world, and the house cutscene               */
+/* ------------------------------------------------------------------ */
+
+let lastViewProj = null;
+const labelLayer = document.getElementById("labels");
+const labels = [];
+
+function makeLabel(text, cls, pos, mode, showWhen) {
+  const el = document.createElement("div");
+  el.className = "label3d" + (cls ? " " + cls : "");
+  el.textContent = text;
+  labelLayer.appendChild(el);
+  const item = {
+    el, pos, mode, showWhen,
+    halfW: el.offsetWidth / 2 + 6,
+    halfH: el.offsetHeight / 2 + 6
+  };
+  labels.push(item);
+  return item;
+}
+
+makeLabel("Guy's Not a Mansion", "", [0, 3.72, DOOR_Z + 0.45], "play");
+makeLabel("wax fruit", "", [0.95, 1.66, -10.65], "house");
+makeLabel("Screen Shot Taken", "tv", [7.6, 2.45, -8.0], "house");
+makeLabel("zoom", "tv", [TV2.x, 1.90, ZOOM_Z], "house");
+hostLabel = makeLabel("\u201cThe bed is your new throne, Gary.\u201d", "",
+                     [HOST_PATH[0].x, HOST_LABEL_Y, HOST_PATH[0].z], "house");
+// The phone speaks only while the bed it lies on is in shot.
+makeLabel("\u201cYou believe in fake Adam.\u201d", "",
+          [PHONE.x, 1.45, PHONE.z], "house",
+          () => house.t >= 5.0 && onScreen([-2.86, 0.6, -8.6], 60));
+
+function projectPoint(pos) {
+  if (!lastViewProj) return null;
+  const m = lastViewProj;
+  const cx = m[0] * pos[0] + m[4] * pos[1] + m[8] * pos[2] + m[12];
+  const cy = m[1] * pos[0] + m[5] * pos[1] + m[9] * pos[2] + m[13];
+  const cw = m[3] * pos[0] + m[7] * pos[1] + m[11] * pos[2] + m[15];
+  if (cw <= 0.001) return null;
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: rect.left + ((cx / cw) * 0.5 + 0.5) * rect.width,
+    y: rect.top + (1 - ((cy / cw) * 0.5 + 0.5)) * rect.height
+  };
+}
+
+function onScreen(pos, margin) {
+  const point = projectPoint(pos);
+  if (!point) return false;
+  const rect = canvas.getBoundingClientRect();
+  const m = margin || 0;
+  return point.x > rect.left + m && point.x < rect.right - m &&
+         point.y > rect.top + m && point.y < rect.bottom - m;
+}
+
+function placeLabels(mode) {
+  labels.forEach((label) => {
+    if (label.mode !== mode || (label.showWhen && !label.showWhen())) {
+      label.el.classList.add("hidden"); return;
+    }
+    const point = projectPoint(label.pos);
+    const rect = canvas.getBoundingClientRect();
+    if (!point || point.x < rect.left || point.x > rect.right ||
+        point.y < rect.top || point.y > rect.bottom) {
+      label.el.classList.add("hidden");
+      return;
+    }
+    label.el.classList.remove("hidden");
+    const x = Math.min(Math.max(point.x, rect.left + rect.width * 0.02 + label.halfW),
+                       rect.right - rect.width * 0.02 - label.halfW);
+    const y = Math.min(Math.max(point.y, rect.top + label.halfH), rect.bottom - label.halfH);
+    label.el.style.left = x + "px";
+    label.el.style.top = y + "px";
+  });
+}
+
+function renderHouse(t) {
+  const width = canvas.width, height = canvas.height;
+  gl.viewport(0, 0, width, height);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+  const cam = houseCamera(house.t);
+  const view = m4lookAt(cam.eye, cam.look, [0, 1, 0]);
+  const proj = m4perspective(viewFov(width / height), width / height, 0.1, 120);
+  lastViewProj = m4mul(proj, view);
+  gl.uniformMatrix4fv(uViewProj, false, lastViewProj);
+  gl.uniform3f(uLight, 0.35, 1.0, 0.45);
+  gl.uniform3f(uEye, cam.eye[0], cam.eye[1], cam.eye[2]);
+
+  HOUSE_SCENERY.forEach((s) => {
+    boxAt(s.color, s.x, s.y, s.z, s.w, s.h, s.d, s.ry);
+  });
+
+  drawLavaLamps(house.t);
+  drawWaxFruit();
+  drawParty(house.t);
+  drawHost();
+  placeLabels("house");
+}
+
+/* ------------------------------------------------------------------ */
+/* Input and loop                                                      */
+/* ------------------------------------------------------------------ */
+
+function setKey(code, down) {
+  switch (code) {
+    case "ArrowLeft": case "KeyA": keys.left = down; break;
+    case "ArrowRight": case "KeyD": keys.right = down; break;
+    case "ArrowUp": case "KeyW": keys.fwd = down; break;
+    case "ArrowDown": case "KeyS": keys.back = down; break;
+    case "Space": keys.jump = down; break;
+    case "KeyF": keys.cast = down; break;
+    default: return false;
+  }
+  return true;
+}
+
+window.addEventListener("keydown", (event) => {
+  if (setKey(event.code, true)) event.preventDefault();
+  // A quick tap can start and end between two frames, so trial swings are
+  // latched from the event itself rather than sampled from the key state.
+  if (event.code === "KeyF" && state.mode === "trial") trial.castWanted = true;
+  if (event.code === "Space" || event.code === "Enter") {
+    if (state.mode === "title") {
+      resetGame();
+      state.mode = "play";
+      overlay.classList.add("hidden");
+      beep(520, 0.18, "triangle", 0.05, 780);
+    } else if (state.mode === "house") {
+      finishDavel();
+    } else if (state.mode === "win") {
+      startEpilogue();
+    } else if (state.mode === "epilogue") {
+      nextEpilogue();
+    }
+  }
+  if ((event.code === "Digit1" || event.code === "Digit2") &&
+      state.mode === "davel") {
+    startFight(event.code === "Digit2" ? "eva" : "gary");
+  }
+  if (event.code === "KeyR" && state.mode !== "title") {
+    resetGame();
+    state.mode = "play";
+    overlay.classList.add("hidden");
+  }
+});
+
+window.addEventListener("keyup", (event) => {
+  if (setKey(event.code, false)) event.preventDefault();
+});
+
+window.addEventListener("blur", () => {
+  keys.left = keys.right = keys.fwd = keys.back = keys.jump = false;
+});
+
+canvas.addEventListener("pointerdown", () => {
+  if (state.mode === "title") {
+    resetGame();
+    state.mode = "play";
+    overlay.classList.add("hidden");
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+});
+
+/* The overlay card is what a phone user sees first, and it sits over the
+   canvas, so its own tap has to start the run and close the end-of-house
+   scene the way Space does on a keyboard. */
+overlay.addEventListener("pointerdown", () => {
+  if (state.mode === "title") {
+    resetGame();
+    state.mode = "play";
+    overlay.classList.add("hidden");
+    beep(520, 0.18, "triangle", 0.05, 780);
+  } else if (state.mode === "house") {
+    finishDavel();
+  } else if (state.mode === "win") {
+    startEpilogue();
+  } else if (state.mode === "epilogue") {
+    nextEpilogue();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+});
+
+/* ---- thumb pad for phones -------------------------------------------- */
+/* It presses the same keys the keyboard does, so movement, holding JUMP for
+   extra height and RESTART all behave exactly as on a desktop. */
+(function touchPad() {
+  const pad = document.getElementById("pad");
+  if (!pad) return;
+  const touchy = "ontouchstart" in window || (navigator.maxTouchPoints || 0) > 0;
+  if (touchy) document.body.classList.add("touch");
+
+  const slots = { up: "fwd", down: "back", left: "left", right: "right", jump: "jump" };
+  const releaseAll = () => {
+    keys.left = keys.right = keys.fwd = keys.back = keys.jump = false;
+    pad.querySelectorAll(".pad-btn").forEach((b) => b.classList.remove("on"));
+  };
+
+  pad.querySelectorAll("[data-hold]").forEach((btn) => {
+    const slot = slots[btn.dataset.hold];
+    const press = (event) => {
+      event.preventDefault();
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      if (state.mode === "title") {
+        resetGame();
+        state.mode = "play";
+        overlay.classList.add("hidden");
+        beep(520, 0.18, "triangle", 0.05, 780);
+      } else if (state.mode === "house") {
+        finishDavel();
+      }
+      if (slot) keys[slot] = true;
+      btn.classList.add("on");
+      if (btn.setPointerCapture && event.pointerId !== undefined) {
+        try { btn.setPointerCapture(event.pointerId); } catch (err) { /* older engines */ }
+      }
+    };
+    const lift = (event) => {
+      event.preventDefault();
+      if (slot) keys[slot] = false;
+      btn.classList.remove("on");
+    };
+    btn.addEventListener("pointerdown", press);
+    btn.addEventListener("pointerup", lift);
+    btn.addEventListener("pointercancel", lift);
+    btn.addEventListener("contextmenu", (event) => event.preventDefault());
+  });
+
+  const restart = document.getElementById("pad-restart");
+  if (restart) {
+    restart.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      releaseAll();
+      resetGame();
+      state.mode = "play";
+      overlay.classList.add("hidden");
+      beep(300, 0.16, "square", 0.05, 620);
+    });
+  }
+
+  const cast = document.getElementById("pad-cast");
+  if (cast) {
+    updateHud();      // sets the locked look when Gary has no crystal yet
+    cast.addEventListener("pointerdown", (event) => {
+      event.preventDefault();
+      if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+      playerCast();   // shadow people for Gary, shadow delusions for Even Eva
+      cast.classList.toggle("locked", state.collected.size === 0 && state.mode !== "fight");
+    });
+  }
+
+  if (document.body.classList.contains("touch")) {
+    const hint = document.getElementById("hint");
+    if (hint) {
+      hint.innerHTML = "pads to move \u00b7 <b>JUMP</b> \u00b7 <b>SHADOW</b> \u00b7 <b>RESTART</b>";
+    }
+    const call = document.getElementById("call");
+    if (call) call.textContent = "Tap JUMP to begin";
+  }
+})();
+
+let last = 0;
+function frame(now) {
+  const seconds = now / 1000;
+  const dt = last ? Math.min(0.05, seconds - last) : 0.016;
+  last = seconds;
+  resizeCanvas();
+  if (state.mode === "play" && program) update(dt);
+  else if (state.mode === "fight" && program) updateFight(dt);
+  else if (state.mode === "house" && program) updateHouse(dt);
+  else if (state.mode === "epilogue" && program) updateEpilogue(dt);
+  else if (state.mode === "trial" && program) updateTrial(dt);
+  else if (state.mode === "title" && program) state.time += dt;
+  render(seconds);
+  requestAnimationFrame(frame);
+}
+
+// Live count of browsers currently connected, kept by gary_presence_server.py:
+// this page pings /presence with its own id and shows the total. Without that
+// server the requests fail and the chip stays hidden, so the game still runs
+// as a plain file.
+function watchPresence() {
+  if (!window.fetch) return;
+  if (location.protocol !== "http:" && location.protocol !== "https:") return;
+  const chip = document.getElementById("online");
+  const count = document.getElementById("online-count");
+  if (!chip || !count) return;
+
+  let id = "";
+  try {
+    id = sessionStorage.getItem("gary-presence-id") || "";
+    if (!id) {
+      id = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      sessionStorage.setItem("gary-presence-id", id);
+    }
+  } catch (err) {
+    id = Math.random().toString(36).slice(2);
+  }
+
+  const poll = () => {
+    fetch("presence?id=" + encodeURIComponent(id), { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!data || typeof data.count !== "number") return;
+        count.textContent = String(data.count);
+        chip.hidden = false;
+      })
+      .catch(() => {});
+  };
+
+  // Say goodbye on the way out so a closed tab stops counting immediately.
+  const leave = () => {
+    try { navigator.sendBeacon("leave?id=" + encodeURIComponent(id)); } catch (err) { /* ignore */ }
+  };
+
+  poll();
+  setInterval(poll, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") poll();
+  });
+  window.addEventListener("pagehide", leave);
+}
+
+setHearts();
+updateHud();
+watchPresence();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

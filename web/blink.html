@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070d">
+  <title>Blink Cameras</title>
+  <link rel="icon" type="image/svg+xml" href="/static/blink-mark.svg">
+  <link rel="stylesheet" href="/static/blink.css?v=2">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the cameras</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/blink-mark.svg" alt="">
+      <span class="brand-name">Blink</span>
+      <span class="brand-sub">Cameras</span>
+    </a>
+
+    <div class="top-state">
+      <span id="conn-pill" class="conn-pill"><span class="conn-dot" aria-hidden="true"></span>
+        <span id="conn-text">Connecting…</span></span>
+    </div>
+
+    <div class="top-actions">
+      <button type="button" class="chip-btn" id="btn-refresh" title="Refresh cameras">Refresh</button>
+      <button type="button" class="chip-btn" id="btn-arm" title="Arm every camera">Arm all</button>
+      <button type="button" class="chip-btn" id="btn-disarm" title="Disarm every camera">Disarm all</button>
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <main id="main" class="workspace">
+    <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
+      <div class="setup-copy">
+        <p class="eyebrow">One-time sign-in</p>
+        <h1 id="setup-title">Connect your Blink account</h1>
+        <p id="setup-lede">
+          Sepian signs in to Blink for you, then keeps only Blink's own access
+          token — your password is never written to disk. If your account uses
+          two-factor authentication, Blink emails a code during this step.
+        </p>
+        <p class="setup-hint" id="setup-hint"></p>
+      </div>
+
+      <form id="connect-form" class="setup-form" autocomplete="off">
+        <label for="blink-email">Blink email</label>
+        <input id="blink-email" type="email" inputmode="email" autocomplete="username"
+               autocapitalize="none" spellcheck="false" placeholder="you@example.com">
+
+        <label for="blink-password">Password</label>
+        <input id="blink-password" type="password" autocomplete="current-password"
+               placeholder="Blink account password">
+
+        <div id="code-row" class="code-row" hidden>
+          <label for="blink-code">Two-factor code</label>
+          <input id="blink-code" type="text" inputmode="numeric" autocomplete="one-time-code"
+                 autocapitalize="none" spellcheck="false" placeholder="Code from Blink">
+        </div>
+
+        <button type="submit" class="primary-btn" id="btn-connect">Connect Blink</button>
+        <p id="connect-note" class="setup-note" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="notice" class="notice" role="status" aria-live="polite" hidden>
+      <p id="notice-text"></p>
+    </section>
+
+    <div class="workspace-head">
+      <h2 id="cameras-title">Cameras</h2>
+      <p id="cameras-note" class="workspace-note"></p>
+    </div>
+
+    <div id="cameras" class="camera-grid" aria-labelledby="cameras-title"></div>
+
+    <p id="empty" class="empty" hidden>
+      No cameras showed up on this account yet. Arm a camera in the Blink app
+      once, then press Refresh.
+    </p>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-text" class="status-text" role="status" aria-live="polite">Ready</span>
+    <span id="status-right" class="status-right"></span>
+  </footer>
+</div>
+
+<dialog id="live-dialog" class="live-dialog" aria-labelledby="live-title">
+  <header class="live-head">
+    <h2 id="live-title">Live view</h2>
+    <button type="button" class="chip-btn" id="live-stop">Stop</button>
+  </header>
+  <img id="live-img" class="live-frame" alt="Live view from the camera">
+  <p id="live-note" class="live-note" role="status" aria-live="polite"></p>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<script src="/static/launchbar.js?v=4" data-fit="viewport"></script>
+<script src="/static/blink.js?v=5"></script>
+</body>
+</html>

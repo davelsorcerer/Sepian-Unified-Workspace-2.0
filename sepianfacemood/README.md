@@ -12,7 +12,7 @@ Drop a picture in this folder and it becomes a tool for the model.
   Extension is stripped, lookup is case-insensitive (`Smile.PNG` works too).
 - **Any image works**: png / jpg / jpeg / webp / bmp / gif. The desktop
   head is a 1380x752 board; the web app is now the portrait
-  `AdamBody/base.png` board (1024x1536). Web overlays whose aspect ratio
+  `AdamBody/base.png` board (1536x2304). Web overlays whose aspect ratio
   does not match the body are ignored, so author them on the matching
   board. The Tk head still stretches older art to its own canvas.
 - **Portrait override:** put a same-named PNG in `AdamBody/` to give one
@@ -34,6 +34,11 @@ unless `combo.json` sets a positive `"duration"`. If `combo.json` names a
 `"base"` picture, that picture is held under the folder's frames instead
 of being played as one of them.
 
+The portrait combo pictures are rendered by `make_adam_moods.py` from the
+same code as `AdamBody/`, so a mood is the same Adam in another pose. The
+wide `wink.png`, `stressed.png`, `surprised.png`, `shrug.png` and `turn/`
+are still the older hand-painted board for the Tk head.
+
     sepianfacemood/turn/turn1.png
     sepianfacemood/turn/turn2.png
     sepianfacemood/turn/turn3.png
@@ -54,32 +59,35 @@ of being played as one of them.
 - The `turn/` folder is the desktop example: his head sweeps
   left → centre → right and loops. `wave/` is the portrait web combo:
   `1-body.png` is the full-body `bodywave` base and is named by
-  `combo.json`; `2-wave-a.png` and `3-wave-b.png` are the arm overlays
-  painted above it. The base keeps his torso and legs intact during the
-  wave, and the normal body returns when the timer ends. The project copy
-  of `3-wave-b.png` has a translucent white source matte removed so it
-  does not paint a pale rectangle over the body; the original in
-  `Pictures/binaryadampics/` is untouched.
+  `combo.json`; `2-wave-a.png`, `3-wave-mid.png`, `4-wave-b.png` and
+  `5-wave-mid2.png` are the arm frames painted above it, so the hand rocks
+  out and back instead of snapping between two positions. The base keeps
+  his torso and legs intact during the wave, and the normal body returns
+  when the timer ends. `combo.json` also sets `"duration": 6` so the
+  gesture is not over in a couple of seconds. The frames are drawn on the
+  body's own board, so the wave wears the same face and body as the
+  resting body.
 - `leftpoint/`, `centerpoint/`, and `rightpoint/` are one-frame base
   poses. Each `1-body.png` is the complete pointing pose and its
   `combo.json` sets `"duration": 10`; the body is held still for ten
-  seconds with no arm animation. Their `"viseme_offset"` values are
-  `[57, 0]` for left, `[0, 0]` for centre, and `[-132, 0]` for right, so
-  the speaking mouth follows the shifted face. While a base combo is active
+  seconds with no arm animation. All three keep `"viseme_offset"` at
+  `[0, 0]`: the pose is drawn face-forward, so the speaking mouth lands on
+  the drawn face without a shift. While a base combo is active
   the web face pauses its random resting-body swaps.
 - `shrug/` is a one-frame base combo. `1-body.png` is the complete shrug
   pose; it replaces the body for 3 seconds, then returns to the normal
   body. The old wide `shrug.png` art is kept as `shrug-desktop.png` for
   the Tk head; the portrait web manifest ignores that board.
 - `bow/` is a two-frame full-body base combo. `bowA.png` is the standing
-  pose and `bowB.png` is the kneeling bow. `combo.json` sets
+  pose and `bowB.png` is the bow itself: bent at the waist, head down,
+  arms hanging. `combo.json` sets
   `{"mode": "base", "frames": 2, "duration": 1.5, "once": true,
   "still": true}`: the body plays A → B once for 1.5 seconds, then returns
   to the normal body. `still` hides the shared face layers so the bow's
   own face is not covered.
 - `shakehead/` is a six-frame head-turn overlay combo. `base.png` is
   the full-body body; `1-turn_left.png`, `3-turn_right.png`, and
-  `5-turn_left.png` are head-and-shoulder overlays; the transparent
+  `5-turn_left.png` are turned-head overlays; the transparent
   `2/4/6-neutral.png` frames show the base between turns. `combo.json`
   names the base and sets a 4.2-second, once-only, still combo. The web
   shows left → base → right → base → left → base while the torso and legs
@@ -104,8 +112,56 @@ of being played as one of them.
   It replaces the body for 30 seconds and hides the shared gaze, blink,
   viseme, turn, and mood overlays while it is active, so no second mouth
   or eyes paint over the pose. Random resting-body swaps are paused too.
+- `singing/` is a one-frame, twelve-second base still: Adam's mouth is
+  open and his head is tipped back. The web page starts
+  `web/audio/ta_doot.wav` when it begins (its path is in `ANIM_SOUNDS` in
+  `web/app.js`). The `singing` face command starts it; the WAV is built
+  by `make_song.py`.
+- The **feeling set** — `happy/`, `excited/`, `uncertain/`, `sarcastic/`,
+  `sad/` — is five short full-body performances, each with the face
+  already in that mood (`happy`/`excited`/`uncertain`/`sarcastic` are new
+  head expressions in `make_adam_body.py`'s `EXPRESSIONS`; `sad` reuses
+  the existing one). `happy/` brings both hands together at his chest and
+  opens them; `excited/` throws both hands up beside his head; 
+  `uncertain/` scratches behind his ear with the head tipped; `sarcastic/`
+  cocks his head with a palm up and a slow clap; `sad/` lets his shoulders
+  drop over a slight bow. All five are `"once": true, "still": true`
+  combos, so each frame's baked-in face is used and the run returns to the
+  normal body afterwards (`4.0`, `3.0`, `5.0`, `6.0` and `5.0` seconds).
+  Every frame also names its own expression, so `1-body.png` is the same
+  feeling at rest.
 - A still picture and an animation can't show at once — **whichever was
   called last wins**, and `clear` stops both.
+
+## 3. The kit overlays
+
+The hat, coat, keychain and staff are **not** folders here and **not**
+printed into the body. They are four transparent pictures in
+`AdamBody/` (`kit_hat.png`, `kit_coat.png`, `kit_keys.png`,
+`kit_staff.png`). `FaceMoodPlugin` exposes them as the commands
+`wear_hat`, `wear_coat`, `carry_keys`, `hold_staff` and `dress`; the
+matching take-offs are `take_off_hat`, `take_off_coat`, `take_off_keys`,
+`put_down_staff` and `undress`. The web page paints each worn layer over
+whatever body or mood is showing, so the items stay on until the user
+removes them. The hat layer is solid, with a mohawk-shaped hole, and the page tips it
+with the head-tilt moods. `hold_staff` also uses `staff_body/`, a plain
+staff-pose body, so the hand grips the staff.
+The speedo is different: `wear_speedo/` is a base combo because it
+removes the trousers, belt and shirt, and `take_off_speedo/` puts them
+back.
+
+## 4. Chaining expressions
+
+`sequence` (alias `chain`) takes an ordered list and plays it in one call:
+
+    {"tool": "FaceMoodPlugin", "command": "sequence",
+     "args": {"faces": ["wave", "bow", "centerpoint", "happy"],
+              "wear": ["hat", "coat"], "take_off": []}}
+
+The faces run one after another, each for its own usual time. The overlay
+items go on at once and stay; `speedo` returns as his body after the
+faces. A new sequence replaces any chain still waiting, and the next turn
+stops it. `clear` drops the queue as well as the face.
 
 ## Shared rules
 

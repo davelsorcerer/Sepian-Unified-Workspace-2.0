@@ -74,29 +74,29 @@ function healthFor(memory) {
   if (!memory || !memory.available || !finite(total) || total <= 0) {
     return {
       key: "tight",
-      label: "Memory unavailable",
-      note: "The system memory readings could not be loaded.",
+      label: "GPU readings unavailable",
+      note: "Adam's VRAM readings could not be loaded.",
     };
   }
   const ratio = available / total;
   if (ratio < 0.10) {
     return {
       key: "critical",
-      label: "Low memory",
-      note: "Close a large unused app before the next local edit.",
+      label: "VRAM nearly full",
+      note: "Adam's card is almost full. Optimize before the next image edit.",
     };
   }
   if (ratio < 0.18) {
     return {
       key: "tight",
-      label: "Headroom is tight",
-      note: "Optimizing now is worthwhile before a local image edit.",
+      label: "VRAM is tight",
+      note: "Optimizing now is worthwhile before an image edit on Adam.",
     };
   }
   return {
     key: "ok",
-    label: "Room to work",
-    note: "There is headroom for Sepian's next image edit.",
+    label: "Room on the card",
+    note: "Adam has headroom for the next image edit.",
   };
 }
 
@@ -157,13 +157,13 @@ function renderGpu(gpus) {
     els.gpuMetric.hidden = true;
     return;
   }
-  els.gpuMetric.hidden = false;
-  setText(els.gpuRam,
-    `${gb(gpu.memory_used_gb, 1)} / ${gb(gpu.memory_total_gb, 1)} GB`);
-  const util = finite(gpu.utilization_percent)
-    ? `${Math.round(gpu.utilization_percent)}% util · ` : "";
+      els.gpuMetric.hidden = false;
+  const card = String(gpu.name || "GPU")
+    .replace(/^NVIDIA\s+(GeForce\s+)?/i, "")
+    .replace(/^AMD\s+(Radeon\s+)?/i, "");
+  setText(els.gpuRam, card);
   setText(els.gpuNote,
-    `${util}${gb(gpu.memory_free_gb, 1)} GB free · ${gpu.name || "GPU"}`);
+    `${gb(gpu.memory_free_gb, 1)} GB free of ${gb(gpu.memory_total_gb, 1)} GB`);
 }
 
 function setPill(text, tone) {
@@ -176,10 +176,10 @@ function setPill(text, tone) {
 function renderImageModel(image) {
   if (!image || !image.available) {
     setPill("Unavailable", "warn");
-    setText(els.imageModel, "Local image backend is not loaded.");
+    setText(els.imageModel, "Adam's image backend is not reachable.");
     setText(els.imageDetail,
       (image && image.reason)
-        || "Start the image plugin to let the optimizer release its model.");
+        || "Check the model box, then refresh this page.");
     return;
   }
   if (image.error) {
@@ -201,14 +201,14 @@ function renderImageModel(image) {
     const mode = image.mode === "edit" ? "image editing" : "image generation";
     const device = image.device ? ` on ${image.device.toUpperCase()}` : "";
     setText(els.imageDetail,
-      `Loaded for ${mode}${device}. Releasing it frees RAM and GPU memory; `
-      + "it reloads on the next request.");
+      `Loaded for ${mode}${device}. Releasing it hands VRAM back to the `
+      + "driver; it reloads on the next request.");
     return;
   }
   setPill("Released", "ok");
-  setText(els.imageModel, "No local image model is resident.");
+  setText(els.imageModel, "No GPU pipeline is resident on Adam.");
   setText(els.imageDetail,
-    "It loads automatically when a local generation or edit asks for it.");
+    "It loads automatically when the next generation or edit asks for it.");
 }
 
 function renderProcesses(processes) {
@@ -327,7 +327,7 @@ async function readJson(response) {
 async function load({ quiet = false } = {}) {
   if (state.busy) return;
   try {
-    const response = await fetch("/api/memory", {
+    const response = await fetch("/api/gpu-memory", {
       cache: "no-store",
       credentials: "same-origin",
       headers: { "Accept": "application/json" },
@@ -344,8 +344,8 @@ async function load({ quiet = false } = {}) {
     }
   } catch (error) {
     if (!quiet) {
-      setRefreshState("Memory unavailable");
-      toast(`Could not read memory: ${error.message}`);
+      setRefreshState("Adam unavailable");
+      toast(`Could not read Adam's GPU: ${error.message}`);
     }
   }
 }
@@ -356,7 +356,7 @@ async function optimize() {
   setActionStatus("Reclaiming idle memory…");
   if (els.optimize) els.optimize.setAttribute("aria-busy", "true");
   try {
-    const response = await fetch("/api/memory", {
+    const response = await fetch("/api/gpu-memory", {
       method: "POST",
       cache: "no-store",
       credentials: "same-origin",
@@ -372,9 +372,9 @@ async function optimize() {
     setActionStatus(result.summary || "Cleanup finished.");
     setRefreshState("Memory updated just now");
     const unloaded = (result.actions || []).find(
-      (action) => action.id === "image_model" && action.changed);
+      (action) => action.id === "gpu_model" && action.changed);
     if (unloaded) {
-      toast("Idle image model released. The next edit will reload it.");
+      toast("Idle GPU pipeline released on Adam. The next edit will reload it.");
     }
   } catch (error) {
     setActionStatus("Cleanup could not finish.");

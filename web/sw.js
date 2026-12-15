@@ -5,13 +5,22 @@
  * navigation is network-first so an updated UI lands as soon as it is served.
  * The one exception is being offline: then the last good shell is used.
  */
-const CACHE = "sepian-shell-v49";
+const CACHE = "sepian-shell-v92";
 const SHELL = [
   "/",
-  "/static/app.css?v=31",
-  "/static/app.js?v=46",
+  "/static/app.css?v=65",
+  "/static/app.js?v=98",
   "/static/house.css?v=19",
   "/static/house.js?v=20",
+  "/static/launchbar.js?v=6",
+  "/static/kiosk.css?v=1",
+  "/static/kiosk.js?v=1",
+  "/static/blink.css?v=2",
+  "/static/blink.js?v=5",
+  "/static/blink-mark.svg",
+  "/static/wyze.css?v=2",
+  "/static/wyze.js?v=4",
+  "/static/wyze-mark.svg",
   "/static/homo.css?v=2",
   "/static/homo.js?v=5",
   "/static/homo-mark.png",
@@ -31,6 +40,11 @@ const SHELL = [
   "/static/memory.css?v=1",
   "/static/memory.js?v=2",
   "/static/memory-mark.svg",
+  "/static/terminal.css?v=1",
+  "/static/terminal.js?v=1",
+  "/static/vendor/xterm/xterm.css",
+  "/static/vendor/xterm/xterm.js",
+  "/static/vendor/xterm/addon-fit.js",
   "/static/manifest.webmanifest",
   "/static/icons/icon-192.png",
   "/static/icons/icon-512.png",
@@ -55,7 +69,7 @@ self.addEventListener("activate", (event) => {
   })());
 });
 
-const NETWORK_ONLY = /^\/(api|ws|login|homo|files|coder|vision|tunes|memory)(\/|$)/;
+const NETWORK_ONLY = /^\/(api|ws|login|homo|files|coder|vision|tunes|memory|terminal)(\/|$)/;
 
 self.addEventListener("fetch", (event) => {
   const req = event.request;

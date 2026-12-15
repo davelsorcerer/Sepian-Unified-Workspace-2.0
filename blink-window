@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# blink-window - open the Blink window view.
+#
+# A thin launcher so the app can be started from any directory. It uses the
+# workspace virtualenv because the Blink app needs blinkpy, which the system
+# Python does not have:
+#
+#     blink-window
+#     blink-window --style gothic
+#     blink-window --styles
+set -u
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+
+if [ -x "$DIR/venv/bin/python" ]; then
+  exec "$DIR/venv/bin/python" "$DIR/blink_window.py" "$@"
+fi
+exec python3 "$DIR/blink_window.py" "$@"

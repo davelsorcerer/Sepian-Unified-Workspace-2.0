@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Adam's phone line</title>
+<meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#0d1220">
+<link rel="icon" href="/static/icons/icon-192.png" sizes="192x192">
+<style>
+  :root {
+    --bg: #0d1220; --panel: #131a2b; --line: #26314a; --fg: #eef2ff;
+    --dim: #a9b4cc; --accent: #8ec5ff; --accent-ink: #06111f;
+    --good: #7ee2b0; --warn: #ffd27a; --bad: #ff9aa2;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  header {
+    display: flex; flex-wrap: wrap; gap: 12px; align-items: center;
+    padding: 18px 20px; border-bottom: 1px solid var(--line);
+    background: #0a0f1c; position: sticky; top: 0; z-index: 2;
+  }
+  header h1 { font-size: 1.25rem; margin: 0; }
+  header .grow { flex: 1; }
+  a { color: var(--accent); }
+  .back { text-decoration: none; border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px 12px; }
+  main { max-width: 780px; margin: 0 auto; padding: 20px; display: grid;
+    gap: 18px; }
+  section {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 14px; padding: 18px;
+  }
+  h2 { font-size: 1.05rem; margin: 0 0 12px; letter-spacing: .2px; }
+  .muted { color: var(--dim); }
+  .number { font-size: 2rem; font-weight: 800; letter-spacing: .5px;
+    margin: 6px 0 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 14px; }
+  .chip { font-size: .8rem; border: 1px solid var(--line); border-radius: 999px;
+    padding: 3px 10px; color: var(--dim); }
+  .chip.on { color: var(--good); border-color: #29594a; }
+  .chip.off { color: var(--warn); border-color: #5c4a24; }
+  button, .button {
+    font: inherit; border-radius: 10px; border: 1px solid var(--line);
+    background: #182136; color: var(--fg); padding: 11px 16px;
+    cursor: pointer; text-decoration: none; display: inline-block;
+  }
+  button:hover, .button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: var(--accent-ink);
+    border-color: var(--accent); font-weight: 700; }
+  button.danger { color: var(--bad); border-color: #5b2b31; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  input {
+    font: inherit; color: var(--fg); background: #0b1120;
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px;
+    width: 100%;
+  }
+  input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  label { display: block; font-size: .85rem; color: var(--dim); margin: 10px 0 4px; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  @media (max-width: 560px) { .grid2 { grid-template-columns: 1fr; } }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li.call { display: flex; gap: 12px; align-items: center; padding: 10px 0;
+    border-top: 1px solid var(--line); }
+  li.call:first-child { border-top: 0; }
+  .who { font-weight: 600; }
+  .meta { font-size: .82rem; color: var(--dim); }
+  .dir { font-size: .75rem; border: 1px solid var(--line); border-radius: 6px;
+    padding: 2px 7px; color: var(--dim); min-width: 42px; text-align: center; }
+  .dir.in { color: var(--good); border-color: #29594a; }
+  .dir.out { color: var(--accent); border-color: #2a4a6b; }
+  .voicemail audio { width: 100%; margin-top: 6px; }
+  .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    background: #1b2740; border: 1px solid var(--line); border-radius: 10px;
+    padding: 10px 16px; opacity: 0; pointer-events: none;
+    transition: opacity .2s; max-width: 90vw; }
+  .toast.show { opacity: 1; }
+  .steps { margin: 8px 0 0; padding-left: 20px; }
+  .steps li { margin: 6px 0; }
+  code { background: #0b1120; border: 1px solid var(--line); border-radius: 6px;
+    padding: 2px 6px; font-size: .85em; word-break: break-all; }
+  .error { color: var(--bad); }
+  .ok { color: var(--good); }
+  .owner { color: var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <a class="back" href="/">← Sepian</a>
+  <h1>Adam's phone line</h1>
+  <span class="grow"></span>
+  <span id="status" class="chip" role="status" aria-live="polite">Loading…</span>
+</header>
+
+<main>
+  <section aria-labelledby="h-number">
+    <h2 id="h-number">The number</h2>
+    <p id="number" class="number">Not set up yet</p>
+    <div id="chips" class="chips"></div>
+    <div class="row">
+      <button type="button" id="copy">Copy number</button>
+      <a id="vcf" class="button" href="/api/phone/contact.vcf" download="Adam-Sepian.vcf">
+        Save to Android contacts
+      </a>
+      <a id="call-link" class="button" href="tel:" hidden>Open in the Phone app</a>
+    </div>
+    <p class="muted" style="margin:12px 0 0">
+      Any phone can dial this number: a mobile, a landline, or the stock
+      Android Phone app. Sending the contact card adds Adam to that app.
+    </p>
+  </section>
+
+  <section id="setup" hidden aria-labelledby="h-setup">
+    <h2 id="h-setup">Set up the line</h2>
+    <p class="muted">The number is not ready yet. Do these steps on the computer
+      that runs Sepian. The buy step is the only one that spends money (about
+      $1.15 a month).</p>
+    <ol class="steps">
+      <li>Make a Twilio account at
+        <a href="https://www.twilio.com/try-twilio" target="_blank"
+           rel="noopener">twilio.com/try-twilio</a>.</li>
+      <li>Save the Account SID and Auth Token:
+        <br><code>./venv/bin/python sepian_phone_setup.py --login</code></li>
+      <li>Find a number near you (519 is Shelburne):
+        <br><code>./venv/bin/python sepian_phone_setup.py --search 519</code></li>
+      <li>Buy it and point Twilio here:
+        <br><code>./venv/bin/python sepian_phone_setup.py --buy +1…</code>
+        <br><span class="muted">A trial account cannot buy a number. Upgrade
+        the account on the
+        <a href="https://console.twilio.com/us1/billing/manage-billing/billing-overview"
+           target="_blank" rel="noopener">billing page</a> first; Twilio asks for
+        about $20. A Canadian number also needs a
+        postal address on the Twilio account: add one in the console and pass
+        <code>--address-sid AD…</code> to the buy step. A US number does not.</span></li>
+      <li>Add your own number, so Adam greets you by name:
+        <br><code>./venv/bin/python sepian_phone_setup.py --owner +1… --name David</code></li>
+    </ol>
+    <p class="muted">Then reload this page. On a trial account Twilio plays a
+      short trial message and calls only verified numbers.</p>
+    <p class="muted">If the Save button does nothing inside the Sepian app,
+      open <code>/phone</code> in Chrome once; the contact card downloads there.
+      The line answers only while the Sepian web server is running.</p>
+  </section>
+
+  <section aria-labelledby="h-call">
+    <h2 id="h-call">Call someone with Adam</h2>
+    <p class="muted">Adam rings the number and talks when they pick up. Only
+      numbers on your list below can be called; add the person first.</p>
+    <form id="call-form">
+      <div class="grid2">
+        <div>
+          <label for="to">Their number</label>
+          <input id="to" name="to" type="tel" inputmode="tel"
+                 placeholder="+1 519 555 0123" autocomplete="tel">
+        </div>
+        <div>
+          <label for="message">First thing to say (optional)</label>
+          <input id="message" name="message" type="text" maxlength="400"
+                 placeholder="Give me a call when you get this.">
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button type="submit" class="primary" id="call-btn">Call with Adam</button>
+        <span id="call-note" class="muted" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+    <div id="active" class="row" style="margin-top:14px" hidden>
+      <span id="active-text" class="muted"></span>
+      <button type="button" class="danger" id="hangup">Hang up</button>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-people">
+    <h2 id="h-people">People Adam may call</h2>
+    <ul id="contacts"></ul>
+    <form id="contact-form" style="margin-top:14px">
+      <div class="grid2">
+        <div>
+          <label for="cname">Name</label>
+          <input id="cname" name="name" type="text" maxlength="80"
+                 placeholder="Alex" autocomplete="name">
+        </div>
+        <div>
+          <label for="cnumber">Number</label>
+          <input id="cnumber" name="number" type="tel" inputmode="tel"
+                 placeholder="+1 519 555 0123" autocomplete="tel">
+        </div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button type="submit">Add contact</button>
+        <span id="contact-note" class="muted" role="status" aria-live="polite"></span>
+      </div>
+    </form>
+  </section>
+
+  <section aria-labelledby="h-calls">
+    <h2 id="h-calls">Recent calls</h2>
+    <ul id="calls"><li class="muted">No calls yet.</li></ul>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const state = { data: null };
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[ch]);
+  }
+
+  function toast(text, isError) {
+    const node = $("toast");
+    node.textContent = text;
+    node.style.color = isError ? "var(--bad)" : "var(--fg)";
+    node.classList.add("show");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => node.classList.remove("show"), 3800);
+  }
+
+  async function api(path, options) {
+    const response = await fetch(path, Object.assign({
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+    }, options || {}));
+    if (response.status === 401) {
+      window.location.href = "/unlock?next=/phone";
+      throw new Error("Sign in first.");
+    }
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok || body.ok === false) {
+      throw new Error(body.error || ("Request failed (" + response.status + ")"));
+    }
+    return body;
+  }
+
+  function render(data) {
+    state.data = data;
+    const number = data.number || "";
+    $("number").textContent = data.number_pretty || "Not set up yet";
+    $("status").textContent = data.configured ? "Ready" : "Setup needed";
+    $("status").className = "chip " + (data.configured ? "on" : "off");
+    $("setup").hidden = !!data.configured;
+
+    const chips = [];
+    chips.push(chip("Keys", data.has_credentials));
+    chips.push(chip("Number", !!number));
+    chips.push(chip("Webhook", !!data.configured));
+    $("chips").innerHTML = chips.join("");
+
+    if (number) {
+      $("call-link").href = "tel:" + number.replace(/[^\d+]/g, "");
+      $("call-link").hidden = false;
+      $("vcf").href = data.vcf_url || "/api/phone/contact.vcf";
+      $("vcf").hidden = false;
+    } else {
+      $("call-link").hidden = true;
+      $("vcf").hidden = true;
+    }
+
+    const people = [];
+    if (data.owner) {
+      people.push({
+        name: data.owner_name || "Owner",
+        number: data.owner,
+        owner: true,
+      });
+    }
+    (data.contacts || []).forEach((person) => people.push(person));
+    $("contacts").innerHTML = people.length ? people.map((person) => `
+      <li class="call">
+        <span class="who ${person.owner ? "owner" : ""}">${escapeHtml(person.name)}</span>
+        <span class="meta">${escapeHtml(person.number)}</span>
+        <span style="flex:1"></span>
+        ${person.owner ? "" : `<button type="button" class="danger" data-remove="${escapeHtml(person.number)}">Remove</button>`}
+      </li>`).join("") : `<li class="muted">No one yet. Add your own number below.</li>`;
+
+    const active = data.active || [];
+    $("active").hidden = active.length === 0;
+    if (active.length) {
+      const call = active[active.length - 1];
+      $("active-text").textContent = "Call with " + (call.from || "someone") +
+        " · " + call.seconds + " s · " + call.turns + " turn(s)";
+    }
+
+    const calls = data.calls || [];
+    $("calls").innerHTML = calls.length ? calls.map((call) => {
+      const inbound = call.direction !== "out";
+      const label = call.name || call.from || call.to || "Unknown";
+      const when = call.ts ? new Date(call.ts * 1000).toLocaleString() : "";
+      const bits = [call.status || "", call.duration ? call.duration + " s" : "",
+                    when].filter(Boolean).join(" · ");
+      const voicemail = call.recording ? `
+        <div class="voicemail">
+          <audio controls preload="none"
+            src="/api/phone/recording?sid=${encodeURIComponent(call.recording)}"></audio>
+        </div>` : "";
+      return `<li class="call"><span class="dir ${inbound ? "in" : "out"}">
+        ${inbound ? "IN" : "OUT"}</span>
+        <div style="flex:1"><div class="who">${escapeHtml(label)}</div>
+        <div class="meta">${escapeHtml(bits)}</div>${voicemail}</div></li>`;
+    }).join("") : `<li class="muted">No calls yet.</li>`;
+  }
+
+  function chip(label, on) {
+    return `<span class="chip ${on ? "on" : "off"}">${on ? "✓" : "!"} ${escapeHtml(label)}</span>`;
+  }
+
+  async function load() {
+    try {
+      const data = await api("/api/phone");
+      render(data);
+    } catch (error) {
+      $("status").textContent = "Error";
+      $("status").className = "chip off";
+      toast(error.message, true);
+    }
+  }
+
+  $("copy").addEventListener("click", async () => {
+    const number = state.data && state.data.number;
+    if (!number) return toast("No number yet.", true);
+    try {
+      await navigator.clipboard.writeText(number);
+      toast("Number copied.");
+    } catch (error) {
+      toast(number);
+    }
+  });
+
+  $("call-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const to = $("to").value.trim();
+    const message = $("message").value.trim();
+    if (!to) return toast("Type a number first.", true);
+    $("call-btn").disabled = true;
+    $("call-note").textContent = "Calling…";
+    try {
+      const result = await api("/api/phone/call", {
+        method: "POST",
+        body: JSON.stringify({ to, message }),
+      });
+      $("call-note").textContent = "Calling " + (result.pretty || result.to) + ".";
+      toast("Adam is calling " + (result.pretty || result.to) + ".");
+      setTimeout(load, 4000);
+    } catch (error) {
+      $("call-note").textContent = "";
+      toast(error.message, true);
+    } finally {
+      $("call-btn").disabled = false;
+    }
+  });
+
+  $("contact-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const name = $("cname").value.trim();
+    const number = $("cnumber").value.trim();
+    if (!name || !number) return toast("A name and a number are needed.", true);
+    try {
+      const result = await api("/api/phone/contacts", {
+        method: "POST",
+        body: JSON.stringify({ action: "add", name, number }),
+      });
+      $("contact-note").textContent = "Added " + name + ".";
+      $("cname").value = "";
+      $("cnumber").value = "";
+      load();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+
+  $("contacts").addEventListener("click", async (event) => {
+    const button = event.target.closest("[data-remove]");
+    if (!button) return;
+    const number = button.getAttribute("data-remove");
+    try {
+      await api("/api/phone/contacts", {
+        method: "POST",
+        body: JSON.stringify({ action: "remove", number }),
+      });
+      toast("Contact removed.");
+      load();
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+
+  $("hangup").addEventListener("click", async () => {
+    const call = (state.data && state.data.active || []).slice(-1)[0];
+    try {
+      await api("/api/phone/hangup", {
+        method: "POST",
+        body: JSON.stringify({ sid: call ? call.sid : "" }),
+      });
+      toast("Call ended.");
+      setTimeout(load, 1500);
+    } catch (error) {
+      toast(error.message, true);
+    }
+  });
+
+  load();
+  setInterval(load, 20000);
+})();
+</script>
+</body>
+</html>

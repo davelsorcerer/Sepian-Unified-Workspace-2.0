@@ -16,6 +16,7 @@ from sepian_env import (    MEMORY_AVAILABLE, PIL_AVAILABLE, PROMPTS_AVAILABLE, 
     build_prompt_extras,
 )
 from sepian_llm import stream_llm_response
+from read_condenser import ReadCondenser
 from chat_time import context_note, strip_leading_timestamp
 from sepian_text import (    InternalStreamSplitter,
     _reply_claims_action_without_call,
@@ -24,6 +25,7 @@ from sepian_text import (    InternalStreamSplitter,
     model_accepts_images,
     split_internal_blocks,
 )
+from sepian_turn_session import NO_ORIGIN, begin_turn
 
 _IMAGE_EDIT_INTENT = re.compile(
     r"\b(edit|change|modify|alter|retouch|fix|remove|replace)\b",
@@ -69,7 +71,41 @@ class AppLLM:
     call loop, tool execution (with face-mood calls forced last),
     and the system prompt.
     """
+    def _game_chat_command(self, text):
+        """Handle /game [on|off]. Returns True: it always takes the line.
+
+        Game Mode enables the file tools, so only the owner may change
+        it: the local app (origin None) or an unlocked browser (a
+        session token). A chat-only account is refused.
+        """
+        parts = text.split(maxsplit=1)
+        arg = parts[1].strip().lower() if len(parts) > 1 else ""
+        if arg in ("on", "start", "enable", "1", "yes"):
+            want = True
+        elif arg in ("off", "stop", "disable", "0", "no"):
+            want = False
+        elif arg:
+            self._display("User", text)
+            self._say("Use /game to switch, or /game on and /game off.")
+            return True
+        else:
+            want = not bool(self.cfg.get("game_mode_enabled", False))
+        origin = getattr(self, "_pending_turn_origin", None)
+        if origin is not None and not origin:
+            self._display("User", text)
+            self._say("Game Mode can be changed only from the owner's "
+                      "Quick Settings or an unlocked browser.")
+            return True
+        self._display("User", text)
+        self._toggle_game_mode_quick(want)
+        return True
+
     def _send(self):
+        # Typed in the window or the terminal means typed on this machine,
+        # so this turn belongs to the local owner. The web layer records its
+        # visitor before calling this, and that value is kept.
+        if getattr(self, "_pending_turn_origin", NO_ORIGIN) is NO_ORIGIN:
+            self._pending_turn_origin = None
         # Update emotional state in context before processing the turn
         if hasattr(self, 'mood_controller'):
             self.mood_controller.update_mood_context()
@@ -136,6 +172,10 @@ class AppLLM:
                 return
             if low == "/restart":
                 self._dev_restart()
+                self.input_entry.delete(0, "end")
+                return
+            if low == "/game":
+                self._game_chat_command(text)
                 self.input_entry.delete(0, "end")
                 return
 
@@ -223,14 +263,22 @@ class AppLLM:
         # --- Mood Engine Update ---
         if text:
             emotions = self.emotion_classifier.analyze(text)
-            for vector, value in emotions.items():
-                self.emotion_engine.update_emotion(vector, value)
-            # Phase 1 of the Boundary Layer: fold this person's tone into
-            # their affinity record (roadmap: sentiment -> trust_score).
-            self.boundary.record_interaction(
-                self.boundary.current_user(), vectors=emotions)
+            # A spelling turn ("k-l-u-g-i-n", "how do you spell ...") has
+            # no feeling in it. The distilbert head reads the letters as
+            # noise and answers with a confident negative label, which used
+            # to move valence and dent trust over a spelling mistake.
+            if getattr(self.emotion_classifier, "last_skip_reason", None):
+                print(f"[MOOD] skipped ({self.emotion_classifier.last_skip_reason}): "
+                      f"{text[:60]!r}", flush=True)
+            else:
+                for vector, value in emotions.items():
+                    self.emotion_engine.update_emotion(vector, value)
+                # Phase 1 of the Boundary Layer: fold this person's tone into
+                # their affinity record (roadmap: sentiment -> trust_score).
+                self.boundary.record_interaction(
+                    self.boundary.current_user(), vectors=emotions)
 
-            self._update_emotion_visuals()
+                self._update_emotion_visuals()
             # Physical cues are handled by the engine's internal state
             # and applied during the response generation phase.
         # --------------------------
@@ -386,6 +434,8 @@ class AppLLM:
         """
         try:
             vectors = self.emotion_classifier.analyze(text)
+            if getattr(self.emotion_classifier, "last_skip_reason", None):
+                return
             self.boundary.record_interaction(
                 user_id or self.boundary.current_user(), vectors=vectors)
         except Exception as e:
@@ -434,6 +484,7 @@ class AppLLM:
             "self_id": "self_identified",
             "face": "camera",
             "named": "configured_local_user",
+            "account": "web_account",
             "voice_unknown": "voice_unmatched",
             "unknown": "unknown",
         }.get(source, "current_user")
@@ -494,6 +545,14 @@ class AppLLM:
                     f"{name} and carries a SPEAKER METADATA tag. This "
                     f"explicit self-identification overrides the "
                     f"voiceprint. Address them by name when it is natural.")
+        if source == "account":
+            return (f"\n\nCURRENT SPEAKER: {name} (signed in to Sepian's "
+                    f"web page as this account). The current user message "
+                    f"is from {name} and carries a SPEAKER METADATA tag. "
+                    f"Address them by name when it is natural. Never say you "
+                    f"cannot tell who is speaking or that you receive no "
+                    f"metadata; do not quote the tag unless they ask about "
+                    f"it. If they correct the name, accept the correction.")
         if source == "turn" and agreement == "match" \
                 and evidence.get("corroborated"):
             face_name = str((face or {}).get("name") or name)
@@ -673,6 +732,19 @@ class AppLLM:
         except Exception:
             return ""
 
+    def _supervisor_goals(self):
+        """Open goals for the supervisor dossier. Never raises.
+
+        Only tasks whose evidence check has not passed are returned, so a
+        whisper can tell "he said it is done" from "the check says it is
+        done". A broken or missing goals.json simply means no goals.
+        """
+        try:
+            import goals as goals_mod
+            return goals_mod.summary(self.cfg)
+        except Exception:
+            return []
+
     def _supervisor_inject(self, whisper):
         """Leave the whisper where Adam will see it, as internal context.
 
@@ -722,6 +794,50 @@ class AppLLM:
             self._after(0, self._supervisor_take_turn, whisper)
         except Exception as e:
             print(f"[SUPERVISOR] could not speak: {e}", flush=True)
+
+    def _supervisor_resume(self, whisper):
+        """Adam carries on because the Supervisor saw him stop mid-job.
+
+        Called from the Supervisor's thread; the turn itself runs on the
+        Tk thread like any other unprompted one.
+        """
+        try:
+            self._after(0, self._supervisor_resume_turn, whisper)
+        except Exception as e:
+            print(f"[SUPERVISOR] could not resume: {e}", flush=True)
+
+    def _supervisor_resume_turn(self, whisper):
+        """Tk thread: run the continuation turn for an unfinished reply.
+
+        Unlike an unprompted opener this is a continuation, so the trigger
+        says to finish the work rather than that nobody has spoken. It is
+        a normal turn (not ``_supervisor_turn``), so the injected whisper
+        is dropped before the request and only this one-turn trigger
+        remains.
+        """
+        if getattr(self, "_shutting_down", False):
+            return
+        if getattr(self, "_turn_active", False):
+            print("[SUPERVISOR] turn in flight, finish note left as a note",
+                  flush=True)
+            return
+        if not str(whisper or "").strip():
+            return
+        self._drop_supervisor_turn_notes()
+        try:
+            self.messages.append({
+                "role": "system",
+                "content": self._TRIGGER_PREFIX + " You stopped before the "
+                           "job was finished, without asking a question or "
+                           "requesting approval. Continue from where you "
+                           "left off and finish it with your tools. Do not "
+                           "restate the plan and do not ask for permission "
+                           "you already have."})
+        except Exception:
+            pass
+        self._supervisor_turn = False
+        self._conversation_decision = None
+        self._query_llm()
 
     def _supervisor_take_turn(self, whisper):
         """Tk thread: generate the unprompted turn and let him say it.
@@ -776,6 +892,7 @@ class AppLLM:
         what the user is asking now.
         """
         self._supervisor_turn = False
+        self._incomplete_tool_round = False
         self._drop_supervisor_turn_notes()
         self._drop_supervisor_notes()
 
@@ -899,7 +1016,22 @@ class AppLLM:
         return bool(model_accepts_images(
             getattr(self, "model_name", ""), self.cfg))
 
+    def _take_turn_origin(self):
+        """Who asked for the turn that is about to run.
+
+        A turn with no browser behind it -- a supervisor continuation, a
+        retry -- inherits the identity of the turn it continues, so a
+        visitor's turn cannot hand tool access to a follow-up that nobody
+        authorised.
+        """
+        pending = getattr(self, "_pending_turn_origin", NO_ORIGIN)
+        self._pending_turn_origin = NO_ORIGIN
+        if pending is NO_ORIGIN:
+            pending = getattr(self, "_last_turn_origin", None)
+        return pending
+
     def _query_llm(self):
+        origin = self._take_turn_origin()
         if self._turn_active:
             print("[QUERY] Query already in progress, ignoring duplicate call",
                   flush=True)
@@ -915,6 +1047,7 @@ class AppLLM:
                   "before user turn", flush=True)
         self.cancel_event.clear()
         self._turn_active = True
+        self._last_turn_origin = origin
         # A new model call starts a new timestamped reply block in Tk chat.
         self._chat_stream_open = False
         self._relay_followup = False
@@ -929,6 +1062,8 @@ class AppLLM:
             "keep_alive": self.cfg.get("keep_alive", "30m"),
             "stream_fallback": self.cfg.get("stream_fallback", True),
             "suppress_thinking": self.cfg.get("suppress_thinking", True),
+            "show_thinking_to_user": self.cfg.get("show_thinking_to_user", False),
+            "disable_model_thinking": self.cfg.get("disable_model_thinking"),
             "stream_chunk_timeout": self.cfg.get("stream_chunk_timeout", 60),
             "force_non_streaming": self.cfg.get("force_non_streaming", False),
             "max_retries": self.cfg.get("max_retries", 2),
@@ -938,6 +1073,9 @@ class AppLLM:
         }
 
         def do_query():
+            # Tools run here, far from the HTTP request that carried the
+            # cookie, so the requester travels with the turn.
+            begin_turn(origin)
             try:
                 try:
                     full_reply = ""
@@ -1122,14 +1260,30 @@ class AppLLM:
                     )
 
                 stream_splitter = InternalStreamSplitter()
+                # Speech for this turn starts empty; it fills as soon as the
+                # model writes a whole sentence, instead of waiting for the
+                # last token.
+                self._speech_stream = None
+                self._stream_speech = False
 
                 def _show_stream_events(events):
+                    # Keep the speech watchdog aware that the reply is still
+                    # streaming, so a slow sentence is never mistaken for the
+                    # end of the reply (which reopened the mic mid-answer).
+                    try:
+                        self.tts.note_stream_activity()
+                    except Exception:
+                        pass
                     for kind, piece in events:
                         if not piece:
                             continue
                         if kind == "internal":
                             self._after(0, self._display_internal_chunk, piece)
                         else:
+                            # The reply is spoken in one piece once it is
+                            # complete (see _speak_reply). Speaking it
+                            # sentence by sentence made the answer sound
+                            # choppy, so the stream only draws it now.
                             self._after(0, self._display_chunk, piece)
 
                 for text_chunk, chunk_type in stream_llm_response(
@@ -1142,6 +1296,9 @@ class AppLLM:
                     chunk_count += 1
                     if chunk_type == "cancelled":
                         _show_stream_events(stream_splitter.flush())
+                        # Interrupted: drop the half-sentence instead of
+                        # speaking it, and let the cancel path stop the audio.
+                        self._speech_stream = None
                         self._after(0, self._flush_chunks)
                         self._after(0, self._set_status, "Interrupted")
                         return
@@ -1158,11 +1315,14 @@ class AppLLM:
                         _show_stream_events(stream_splitter.feed(text_chunk))
                     elif chunk_type == "error":
                         _show_stream_events(stream_splitter.flush())
+                        self._speak_stream_flush()
                         self._after(0, self._flush_chunks)
                         self._after(0, self._say, text_chunk)
                         return
 
                 _show_stream_events(stream_splitter.flush())
+                # Speak whatever tail the stream left without a full stop.
+                self._speak_stream_flush()
                 full_reply = strip_leading_timestamp(full_reply)
 
                 if not full_reply.strip():
@@ -1299,6 +1459,11 @@ class AppLLM:
                                 "Re-issuing with the proper tool_call format."
                             )
                             self._after(0, self._display, "System", refusal, True)
+                            # This turn failed to produce a usable call.
+                            # The Supervisor's finish-nudge must not treat
+                            # the reply as a job abandoned mid-way: the app
+                            # is already re-asking for the call.
+                            self._incomplete_tool_round = True
                             retry_problem = (
                                 "Your previous reply contained a tool_call "
                                 "marker but no usable JSON inside it."
@@ -1333,8 +1498,10 @@ class AppLLM:
                             # note we just queued will appear beneath it).
                             self._after(0, self._flush_chunks)
                             # Skip TTS of the lie; speak a short status instead.
+                            # NOTE: _after() takes positional args only;
+                            # the final True becomes system=True on _display.
                             self._after(0, self._display, "System",
-                                        "(refused — retrying)", system=True)
+                                        "(refused — retrying)", True)
                             self._after(0, self._query_llm)
                             return
                 if (not calls and not getattr(self, "_supervisor_turn", False)
@@ -1397,11 +1564,11 @@ class AppLLM:
                         vision_image_b64 = None
                         # --- Auto-enable hint for SelfDevPlugin when off ---
                         if (tc.get("plugin") == "SelfDevPlugin"
-                                and not bool(self.cfg.get("dev_mode_enabled", False))):
+                                and not bool(self.cfg.get("dev_mode_enabled", False))
+                                and not bool(self.cfg.get("game_mode_enabled", False))):
                             hint = (
-                                "Dev mode is OFF. Click the 'Dev Mode: OFF' "
-                                "button in the toolbar (or open Settings → "
-                                "Self-Development Mode) to enable it, then "
+                                "Dev Mode and Game Mode are OFF. Turn one on "
+                                "in Quick Settings (or type /game on), then "
                                 "ask me again. The SelfDevPlugin refused this "
                                 "request so I can keep you in control."
                             )
@@ -1425,7 +1592,21 @@ class AppLLM:
                                 needs_implicit = (
                                     tc.get("command") in (
                                         "local_edit", "local_img2img",
-                                        "local_image_edit")
+                                        "local_image_edit",
+                                        # Both photo editors take a picture
+                                        # too; without this the model has to
+                                        # name a path it was never given.
+                                        "local_inpaint", "inpaint",
+                                        "masked_edit", "local_redraw",
+                                        "local_diffedit", "local_text_edit",
+                                        "text_edit", "redraw",
+                                        # A clip is made from a picture too.
+                                        # Without this the model has to name
+                                        # a path it was never given and the
+                                        # render is refused, which is how
+                                        # "make me a video" kept failing.
+                                        "animate", "animate_image",
+                                        "video", "animate_picture")
                                     and not tool_args.get("image")
                                     and not tool_args.get("image_path")
                                     and not tool_args.get("image_b64")
@@ -1540,16 +1721,18 @@ class AppLLM:
                         # debug/transparency feature: if the plugin returns
                         # real data but the user still sees fake contents in
                         # the assistant reply, we know the LLM (not the
-                        # plugin) is the problem.
-                        try:
-                            preview = content
-                            if len(preview) > 2000:
-                                preview = preview[:2000] + "...[truncated for display]"
-                            self._after(0, self._display, "Tool Result",
-                                        f"{tool_call_label}:\n{preview}",
-                                        True)
-                        except Exception:
-                            pass
+                        # plugin) is the problem. A performance marks its
+                        # result silent: the show is the answer, not its JSON.
+                        if not (isinstance(res, dict) and res.get("silent")):
+                            try:
+                                preview = content
+                                if len(preview) > 2000:
+                                    preview = preview[:2000] + "...[truncated for display]"
+                                self._after(0, self._display, "Tool Result",
+                                            f"{tool_call_label}:\n{preview}",
+                                            True)
+                            except Exception:
+                                pass
                         # Build the user-side reinforcement. We embed the
                         # actual result inline (truncated for size) so any
                         # model that ignores role=tool still gets the data
@@ -1587,6 +1770,17 @@ class AppLLM:
                                 "\n\n" + self._tool_vision_note(res))
                             reinforcement["images"] = [vision_image_b64]
                         self.messages.append(reinforcement)
+                        # File reads are the biggest thing in the context: a
+                        # single read_file can be 150 KB of text. Every few
+                        # reads the older bodies are folded into digests and
+                        # recorded in docs/knowledge.md and
+                        # docs/project_state.md (see read_condenser.py).
+                        try:
+                            self._read_condenser().note(tc.get("command"),
+                                                        content)
+                        except Exception as _read_err:
+                            print(f"[Read] condensation skipped: "
+                                  f"{_read_err}", flush=True)
                         # If this tool result is a SelfDevPlugin apply that
                         # touched the running script, surface the restart offer.
                         try:
@@ -1728,6 +1922,15 @@ class AppLLM:
                 # behind for the next request to read.
                 self._drop_supervisor_turn_notes()
                 self._turn_active = False
+                # The web bridge keeps one chat per connection and needs to
+                # know when it can stop routing output at the chat that
+                # asked for this turn. Tk has no such hook.
+                finished = getattr(self, "_on_turn_finished", None)
+                if callable(finished):
+                    try:
+                        finished()
+                    except Exception:
+                        pass
                 self._after(0, self._set_status, "Ready")
 
         threading.Thread(target=do_query, daemon=True).start()
@@ -1742,6 +1945,9 @@ class AppLLM:
     # ------------------------------------------------------------------
     _FACE_MOOD_PLUGIN_NAMES = frozenset({
         "facemoodplugin", "facemood", "face mood", "moodplugin",
+        # The cartoon stage is cosmetic too: a background and a body motion
+        # change only the picture on the portrait page.
+        "cartoonplugin", "cartoon", "cartoonstage",
     })
 
     def _is_face_mood_call(self, tc):
@@ -1766,6 +1972,21 @@ class AppLLM:
         except Exception:
             return False
         return False
+
+    def _read_condenser(self):
+        """The file-read condenser for this conversation, built on demand.
+
+        It keeps a callable, not the list itself: `self.messages` is
+        replaced wholesale when a saved conversation is loaded.
+        """
+        condenser = getattr(self, "_read_condenser_obj", None)
+        if condenser is None:
+            condenser = ReadCondenser(
+                lambda: self.messages,
+                every=self.cfg.get("read_condense_every", 3),
+                enabled=self.cfg.get("read_condense_enabled", True))
+            self._read_condenser_obj = condenser
+        return condenser
 
     def _mood_only_calls(self, calls):
         return bool(calls) and all(self._is_face_mood_call(c)
@@ -1925,16 +2146,41 @@ class AppLLM:
                   flush=True)
             return None
 
+    def _camera_note(self):
+        """A sentence separating the room still from the real camera.
+
+        A vision model handed the room's picture will happily describe it
+        as "what the camera sees" and never open the camera at all, so the
+        prompt has to say plainly that the still is not the camera.
+        """
+        manager = getattr(self, "plugin_manager", None)
+        if manager is None or not hasattr(manager, "get_plugin"):
+            return ""
+        try:
+            camera = manager.get_plugin("CameraVisionPlugin")
+        except Exception:
+            camera = None
+        if camera is None:
+            return ""
+        return (" A still of that room may be attached to a turn: that is "
+                "the room's picture, NOT the live camera. When you are "
+                "asked to look, check, or take a snapshot, call "
+                "CameraVisionPlugin.describe_camera (or send_snapshot to "
+                "show the still in chat) instead of describing that still.")
+
     def _house_location_note(self):
         """One line for the system prompt: where he is right now."""
         focus = self._house_focus()
         if not focus:
             return ""
+        camera_note = self._camera_note()
         if focus.get("walking"):
             return (f"\n\nYOUR LOCATION: you are walking from the "
                     f"{focus.get('name')} to the {focus.get('focus_name')}, "
-                    f"about {float(focus.get('eta') or 0):.0f} seconds away.")
-        return f"\n\nYOUR LOCATION: you are in the {focus.get('focus_name')}."
+                    f"about {float(focus.get('eta') or 0):.0f} seconds "
+                    f"away.{camera_note}")
+        return (f"\n\nYOUR LOCATION: you are in the "
+                f"{focus.get('focus_name')}.{camera_note}")
 
     def _house_inject_room(self):
         """Attach the current room's picture to the turn being sent.
@@ -1968,10 +2214,11 @@ class AppLLM:
         name = focus.get("focus_name") or room_id
         if focus.get("walking"):
             note = (f"[location] Adam is walking into the {name}; the "
-                    f"attached picture is the {name} he is heading into.")
+                    f"attached picture is a still of the {name} he is "
+                    f"heading into, not the live camera.")
         else:
             note = (f"[location] Adam is in the {name}; the attached "
-                    f"picture is that room.")
+                    f"picture is a still of that room, not the live camera.")
         content = target.get("content")
         if isinstance(content, list):
             content.append({"type": "text", "text": note})

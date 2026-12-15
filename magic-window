@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""magic-window - open the Wyze window view.
+
+A thin launcher so the app can be started from any directory:
+
+    magic-window
+    magic-window --style gothic
+    magic-window --styles
+"""
+import pathlib
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+from magic_window import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

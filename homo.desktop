@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=HoMo
+Comment=HoMo Sepian Manager desktop
+Exec=homo-session
+TryExec=homo-session
+DesktopNames=HoMo
+Keywords=homo;sepian;desktop;

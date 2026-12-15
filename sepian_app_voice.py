@@ -7,6 +7,7 @@ import time
 
 from sepian_text import find_self_identification
 from sepian_tts import VoiceManager
+from sepian_turn_session import NO_ORIGIN
 
 
 def _wake_mode_of(cfg):
@@ -60,7 +61,8 @@ class AppVoice:
         self._set_status("Listening for command...")
         self._set_head_state("LISTENING")
 
-    def _on_command(self, cmd_text, speaker=None, direct=True, observed=False):
+    def _on_command(self, cmd_text, speaker=None, direct=True, observed=False,
+                    origin=NO_ORIGIN):
         if not cmd_text: return
         voice = getattr(self, "voice", None)
         # A web recording passes its own speaker explicitly. Hardware speech
@@ -209,7 +211,7 @@ class AppVoice:
             if not self._conversation_gate_enabled():
                 direct = True
             else:
-                self._queue_ambient_command(cmd_text, speaker)
+                self._queue_ambient_command(cmd_text, speaker, origin)
                 return
         # Boundary Layer: a stranger at the mic gets the same "no" a
         # stranger at the keyboard would. Voice used to be the way straight
@@ -234,7 +236,9 @@ class AppVoice:
         # Accepted (not swallowed by _turn_active or the boundary gate) —
         # timestamped proof the utterance entered the pipeline at all.
         print(f"[VOICE] command accepted: {cmd_text[:70]!r}", flush=True)
-        self._display("User", cmd_text)
+        # Show who actually spoke when voice ID recognised them; an
+        # unidentified voice still reads as "User".
+        self._display(self._user_label(speaker), cmd_text, from_user=True)
         # Score the voice turn too: without this, a person who only ever
         # speaks would never move their affinity record, and the trust
         # map would quietly only describe people who type. Runs on its
@@ -259,9 +263,12 @@ class AppVoice:
                 relay.on_user_speech(cmd_text)
             except Exception as e:
                 print(f"[Sepian] peer relay failed: {e}", flush=True)
+        # Hardware speech is the local owner; a browser clip brings the
+        # identity of whoever uploaded it.
+        self._pending_turn_origin = None if origin is NO_ORIGIN else origin
         self._query_llm()
 
-    def _queue_ambient_command(self, cmd_text, speaker):
+    def _queue_ambient_command(self, cmd_text, speaker, origin=NO_ORIGIN):
         """Map one conversation-mode utterance without blocking Tk.
 
         The Supervisor is a separate cloud call. It must never freeze the
@@ -274,7 +281,7 @@ class AppVoice:
                 queue = []
                 self._conversation_queue = queue
             if len(queue) < 8:
-                queue.append((cmd_text, speaker))
+                queue.append((cmd_text, speaker, origin))
             else:
                 print("[SUPERVISOR] conversation queue full; dropping "
                       "ambient turn", flush=True)
@@ -295,12 +302,13 @@ class AppVoice:
                     "stay quiet.", "reason": "check failed",
                 }
             self._after(0, self._resume_ambient_command, cmd_text,
-                        speaker, decision)
+                        speaker, decision, origin)
 
         threading.Thread(target=worker, name="sepian-conversation",
                          daemon=True).start()
 
-    def _resume_ambient_command(self, cmd_text, speaker, decision):
+    def _resume_ambient_command(self, cmd_text, speaker, decision,
+                                origin=NO_ORIGIN):
         """Tk thread: show the clue, then answer only if Adam was addressed."""
         self._conversation_pending = False
         self._conversation_decision = decision
@@ -317,7 +325,8 @@ class AppVoice:
             # Re-enter the normal voice path as an explicitly observed turn,
             # so the map is not appended twice and boundary/TTS checks still
             # run.
-            self._on_command(cmd_text, speaker, direct=True, observed=True)
+            self._on_command(cmd_text, speaker, direct=True, observed=True,
+                             origin=origin)
         finally:
             queue = getattr(self, "_conversation_queue", None)
             if queue:
@@ -338,6 +347,26 @@ class AppVoice:
             self.supervisor.record_reply(full)
         except Exception:
             pass
+        # This is the end of a turn: if it stopped mid-job -- no tool call
+        # followed, and the reply neither asks a question nor requests
+        # approval -- the Supervisor nudges him to finish it and starts the
+        # continuation (supervisor.note_stopped). A round whose tool call
+        # the parser could not read is already being retried by the app, so
+        # that reply is not a stalled job and must not be nudged.
+        try:
+            if not getattr(self, "_incomplete_tool_round", False):
+                self.supervisor.note_stopped(full)
+            self._incomplete_tool_round = False
+        except Exception:
+            pass
+        # The reply may already have been spoken, sentence by sentence, while
+        # it streamed. Then the only thing left is to close the speech run so
+        # the face and the microphone come back once, at the real end.
+        if getattr(self, "_stream_speech", False):
+            self._stream_speech = False
+            self.tts.finish_parts()
+            return
+
         self._display("System", "(speaking)", system=True)
         self._set_status("Speaking...")
         self._set_head_state("SPEAKING")
@@ -350,6 +379,33 @@ class AppVoice:
         except Exception as e:
             print(f"[DEBUG] Error setting TTS text: {e}", flush=True)
         self.tts.speak(full, on_end=lambda: self._after(0, self._on_speech_end))
+
+    # ---- end of the reply stream ---------------------------------------
+
+    def _speak_stream_flush(self):
+        """End-of-stream hook. Nothing to say: the whole reply is spoken
+        once it is complete, by _speak_reply."""
+        self._speech_stream = None
+        if not getattr(self, "_stream_speech", False):
+            return
+        # A streamed speech run is open (older callers still start one):
+        # close it here so the watchdog is not the only thing that can.
+        try:
+            self.tts.finish_parts()
+        except Exception as e:
+            print(f"[TTS] finish_parts failed: {e}", flush=True)
+
+    def _speech_started_ui(self):
+        """The first sentence of a reply is playing: show that once."""
+        self._display("System", "(speaking)", system=True)
+        self._set_status("Speaking...")
+        self._set_head_state("SPEAKING")
+
+    def _head_say_text(self, text):
+        try:
+            self.head.set_tts_text(text)
+        except Exception:
+            pass
 
     def _on_speech_end(self):
         self._set_status(f"Say '{self.wake_word}' to wake me up...")

@@ -470,7 +470,18 @@ class ManagerPlugin:
     # ------------------------------------------------------------------ #
     def _start_detector(self):
         script_path = os.path.join(os.path.dirname(__file__), "person_detector.py")
-        python_path = "/home/davel/anaconda3/bin/python3"
+        # The detector has to run on this machine's interpreter. The original
+        # path was an Anaconda install that only exists on the other box, so
+        # fall back to whichever Python is running this app (the project venv,
+        # which is where the camera libraries live).
+        # sys.executable can be relative ("./venv/bin/python"), and the app may
+        # have changed directory by now, so resolve it before the existence
+        # check below or the detector silently never starts.
+        python_path = os.path.abspath(sys.executable or "python3")
+        if not os.path.isfile(python_path):
+            python_path = "/home/davel/anaconda3/bin/python3"
+        if not os.path.isfile(python_path):
+            python_path = "python3"
 
         if not os.path.isfile(script_path):
             print(f"[MANAGER] ERROR: {script_path} not found")
@@ -490,10 +501,20 @@ class ManagerPlugin:
         try:
             log_path = os.path.join(os.path.dirname(__file__), "detector.log")
             log_file = open(log_path, "a")
+            # One webcam each: the detector gets the C920 (2, and its sibling
+            # node 3), camera vision keeps the QuickCam (0/1). Both lists are
+            # configurable, and the cameras refuse a second reader, so this is
+            # what stops them fighting over the same device.
+            config = getattr(self, "config", None) or {}
+            env = dict(os.environ)
+            env["SEPIAN_CAM_INDEX"] = str(config.get("detector_camera_index", 2))
+            env["SEPIAN_CAM_FALLBACKS"] = str(
+                config.get("detector_camera_fallbacks", "3"))
             self._detector_proc = subprocess.Popen(
                 [python_path, script_path],
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
+                env=env,
             )
             print(f"[MANAGER] Detector started (PID {self._detector_proc.pid})")
         except Exception as e:

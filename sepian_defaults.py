@@ -77,6 +77,14 @@ DEFAULT_CONFIG = {
     # never disappears. Use "cpu" to keep the GPU free, or a specific
     # device such as "cuda:0" to require that GPU.
     "whisper_device": "auto",
+    # Speech-to-text can run on another machine -- the GPU node that also
+    # serves images -- instead of this box's CPU. Blank means local.
+    # Anything that goes wrong (asleep, out of VRAM, HTTP error, bad reply)
+    # falls back to the local model, so a dead endpoint never deafens him.
+    # See adam_whisper_server.py for the service it talks to.
+    "stt_url": "",
+    "stt_timeout_s": 20,
+    "stt_token": "",
     "energy_threshold": 300,
     "pause_threshold": 2.0,
     "phrase_time_limit_wake": 2,
@@ -145,6 +153,14 @@ DEFAULT_CONFIG = {
     "face_mood_dir": "",
     "face_anim_frame_seconds": 0.75,
     "face_anim_duration": 30.0,
+    # ----- Desktop mode -----
+    # His body alone in a small window on the desktop, with no frame and no
+    # background: the window is cut to the shape of the body. The height is
+    # a fraction of the screen, and the corner is where it sits.
+    "desktop_mode": False,
+    "desktop_scale": 0.25,
+    "desktop_corner": "bottomright",
+    "desktop_bg": "#101014",
     # ----- Person detector mode -----
     # "wake"   -> a detected person greets, wakes the voice into active
     #             listen and triggers a camera description.
@@ -294,6 +310,8 @@ DEFAULT_CONFIG = {
         "/home/davel/Sepian-Unified-Workspace",
     ],
     "dev_chat_fallback_enabled": True,  # /approve <id> / /reject <id>
+    # ----- Game Mode (same file and shell tools, game-builder prompt) -----
+    "game_mode_enabled": False,
     # ----- Persistent memory (PLAN.md) -----
     # When False (the new default), the LLM sees only the system
     # prompt + notebook at session start. The full chat log is still
@@ -301,6 +319,16 @@ DEFAULT_CONFIG = {
     # When True, behaviour matches the previous release (full history
     # loaded into self.messages, capped before send).
     "inject_history_into_context": False,
+    # File reads are the largest part of the context. Every
+    # `read_condense_every` read_file results, every file body in the
+    # conversation except the newest is folded into a digest
+    # (read_condenser.py) and recorded in docs/knowledge.md and
+    # docs/project_state.md; the newest read stays whole until the next
+    # sweep. 3 = in batches of three; 1 folds the previous read as soon as
+    # a new one lands, which makes him re-read files he still needs. False
+    # turns the folding off.
+    "read_condense_enabled": True,
+    "read_condense_every": 3,
     # Maximum size of notebook.md in characters. When an update pushes
     # the file over this cap, the oldest sections are dropped until
     # under the cap. The header is always preserved. The "Don't

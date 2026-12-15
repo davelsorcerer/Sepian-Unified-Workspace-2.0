@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused tests for the approval-gated desktop input plugin.
+"""Focused tests for the no-dialog desktop input plugin.
 
 These tests never move the real pointer or press a real key. The approval
 and dry-run paths are exercised directly, and target grounding uses a fake
@@ -252,7 +252,8 @@ prompt = build_system_prompt({}, [p])
 check("system prompt explains desktop input",
       "DESKTOP INPUT" in prompt and "DesktopInputPlugin" in prompt)
 check("system prompt includes the target-click workflow",
-      "find_target" in prompt and "approval" in prompt.lower())
+      "find_target" in prompt and "without a dialog" in prompt.lower()
+      and "asks for approval" not in prompt.lower())
 
 print()
 if results:

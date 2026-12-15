@@ -4,11 +4,12 @@
 face_mood_plugin.py - Cosmetic facial-expression tools for the model.
 
 Every picture in <project>/sepianfacemood/ is a tool. The filename minus
-its extension is the command the model calls:
+its extension is the command the model calls. A one-picture expression
+holds for 10 seconds by default:
 
     sepianfacemood/smile.png   ->  {"tool": "FaceMoodPlugin",
                                     "command": "smile",
-                                    "args": {"duration": 30}}
+                                    "args": {"duration": 10}}
 
 Every SUBFOLDER of it is an animation tool instead: its pictures play as
 a sequence, one frame per 0.75 s, looping, for 30 seconds by default.
@@ -51,6 +52,23 @@ MOOD_DIR = os.path.join(
 
 # Commands that restore the normal face.
 _CLEAR_ALIASES = {"clear", "none", "reset", "neutral", "normal", "off"}
+
+# The kit items are transparent overlays, not pictures. These commands edit
+# the display's worn set; the page draws the layers over whatever body or
+# mood is on screen. The staff also puts the plain staff-pose body underneath
+# so the hand closes round the shaft.
+KIT_COMMANDS = {
+    "wear_hat": ("hat", True),
+    "take_off_hat": ("hat", False),
+    "wear_coat": ("coat", True),
+    "take_off_coat": ("coat", False),
+    "carry_keys": ("keys", True),
+    "take_off_keys": ("keys", False),
+    "hold_staff": ("staff", True),
+    "put_down_staff": ("staff", False),
+    "dress": ("dress", True),
+    "undress": (None, False),
+}
 
 
 def _natural_key(name):
@@ -193,7 +211,18 @@ class FaceMoodPlugin(SepianPlugin):
                 valid = set()
             moods = [m for m in moods if m.lower() in valid]
             anims = [a for a in anims if a.lower() in valid]
-        return moods + anims + (["clear"] if (moods or anims) else [])
+        # The staff grip is an internal pose for the kit overlay; it is not a
+        # feeling and the user never calls it by name.
+        anims = [a for a in anims if a.lower() not in ("staff_body",)]
+        commands = moods + anims + (["clear"] if (moods or anims) else [])
+        if callable(getattr(head, "wear_kit", None)):
+            for name in KIT_COMMANDS:
+                if name not in commands:
+                    commands.append(name)
+        if callable(getattr(head, "play_sequence", None)):
+            if "sequence" not in commands:
+                commands.append("sequence")
+        return commands
 
     # ------------------------------------------------------------------
     # Execution
@@ -219,11 +248,68 @@ class FaceMoodPlugin(SepianPlugin):
         stem = _anim_key(cmd)     # same normalisation for both kinds
         by_lower = {m.lower(): m for m in moods}
 
+        # The kit tools edit the worn overlay set; they are not pictures.
+        wear = getattr(head, "wear_kit", None)
+        if stem in KIT_COMMANDS and callable(wear):
+            item, on = KIT_COMMANDS[stem]
+            worn = wear(item, on)
+            return {"ok": True, "equipment": worn, "available": available}
+
+        # A chain: faces play in order; clothing items go on at once.
+        if stem in ("sequence", "chain"):
+            play = getattr(head, "play_sequence", None)
+            if not callable(play):
+                return {"ok": False,
+                        "error": "this display cannot chain actions",
+                        "available": available}
+            raw = args.get("faces") or args.get("steps") or []
+            if isinstance(raw, str):
+                raw = [raw]
+            faces = []
+            for item in raw:
+                name = _anim_key(str(item))
+                if name:
+                    faces.append(name)
+            wear_items = args.get("wear") or []
+            if isinstance(wear_items, str):
+                wear_items = [wear_items]
+            off_items = args.get("take_off") or args.get("remove") or []
+            if isinstance(off_items, str):
+                off_items = [off_items]
+            played = play(faces)
+            speedo = getattr(head, "wear_speedo", None)
+            if callable(wear):
+                for item in wear_items:
+                    key = _anim_key(str(item))
+                    if key == "speedo" and callable(speedo):
+                        speedo(True)
+                    else:
+                        wear(key, True)
+                for item in off_items:
+                    key = _anim_key(str(item))
+                    if key == "speedo" and callable(speedo):
+                        speedo(False)
+                    else:
+                        wear(key, False)
+            return {"ok": True, "sequence": played,
+                    "equipment": sorted(getattr(head, "equipment", []) or []),
+                    "available": available}
+
         if stem in _CLEAR_ALIASES:
+            # Drop the waiting chain first: clearing the current picture
+            # would otherwise let the next queued action start.
+            clear_queue = getattr(head, "clear_queue", None)
+            if callable(clear_queue):
+                clear_queue()
             head.clear_mood()
             clear_anim = getattr(head, "clear_anim", None)
             if callable(clear_anim):
                 clear_anim()
+            clear_worn = getattr(head, "clear_worn", None)
+            if callable(clear_worn):
+                clear_worn()
+            if callable(wear):
+                wear(None, False)
             return {"ok": True, "mood": None, "cleared": True,
                     "available": available}
 

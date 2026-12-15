@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
+  <title id="title">HoMo Pics</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1a1620"/>
+      <stop offset="1" stop-color="#07070c"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffb15c"/>
+      <stop offset="1" stop-color="#ff315c"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="58" fill="url(#bg)" stroke="#ff315c" stroke-width="7"/>
+  <circle cx="128" cy="128" r="88" fill="none" stroke="#ff315c" stroke-opacity=".2" stroke-width="3"/>
+  <rect x="46" y="74" width="110" height="86" rx="14" fill="none" stroke="url(#frame)" stroke-width="9"/>
+  <rect x="100" y="100" width="110" height="86" rx="14" fill="none" stroke="#ff8a6a" stroke-width="9" opacity=".9"/>
+  <circle cx="84" cy="106" r="9" fill="url(#frame)"/>
+  <path d="M60 148l24-26 20 20 13-13 22 24" fill="none" stroke="url(#frame)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" opacity=".85"/>
+</svg>

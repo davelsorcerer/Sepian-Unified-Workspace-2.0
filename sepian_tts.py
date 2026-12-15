@@ -93,7 +93,9 @@ class TTSManager:
         self.debug = debug
         self.echo_suppression = echo_suppression
         self.audio_latency_offset = float(audio_latency_offset)
-        self.queue = queue.Queue(maxsize=10)
+        # A streamed reply arrives as many short fragments, and speech is
+        # slower than text, so the queue has to hold a whole long answer.
+        self.queue = queue.Queue(maxsize=60)
         self.busy = threading.Event()
         self.stop_flag = threading.Event()
         self.worker = None
@@ -112,6 +114,21 @@ class TTSManager:
         self.current_text_lock = threading.Lock()
         self._speaking_listeners = []
         self._last_duration = 0.0
+        # A streamed reply arrives as several fragments. A "run" is one
+        # stretch of speech: it opens with the first fragment and closes once
+        # the queue is empty and no more are expected, so the face and the
+        # microphone switch once per reply instead of once per sentence.
+        self._run_lock = threading.Lock()
+        self._run_open = False
+        self._parts_open = False
+        self._last_part_at = 0.0
+        # If a run is left open (a fragment queued after finish_parts, or an
+        # exception between the last sentence and the finish), it is closed
+        # anyway after this long, so the face and the mic never stay stuck.
+        # The stream refreshes this clock while it is still producing, so
+        # this only trips when the reply has genuinely gone quiet.
+        self.part_grace_s = 30.0
+        self._ready_audio = None      # (text, (path, duration)) made ahead
 
     def add_speaking_listener(self, listener):
         self._speaking_listeners.append(listener)
@@ -168,12 +185,22 @@ class TTSManager:
         self._last_prosody = prosody
         return prosody
 
-    def speak(self, text, on_start=None, on_end=None, blocking=False):
+    def speak(self, text, on_start=None, on_end=None, blocking=False, part=False):
         if not text: return
         clean = re.sub(r"<tool_call>.*?</tool_call>", "", text, flags=re.DOTALL).strip()
         if not clean: return
-        self.on_start = on_start
-        self.on_end = on_end
+        if part:
+            # One fragment of a longer reply: keep the hooks the first
+            # fragment set, and tell the worker more may still be coming so
+            # it does not end the speech run between sentences.
+            if on_start is not None: self.on_start = on_start
+            if on_end is not None: self.on_end = on_end
+            with self._run_lock:
+                self._parts_open = True
+                self._last_part_at = time.time()
+        else:
+            self.on_start = on_start
+            self.on_end = on_end
 
         if blocking:
             self.busy.set()
@@ -191,19 +218,43 @@ class TTSManager:
             return
 
         try:
-            self.queue.put_nowait(clean)
+            if part:
+                # Fragments of one reply: wait for the worker to drain a
+                # little rather than drop the end of a sentence stream.
+                self.queue.put(clean, timeout=5.0)
+            else:
+                self.queue.put_nowait(clean)
             # Diagnostic: distinguishes "queued but the worker never
             # drained it" from "never queued at all" when Adam goes
             # silent. qsize matters: a worker stuck in playback shows a
             # growing depth here, one reply at a time.
             print(f"[TTS] queued len={len(clean)} depth="
-                  f"{self.queue.qsize()}/10", flush=True)
+                  f"{self.queue.qsize()}/{self.queue.maxsize}", flush=True)
         except queue.Full:
             # This used to be a bare `pass`: a reply vanished with no
             # trace anywhere, which reads exactly as 'he didn't respond'.
-            print(f"[TTS] QUEUE FULL (10) — DROPPED reply, "
-                  f"len={len(clean)}", flush=True)
+            print(f"[TTS] QUEUE FULL ({self.queue.maxsize}) — DROPPED "
+                  f"reply, len={len(clean)}", flush=True)
         self._ensure_worker()
+
+    def finish_parts(self):
+        """No more fragments are coming: end the run once the queue drains."""
+        with self._run_lock:
+            self._parts_open = False
+        self._close_run_if_done()
+
+    def note_stream_activity(self):
+        """The reply stream is still producing text.
+
+        Called for every chunk of a streamed reply. The watchdog in
+        _close_run_if_done() closes a run that is left open without a
+        finish_parts(); refreshing the last-activity clock here means a long
+        pause between two sentences is not mistaken for the end of the
+        reply.
+        """
+        with self._run_lock:
+            if self._parts_open:
+                self._last_part_at = time.time()
 
     def stop(self):
         self.stop_flag.set()
@@ -211,6 +262,16 @@ class TTSManager:
             while True: self.queue.get_nowait()
         except queue.Empty: pass
         with self.current_text_lock: self.current_text = ""
+        # Drop audio made ahead for a reply that is now cancelled.
+        with self._run_lock:
+            ready, self._ready_audio = self._ready_audio, None
+            self._run_open = False
+            self._parts_open = False
+            self.on_start = None
+            self.on_end = None
+        if ready and ready[1] and ready[1][0]:
+            try: os.unlink(ready[1][0])
+            except Exception: pass
         time.sleep(0.05)
         self.stop_flag.clear()
         self.busy.clear()
@@ -229,21 +290,128 @@ class TTSManager:
         while not self.stop_flag.is_set():
             try:
                 text = self.queue.get(timeout=0.3)
-            except queue.Empty: continue
+            except queue.Empty:
+                self._close_run_if_done()
+                continue
             self.busy.set()
             with self.current_text_lock: self.current_text = text
-            if self.on_start:
-                try: self.on_start()
-                except: pass
+            self._open_run()
             try:
                 self._speak_sync(text)
             except Exception as e:
                 print(f"[TTS] worker speak error: {e}")
             with self.current_text_lock: self.current_text = ""
             self.busy.clear()
-            if self.on_end:
-                try: self.on_end()
-                except Exception as e: print(f"[TTS] on_end error: {e}")
+            self._close_run_if_done()
+
+    # ---- one stretch of speech -----------------------------------------
+    def _run_is_open(self):
+        with self._run_lock:
+            return self._run_open
+
+    def reply_in_progress(self):
+        """True while a multi-fragment reply still has speech to play.
+
+        The microphone guard asks this, so a sentence that ends while the
+        next one is still being made or played does not open the mic.
+        """
+        with self._run_lock:
+            if not self._run_open:
+                return False
+            return self._parts_open or self.busy.is_set() or not self.queue.empty()
+
+    def _open_run(self):
+        """Start speaking: the speaking state opens once for the whole reply."""
+        with self._run_lock:
+            if self._run_open:
+                return
+            self._run_open = True
+            hook = self.on_start
+        # One reply-level event, before the first sentence is even
+        # synthesised: the microphone is already shut when audio begins, and
+        # it stays shut through the gaps between sentences. Per-sentence
+        # 'start'/'end' still fire for lip-sync timing.
+        self._fire_speaking("reply_start", 0.0,
+                            time.time() + self.audio_latency_offset)
+        if hook:
+            try: hook()
+            except Exception as e: print(f"[TTS] on_start error: {e}")
+
+    def _close_run_if_done(self):
+        """End the run when nothing is playing, queued or still expected."""
+        with self._run_lock:
+            if not self._run_open:
+                return
+            if self.busy.is_set() or not self.queue.empty():
+                return
+            if self._parts_open:
+                if time.time() - self._last_part_at < self.part_grace_s:
+                    return
+                print("[TTS] speech run closed without finish_parts", flush=True)
+                self._parts_open = False
+            self._run_open = False
+            hook = self.on_end
+            self.on_start = None
+            self.on_end = None
+        # One reply-level end, after the last sentence has finished playing:
+        # the microphone and the echo buffer restart from here, not from
+        # every sentence.
+        self._fire_speaking("reply_end", 0.0)
+        if hook:
+            try: hook()
+            except Exception as e: print(f"[TTS] on_end error: {e}")
+
+    def _peek(self):
+        """The next queued fragment, without taking it off the queue."""
+        try:
+            with self.queue.mutex:
+                return self.queue.queue[0] if self.queue.queue else None
+        except Exception:
+            return None
+
+    def _prefetch_next(self, wait_s=0.0):
+        """Make the next fragment's audio while this one plays.
+
+        Without this, each sentence of a streamed reply is followed by a
+        synthesis pause, which sounds worse than waiting for the whole reply.
+        `wait_s` lets the worker wait for a fragment that is still arriving.
+        """
+        nxt = self._peek()
+        if nxt is None and wait_s:
+            def later():
+                deadline = time.time() + max(1.0, float(wait_s)) + 1.0
+                while time.time() < deadline and not self.stop_flag.is_set():
+                    if self._peek() is not None:
+                        self._prefetch_next()
+                        return
+                    time.sleep(0.05)
+            threading.Thread(target=later, daemon=True).start()
+            return
+        if not nxt:
+            return
+        with self._run_lock:
+            if self._ready_audio and self._ready_audio[0] == nxt:
+                return
+        def run():
+            try:
+                audio = self._generate_audio(nxt)
+            except Exception as e:
+                print(f"[TTS] prefetch failed: {e}")
+                return
+            if not audio or not audio[0]:
+                return
+            with self._run_lock:
+                self._ready_audio = (nxt, audio)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _take_ready(self, text):
+        with self._run_lock:
+            ready = self._ready_audio
+            if ready and ready[0] == text:
+                self._ready_audio = None
+                return ready[1]
+        return None
+
     def _generate_audio(self, text):
         backend = self._active_backend
         if backend == "pico2wave":
@@ -283,7 +451,11 @@ class TTSManager:
     def _speak_sync(self, text):
         import time
         t0 = time.time()
-        audio_file, duration = self._generate_audio(text)
+        ready = self._take_ready(text)
+        if ready:
+            audio_file, duration = ready
+        else:
+            audio_file, duration = self._generate_audio(text)
         if not audio_file:
             # Silent return: the reply is dropped with nothing in any
             # log. With a backend that can fail quietly -- edge-tts did
@@ -296,9 +468,16 @@ class TTSManager:
         print(f"[TTS] Audio generated in {time.time()-t0:.2f}s. File: {audio_file}", flush=True)
         
         playback_start = time.time() + self.audio_latency_offset
+        # Inside a reply run the speaking state is run-level: it opens with
+        # the first sentence and closes with the last, so the microphone is
+        # never handed back during the gaps between sentences. A one-off
+        # utterance (a blocking test, a direct call) still brackets itself.
         print(f"[TTS] Firing 'start' event at {playback_start:.2f} (with offset {self.audio_latency_offset:.3f})", flush=True)
         self._fire_speaking("start", duration, playback_start)
-        
+        # The next sentence is usually already queued by now; make its audio
+        # during this one instead of after it.
+        self._prefetch_next(wait_s=duration)
+
         cmd = self._get_play_cmd(audio_file)
         print(f"[TTS] Launching playback subprocess: {cmd} at {time.time():.2f}", flush=True)
         self._play_subprocess(cmd)
@@ -616,12 +795,29 @@ class VoiceManager:
                    bool(direct))
 
     def on_tts_event(self, event, duration=0.0, playback_start_time=None):
-        if event == "start":
+        if event in ("start", "reply_start"):
+            # 'start' is per sentence, 'reply_start' once per reply. The
+            # microphone guard is the same either way: shut now, and stay
+            # shut until the reply is over.
+            first = not self._tts_active.is_set()
             self._tts_active.set()
             with self._frames_lock: self._current_frames = []
-            self.set_mode(self.MUTED)
+            if first:
+                self.set_mode(self.MUTED)
             self._playback_start_time = playback_start_time if playback_start_time is not None else time.time()
-        elif event == "end":
+        elif event in ("end", "reply_end"):
+            # A sentence ending mid-reply is not the reply ending. Other
+            # playback paths (the AEC wrapper) still send per-utterance
+            # events, and honouring those would open the microphone in the
+            # gap between two sentences, where Adam hears himself.
+            if event == "end":
+                tts = getattr(self, "tts", None)
+                if tts is not None and getattr(tts, "reply_in_progress", None):
+                    try:
+                        if tts.reply_in_progress():
+                            return
+                    except Exception:
+                        pass
             self._tts_active.clear()
             if self._playback_start_time is not None:
                 expected_end = self._playback_start_time + duration
@@ -1270,18 +1466,36 @@ class VoiceManager:
                 print(f"[VOICE] speaker ID unavailable: {e}", flush=True)
 
     def _transcribe_frames(self, frames):
-        if not self.whisper_model or not frames:
+        if not frames:
             return None
         # Reject empty or too-short audio. A frame list of zero-length
         # chunks is truthy, so the check above passes and Whisper then
         # fails on a 0-sample waveform with a confusing reshape error.
         if sum(len(f) for f in frames) < self._sample_rate * 2 * 0.2:
             return None
+        # A GPU node can do this in a fraction of the time this CPU needs.
+        # Only a None answer (endpoint down, refused, timed out) falls
+        # through to the local model; "" is a real "no speech" result.
+        try:
+            import remote_stt
+        except Exception:
+            remote_stt = None
+        use_remote = bool(remote_stt and remote_stt.enabled(self.config))
+        if not self.whisper_model and not use_remote:
+            return None
         wav_path = self._frames_to_wav(frames)
         if not wav_path:
             print("[STT] Failed to create wav path")
             return None
         try:
+            if use_remote:
+                text = remote_stt.transcribe(wav_path, self.config)
+                if text is not None:
+                    import stt_utils
+                    return stt_utils.clean_stt_text(text)
+                if not self.whisper_model:
+                    print("[STT] remote unavailable and no local model")
+                    return None
             result = self.whisper_model.transcribe(
                 wav_path, fp16=whisper_fp16(self.whisper_model), language="en",
                 # Each wake window is an isolated utterance. Letting tiny
@@ -1366,6 +1580,8 @@ class VoiceManager:
         
         speech_chunks = 0
         speech_confirmed = False
+        first_speech_i = -1
+        last_speech_i = -1
 
         self._call("on_status", "Listening...")
         self._drain_frames()
@@ -1411,6 +1627,9 @@ class VoiceManager:
             if is_speech:
                 silent_chunks = 0
                 speech_chunks += 1
+                last_speech_i = len(frames_buffer) - 1
+                if first_speech_i < 0:
+                    first_speech_i = last_speech_i
                 if not speech_confirmed and speech_chunks >= speech_confirm_chunks:
                     speech_confirmed = True
             else:
@@ -1424,6 +1643,20 @@ class VoiceManager:
         if self._tts_active.is_set():
             self._drain_frames()
             return None
+        # A window where speech was never confirmed is room noise, not a
+        # command. Transcribing it costs seconds of CPU on this box and tiny
+        # answers with hallucinated filler ("Oh. Oh. Oh."), which then burns a
+        # Supervisor call too. Keep listening instead.
+        if not speech_confirmed or speech_chunks < min_speech_chunks:
+            return None
+        # Trim the leading and trailing silence so Whisper decodes only the
+        # words actually spoken. A 20 s window of mostly room tone was why a
+        # reply took half a minute to appear.
+        if first_speech_i >= 0:
+            pad = max(1, int(0.3 * chunks_per_second))
+            tail = max(1, int(0.5 * chunks_per_second))
+            frames_buffer = frames_buffer[max(0, first_speech_i - pad):
+                                          last_speech_i + tail + 1]
         self._identify_speaker(frames_buffer)
         return self._transcribe_frames(frames_buffer)
 

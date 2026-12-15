@@ -1,5 +1,9 @@
 import random
 
+# The zeros only appear once stability is below 30%.
+NOISE_THRESHOLD = 0.3
+
+
 class EmotionEngine:
     def __init__(self):
         # Initial state: Balanced and stable
@@ -8,7 +12,8 @@ class EmotionEngine:
             "valence": 0.5,     # 0.0 (Cold/Angry) to 1.0 (Warm/Happy)
             "arousal": 0.5,     # 0.0 (Bored/Sleepy) to 1.0 (Excited/Hectic)
             "curiosity": 0.2,   # 0.0 (Literal) to 1.0 (Exploratory)
-            "trust": 0.5        # 0.0 (Cautious) to 1.0 (Open)
+            "trust": 0.5,       # 0.0 (Cautious) to 1.0 (Open)
+            "love": 0.5         # 0.0 (Cold) to 1.0 (Devoted)
         }
         self.baseline_temp = 0.2
 
@@ -30,11 +35,12 @@ class EmotionEngine:
 
     def apply_stability_noise(self, text):
         """
-        Injects '0000000' noise into the text if stability is low.
-        The lower the stability, the higher the chance of noise injection.
+        Injects '0000000' noise into the text once stability drops below
+        30%. Above that he is rattled at most, not glitching. Below it,
+        the lower the stability, the higher the chance of injection.
         """
         stability = self.state["stability"]
-        if stability >= 0.8: # High stability, no noise
+        if stability >= NOISE_THRESHOLD:  # 30% or better -> no zeros
             return text
         
         # Probability of noise increases as stability drops

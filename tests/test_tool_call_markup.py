@@ -74,5 +74,139 @@ class ToolCallMarkupTests(unittest.TestCase):
         self.assertEqual(cleaned, [{"role": "user", "content": "hello"}])
 
 
+class CallDialectTests(unittest.TestCase):
+    """The `<|open|>call tool=...` dialect Nemotron writes instead of JSON.
+
+    Live failure it fixes: Adam read files, emitted this shape, the parser
+    dropped it, the app answered "call was incomplete", and he re-read and
+    retried in the same dialect until the conversation was nothing but
+    reads and retries.
+    """
+
+    def test_special_token_call_is_parsed(self):
+        text = ('<|open|>call tool="SelfDevPlugin" command="read_file" '
+                'args={"path": "/tmp/x.py"}<|close|>')
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["plugin"], "SelfDevPlugin")
+        self.assertEqual(calls[0]["command"], "read_file")
+        self.assertEqual(calls[0]["args"], {"path": "/tmp/x.py"})
+        self.assertEqual(clean.strip(), "")
+
+    def test_call_without_markers_keeps_the_prose(self):
+        text = ('Let me look at that file. '
+                'call tool=SelfDevPlugin command=list_files args={"path": "/x"}')
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["command"], "list_files")
+        self.assertIn("Let me look at that file.", clean)
+        self.assertNotIn("call tool", clean)
+
+    def test_comma_separated_attributes(self):
+        text = ('call tool="SelfDevPlugin", command="search_code", '
+                'args={"query": "plugin", "path": "/x"}')
+
+        _clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["args"]["query"], "plugin")
+
+    def test_incomplete_args_are_not_a_call(self):
+        text = 'call tool="SelfDevPlugin" command="read_file" args={"path": '
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(calls, [])
+        self.assertIn("call tool", clean)
+
+    def test_xml_function_blocks_parse_two_calls(self):
+        # Exactly what a live turn produced: two blocks, no JSON anywhere.
+        text = (
+            "Good - let me read those.\n\n"
+            "<function=SelfDevPlugin.read_file>\n"
+            "<parameter=path>\n/a/plugin_manager.py\n</parameter>\n"
+            "</function>\n\n"
+            "<function=SelfDevPlugin.read_file>\n"
+            "<parameter=path>\n/b/sepian_text.py\n</parameter>\n"
+            "</function>")
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 2, calls)
+        self.assertEqual(calls[0]["plugin"], "SelfDevPlugin")
+        self.assertEqual(calls[0]["command"], "read_file")
+        self.assertEqual(calls[0]["args"], {"path": "/a/plugin_manager.py"})
+        self.assertEqual(calls[1]["args"], {"path": "/b/sepian_text.py"})
+        self.assertIn("Good - let me read those.", clean)
+        self.assertNotIn("<function", clean)
+
+    def test_xml_function_without_plugin_and_scalars(self):
+        text = ("<function=list_files>\n<parameter=path>/tmp</parameter>\n"
+                "<parameter=hidden>false</parameter>\n</function>")
+
+        _clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["plugin"], "")
+        self.assertEqual(calls[0]["command"], "list_files")
+        self.assertEqual(calls[0]["args"]["hidden"], False)
+
+    def test_unclosed_empty_function_block_is_left_alone(self):
+        text = "<function=something> and then ordinary prose continues."
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(calls, [])
+        self.assertIn("ordinary prose continues", clean)
+
+    def test_dialect_inside_a_tool_call_tag_is_parsed(self):
+        # The live shape: a literal <tool_call> wrapper around the text
+        # dialect. Scanning after wrapper removal dropped the call and
+        # sent the turn into the incomplete-call retry loop.
+        text = ('Let me look at the main app. <tool_call> <|open|>call '
+                'tool="SelfDevPlugin" command="read_file" '
+                'args={"path": "/x/main.py"}')
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["args"]["path"], "/x/main.py")
+        self.assertIn("Let me look at the main app.", clean)
+        self.assertNotIn("call tool", clean)
+
+    def test_special_token_debris_is_removed(self):
+        text = ('<|open|>call tool="SelfDevPlugin" command="read_file" '
+                'args={"path": "/x"}<|close|>argument<|sep|><|close|>call'
+                '<|sep|><|close|>tools<|sep|><|close|>message<|sep|>')
+
+        clean, calls = parse_tool_calls(text)
+
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(clean.strip(), "")
+
+    def test_history_strip_removes_dialect_calls(self):
+        from sepian_text import _strip_tool_calls_from_message
+
+        text = ('Sure. call tool="SelfDevPlugin" command="read_file" '
+                'args={"path": "/x"}')
+
+        clean, removed = _strip_tool_calls_from_message(text)
+
+        self.assertGreaterEqual(removed, 1)
+        self.assertEqual(clean, "Sure.")
+
+    def test_the_same_call_twice_runs_once(self):
+        call = ('call tool="SelfDevPlugin" command="read_file" '
+                'args={"path": "/tmp/x.py"}')
+
+        _clean, calls = parse_tool_calls(f"{call}\n{call}")
+
+        self.assertEqual(len(calls), 1, calls)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

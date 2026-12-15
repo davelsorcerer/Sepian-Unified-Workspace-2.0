@@ -20,15 +20,18 @@ from PIL import Image
 
 DEFAULT_LOCAL_MODEL = "Lykon/dreamshaper-8"
 DEFAULT_LOCAL_MODEL_FAMILY = "sd15"
-DEFAULT_LOCAL_EDIT_MODEL = "Lykon/dreamshaper-xl-1-0"
-DEFAULT_LOCAL_EDIT_FAMILY = "sdxl"
+# Instruction editing, not plain img2img: InstructPix2Pix takes the source
+# picture in as extra UNet channels, so "raise his arm" is an operation it can
+# actually perform. SD 1.5 sized, which is also what a small card can run.
+DEFAULT_LOCAL_EDIT_MODEL = "timbrooks/instruct-pix2pix"
+DEFAULT_LOCAL_EDIT_FAMILY = "sd15-instruct"
 DEFAULT_LOCAL_WIDTH = 384
 DEFAULT_LOCAL_HEIGHT = 384
 DEFAULT_LOCAL_STEPS = 20
 DEFAULT_LOCAL_GUIDANCE = 7.5
 DEFAULT_LOCAL_STRENGTH = 0.62
-DEFAULT_LOCAL_EDIT_WIDTH = 768
-DEFAULT_LOCAL_EDIT_HEIGHT = 768
+DEFAULT_LOCAL_EDIT_WIDTH = 512
+DEFAULT_LOCAL_EDIT_HEIGHT = 512
 DEFAULT_LOCAL_EDIT_STEPS = 30
 DEFAULT_LOCAL_EDIT_GUIDANCE = 7.0
 DEFAULT_LOCAL_EDIT_STRENGTH = 0.55
@@ -101,10 +104,11 @@ class LocalStableDiffusionBackend:
         if family:
             return family
         model = self._configured_edit_model().lower()
-        if "instructpix2pix" in model or "instruct-pix2pix" in model:
-            return "sdxl-instruct"
+        if "instruct" in model:
+            return ("sdxl-instruct" if "xl" in model or "sdxl" in model
+                    else "sd15-instruct")
         if "xl" in model or "sdxl" in model:
-            return DEFAULT_LOCAL_EDIT_FAMILY
+            return "sdxl"
         return "sd15"
 
     def _active_model(self) -> str:
@@ -231,18 +235,19 @@ class LocalStableDiffusionBackend:
             pipe, family = self._ensure_edit_pipeline()
             torch, _ = self._torch_modules()
             prepared = _prepare_rgb(image, max_side=MAX_LOCAL_DIMENSION)
-            if prepared.size != (width, height):
+            # Instruct pipelines work from their own image size, so resizing
+            # to a requested box would only distort what the model reads.
+            instruct = family in ("sdxl-instruct", "sd15-instruct")
+            if not instruct and prepared.size != (width, height):
                 prepared = prepared.resize((width, height), Image.LANCZOS)
             started = time.time()
             generator = self._generator(seed)
             try:
                 with torch.inference_mode():
-                    if family == "sdxl-instruct":
+                    if family in ("sdxl-instruct", "sd15-instruct"):
                         result = pipe(
                             prompt=prompt,
                             image=prepared,
-                            height=height,
-                            width=width,
                             num_inference_steps=steps,
                             guidance_scale=guidance,
                             image_guidance_scale=image_guidance,
@@ -387,6 +392,8 @@ class LocalStableDiffusionBackend:
 
         if family == "sdxl-instruct":
             api = diffusers.StableDiffusionXLInstructPix2PixPipeline
+        elif family == "sd15-instruct":
+            api = diffusers.StableDiffusionInstructPix2PixPipeline
         elif family == "sdxl":
             api = diffusers.StableDiffusionXLImg2ImgPipeline
         else:

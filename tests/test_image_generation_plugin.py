@@ -97,8 +97,9 @@ print("--- prompt and configuration ---")
 p = ImageGenerationPlugin()
 check("description mentions images", "image" in p.get_description().lower())
 check("description mentions local", "local" in p.get_description().lower())
-check("three explicit commands",
-      p.get_commands() == ["generate", "local_generate", "local_edit"])
+check("five explicit commands",
+      p.get_commands() == ["generate", "local_generate", "local_edit",
+                           "local_pose", "animate"])
 check("missing prompt is rejected", not p.execute("generate", {}).get("ok"))
 check("unknown command is rejected", not p.execute("bogus", {}).get("ok"))
 check("width clamps to the supported range",
@@ -107,10 +108,13 @@ check("width is aligned to 16", mod._align_dimension(300, 1024) == 288)
 check("height is clamped", mod._align_dimension(9999, 1024) == 1536)
 check("local width is aligned to 8",
       mod._align_local_dimension(300, 512) == 296)
-check("upgraded edit model is configured",
-      "xl" in p.get_default_config().get("local_edit_model", "").lower())
-check("edit dimensions default to SDXL resolution",
-      p.get_default_config().get("local_edit_width") == 768)
+check("the edit model follows instructions",
+      "instruct" in p.get_default_config().get("local_edit_model", "").lower())
+check("the edit family is the instruct pipeline",
+      p.get_default_config().get("local_edit_family") == "sd15-instruct",
+      str(p.get_default_config().get("local_edit_family")))
+check("edit dimensions default to the instruct model's size",
+      p.get_default_config().get("local_edit_width") == 512)
 
 print("--- free hosted request and save ---")
 with tempfile.TemporaryDirectory() as tmp:
@@ -323,6 +327,77 @@ with tempfile.TemporaryDirectory() as tmp:
           not missing.get("ok"))
     check("missing image does not invoke the backend",
           len(fake_local.edit_calls) == before)
+
+print("--- remote edit payload ---")
+with tempfile.TemporaryDirectory() as tmp:
+    p = ImageGenerationPlugin()
+    p.base_dir = tmp
+    p.set_config({
+        "output_dir": "generated_images",
+        "local_edit_model": "timbrooks/instruct-pix2pix",
+        "local_edit_family": "sd15-instruct",
+    })
+    sent = {}
+
+    def fake_post(path, payload, cfg):
+        sent["path"] = path
+        sent.update(payload)
+        return {"image": b64_image((32, 32)), "format": "jpeg",
+                "width": 32, "height": 32}
+
+    p._remote_post = fake_post
+    remote = p._remote_edit(
+        "raise his right arm", Image.new("RGB", (64, 64), (10, 20, 30)),
+        "attached", p.config, "http://10.0.0.63:8077", width=512,
+        height=512, steps=20, strength=0.55, guidance=7.0, seed=3,
+        negative="", image_guidance=1.2)
+    check("remote edit posts to /edit", sent.get("path") == "/edit",
+          str(sent.get("path")))
+    check("remote edit sends the instruction as the prompt",
+          sent.get("prompt") == "raise his right arm", str(sent.get("prompt")))
+    check("remote edit sends image guidance", sent.get("image_guidance") == 1.2,
+          str(sent.get("image_guidance")))
+    check("remote edit sends the instruct model",
+          sent.get("edit_model") == "timbrooks/instruct-pix2pix",
+          str(sent.get("edit_model")))
+    check("remote edit returns the picture",
+          bool(remote and remote.get("ok") and remote.get("edited") is True),
+          str(remote))
+
+print("--- remote pose frames ---")
+with tempfile.TemporaryDirectory() as tmp:
+    p = ImageGenerationPlugin()
+    p.base_dir = tmp
+    p.set_config({"output_dir": "generated_images",
+                  "remote_url": "http://10.0.0.63:8077"})
+    pose_sent = {}
+
+    def fake_pose_post(path, payload, cfg):
+        pose_sent["path"] = path
+        pose_sent.update(payload)
+        return {"image": b64_image((32, 32)), "format": "jpeg",
+                "width": 32, "height": 32, "pose": payload.get("pose"),
+                "frame": payload.get("frame")}
+
+    p._remote_post = fake_pose_post
+    frame = p.execute("local_pose", {
+        "prompt": "blue humanoid robot character", "pose": "walk",
+        "frame": 3, "seed": 7})
+    check("pose frame succeeds", bool(frame.get("ok")), str(frame.get("error")))
+    check("pose frame posts to /pose", pose_sent.get("path") == "/pose",
+          str(pose_sent.get("path")))
+    check("pose frame sends the pose and frame",
+          pose_sent.get("pose") == "walk" and pose_sent.get("frame") == 3,
+          str((pose_sent.get("pose"), pose_sent.get("frame"))))
+    check("pose frame sends a control scale",
+          pose_sent.get("control_scale") == 1.0,
+          str(pose_sent.get("control_scale")))
+    check("pose frame keeps the prompt",
+          pose_sent.get("prompt") == "blue humanoid robot character",
+          str(pose_sent.get("prompt")))
+    unknown = p.execute("local_pose", {"prompt": "x", "pose": "moonwalk"})
+    check("an unknown pose is rejected", not unknown.get("ok"),
+          str(unknown.get("error")))
 
 print("--- unavailable local backend ---")
 with tempfile.TemporaryDirectory() as tmp:

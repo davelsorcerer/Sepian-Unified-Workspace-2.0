@@ -126,9 +126,10 @@
         </section>
 
         <p class="browse-note">
-          Pages are fetched by Sepian and rendered in a sandboxed view. Links work,
-          but sign-in and some interactive apps need a normal browser tab. Private
-          and local addresses are blocked.
+          Pages open in this computer's own browser engine, so sign-in, video and
+          interactive sites work as they do in any browser. In full screen,
+          Alt+Left comes back here, and Sepian's sandboxed view is still in the
+          HoMo Browser menu.
         </p>
       </div>
     </section>
@@ -139,7 +140,7 @@
   <footer class="statusbar">
     <span id="status-text" class="status-text" role="status" aria-live="polite">Ready</span>
     <span class="status-right">
-      <span class="safe-pill"><span class="safe-dot" aria-hidden="true"></span> Sandboxed view</span>
+      <span class="safe-pill"><span class="safe-dot" aria-hidden="true"></span><span id="view-pill">Real browser</span></span>
       <span id="status-url" class="status-url"></span>
     </span>
   </footer>
@@ -166,6 +167,7 @@
     <button type="button" role="menuitem" data-menu="history">History</button>
     <hr>
     <button type="button" role="menuitem" data-menu="system" id="menu-system">Open page in a normal tab</button>
+    <button type="button" role="menuitem" data-menu="mode" id="menu-mode">Use the sandboxed Sepian view</button>
     <button type="button" role="menuitem" data-menu="clear">Clear browsing data</button>
     <hr>
     <button type="button" role="menuitem" data-menu="about">About HoMo Browser</button>
@@ -179,13 +181,14 @@
       <h2 id="about-title">HoMo Browser</h2>
       <p>One quiet window onto the web, built into Sepian.</p>
       <dl>
-        <div><dt>Engine</dt><dd>Sepian compatibility view</dd></div>
-        <div><dt>Safety</dt><dd>Sandboxed pages, private addresses blocked</dd></div>
-        <div><dt>Build</dt><dd>1.0</dd></div>
+        <div><dt>Engine</dt><dd>This computer's browser, full screen</dd></div>
+        <div><dt>Profile</dt><dd>HoMo's own, separate from your normal browser</dd></div>
+        <div><dt>Build</dt><dd>2.0</dd></div>
       </dl>
       <p class="about-note">
-        Pages are fetched server-side, so sites that block embedding still render.
-        Sign-in, payments and some interactive apps should be opened in a normal tab.
+        Addresses open in the real browser engine, so sign-in, payments, video
+        and every other site work as they normally do. The sandboxed Sepian view
+        is available from the menu for pages you would rather Sepian fetch.
       </p>
       <button type="submit" class="dialog-close">Close</button>
     </form>
@@ -194,6 +197,7 @@
   <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 </div>
 
-<script src="/static/homo.js?v=5"></script>
+<script src="/static/launchbar.js?v=4" data-fit="viewport"></script>
+<script src="/static/homo.js?v=6"></script>
 </body>
 </html>

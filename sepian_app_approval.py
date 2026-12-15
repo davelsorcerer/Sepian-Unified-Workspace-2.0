@@ -795,6 +795,29 @@ class AppApproval:
             self._after(0, self._display, "System",
                         f"Failed to relaunch: {e}", True)
 
+    def _self_dev_tools_enabled(self):
+        """True when Dev Mode or Game Mode needs the file tools.
+
+        Both modes use SelfDevPlugin, so turning one off must not disable
+        the plugin while the other is still on.
+        """
+        return (bool(self.cfg.get("dev_mode_enabled", False))
+                or bool(self.cfg.get("game_mode_enabled", False)))
+
+    def _apply_dev_plugin_state(self):
+        """Apply the current mode state to SelfDevPlugin."""
+        dev_plugin = getattr(self, "_dev_plugin", None)
+        if dev_plugin is None:
+            return
+        try:
+            dev_plugin.enabled = self._self_dev_tools_enabled()
+            if hasattr(dev_plugin, "set_config"):
+                dev_plugin.set_config(
+                    {"allowed_paths": self.cfg.get("dev_allowed_paths")
+                                      or ["/home/davel/Sepian-Unified-Workspace"]})
+        except Exception as e:
+            print(f"[Sepian] dev plugin state error: {e}", flush=True)
+
     def _dev_mode_button_label(self):
         on = bool(self.cfg.get("dev_mode_enabled", False))
         return "Dev Mode: ON" if on else "Dev Mode: OFF"
@@ -816,16 +839,9 @@ class AppApproval:
     def _toggle_dev_mode(self):
         new_state = not bool(self.cfg.get("dev_mode_enabled", False))
         self.cfg["dev_mode_enabled"] = new_state
-        # Live-apply to the SelfDevPlugin
-        try:
-            if self._dev_plugin is not None:
-                self._dev_plugin.enabled = new_state
-                if hasattr(self._dev_plugin, "set_config"):
-                    self._dev_plugin.set_config(
-                        {"allowed_paths": self.cfg.get("dev_allowed_paths")
-                                          or ["/home/davel/Sepian-Unified-Workspace"]})
-        except Exception as e:
-            print(f"[Sepian] _toggle_dev_mode apply error: {e}", flush=True)
+        # Live-apply to the SelfDevPlugin. Game Mode may still be on, so
+        # the helper decides whether the tools stay enabled.
+        self._apply_dev_plugin_state()
         # Rebuild the in-memory system prompt so the running model sees
         # the SelfDevPlugin workflow paragraph (it was only built once
         # at startup before). This makes the toggle honest.

@@ -55,6 +55,9 @@ class ApprovedShellPlugin(SepianPlugin if SepianPlugin is not object else object
         # only works when called from the main thread; from worker threads it
         # hangs).
         self._approval_callback = None
+        # Optional permission hook, set by the web server: fn() -> bool.
+        # While it says no, nothing in this plugin may run.
+        self.web_gate = None
         self.set_config(self.get_default_config())
 
         # Sticky approvals: prefix-string -> expiry epoch seconds.
@@ -222,7 +225,21 @@ class ApprovedShellPlugin(SepianPlugin if SepianPlugin is not object else object
             # tool so it can self-correct on the next turn.
             cmd_strip = cmd.strip()
             extra_hint = ""
-            if (">" in cmd_strip or ">>" in cmd_strip or
+            if re.search(r"\b(which|command\s+-v)\b", cmd_strip):
+                extra_hint = (
+                    " To check for a program, run the check alone with no "
+                    "redirect and no `||`: for example `which chromium`."
+                )
+            elif "dump-dom" in cmd_strip or "chromium" in cmd_strip:
+                extra_hint = (
+                    " To run the browser test, put the whole command on one "
+                    "line with no redirects or pipes: chromium --headless=new "
+                    "--virtual-time-budget=8000 --dump-dom "
+                    "file:///path/to/index.html#selftest=1. Pass a longer "
+                    "timeout as the tool's `timeout` argument, not in the "
+                    "command."
+                )
+            elif (">" in cmd_strip or ">>" in cmd_strip or
                     re.search(r"\b(tee|cp|cat\s+>>|dd\s+of=)\b", cmd_strip)):
                 extra_hint = (
                     " The command looks like a FILE WRITE or FILE APPEND. "
@@ -371,6 +388,11 @@ class ApprovedShellPlugin(SepianPlugin if SepianPlugin is not object else object
     # ---- Plugin command dispatch -----------------------------------------
 
     def execute(self, command, args):
+        gate = getattr(self, "web_gate", None)
+        if gate is not None and not gate():
+            return {"ok": False, "needs_password": True,
+                    "error": "locked: this needs Sepian's password. "
+                             "Unlock the page, then ask again."}
         try:
             if command == "run_command":
                 return self._cmd_run_command(args or {})

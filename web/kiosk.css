@@ -1,0 +1,90 @@
+/* Echo Show / wall-display mode.
+ *
+ * Opened with ?kiosk=1 the page is a display rather than a workspace: the
+ * menus, help text, composer and launcher bar are for someone sitting at a
+ * keyboard, so they are hidden, the face and the transcript fill the screen,
+ * and the text is sized to be read from across a room. web/kiosk.js does the
+ * other half — keeping Silk awake and reloading when the server returns.
+ */
+
+body.kiosk {
+  height: 100vh;
+  overflow: hidden;
+  --chat-size: 1.3rem;
+}
+
+body.kiosk .app-header nav,
+body.kiosk .app-header .brand .subtitle,
+body.kiosk .hint,
+body.kiosk .skip-link,
+body.kiosk #composer,
+body.kiosk .attachments,
+body.kiosk .sepian-bar,
+body.kiosk .coder-panel { display: none !important; }
+
+body.kiosk .app-header {
+  position: static;
+  padding: 10px 20px;
+  gap: 10px;
+}
+body.kiosk .brand h1 { font-size: 1.45rem; }
+
+body.kiosk .layout {
+  grid-template-columns: minmax(300px, 40vw) minmax(0, 1fr);
+  gap: 14px;
+  padding: 10px 18px 18px;
+  height: calc(100vh - 68px);
+  align-items: stretch;
+}
+
+body.kiosk .stage {
+  min-height: 0;
+  overflow: hidden;
+}
+
+body.kiosk .conversation {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The heard caption above the head takes its own band. The stack is width
+   driven, so the art stays right under the caption in portrait too; the
+   height cap keeps it above the state line. The frames use object-fit:
+   contain here, so a capped box never stretches Adam. */
+body.kiosk .face-stack {
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100vh - 150px);
+  margin-inline: auto;
+}
+body.kiosk.heard-up .face-stack {
+  max-height: calc(100vh - 250px);
+}
+
+body.kiosk .heard { width: 100%; }
+body.kiosk .heard-text {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+body.kiosk .log {
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+
+body.kiosk .msg-body { font-size: 1.3rem; line-height: 1.4; }
+body.kiosk .msg.ai .msg-body { font-size: 1.45rem; }
+body.kiosk .msg-head { font-size: 0.9rem; }
+body.kiosk .msg .thumb.generated { max-width: min(100%, 520px); max-height: 46vh; }
+
+/* A rotated phone or a small display: one column, normal page scroll. */
+@media (max-width: 760px) {
+  body.kiosk { height: auto; overflow: auto; }
+  body.kiosk .layout { grid-template-columns: 1fr; height: auto; }
+  body.kiosk .face-stack { max-height: none; }
+  body.kiosk .log { height: min(52vh, 480px); }
+}

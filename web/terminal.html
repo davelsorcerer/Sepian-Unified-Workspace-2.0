@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#07070d">
+  <title>HoMo Terminal</title>
+  <link rel="icon" href="/static/icons/icon-192.png">
+  <link rel="stylesheet" href="/static/vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="/static/terminal.css?v=1">
+</head>
+<body>
+  <div class="term-app">
+    <header class="term-bar">
+      <span class="brand">
+        <span class="brand-mark" aria-hidden="true">&gt;_</span>
+        <span class="brand-name">HoMo</span>
+        <span class="brand-sub">Terminal</span>
+      </span>
+      <div class="term-actions">
+        <button type="button" id="btn-new" class="chip-btn" title="Start a fresh shell">New shell</button>
+        <button type="button" id="btn-clear" class="chip-btn" title="Clear the screen">Clear</button>
+        <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+      </div>
+    </header>
+
+    <main class="term-wrap">
+      <div id="terminal" class="terminal-host" role="application" aria-label="HoMo Terminal"></div>
+      <p id="term-status" class="term-status" role="status" aria-live="polite">Connecting…</p>
+    </main>
+  </div>
+
+  <script src="/static/launchbar.js?v=4"></script>
+  <script src="/static/vendor/xterm/xterm.js"></script>
+  <script src="/static/vendor/xterm/addon-fit.js"></script>
+  <script src="/static/terminal.js?v=1"></script>
+</body>
+</html>

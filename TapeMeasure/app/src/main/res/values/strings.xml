@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tape Measure</string>
+    <string name="calibrate">Calibrate</string>
+    <string name="hint">Drag the two handles. Calibrate once with a bank card for true size.</string>
+    <string name="photo_measure">Photo measure</string>
+    <string name="reset">Reset</string>
+
+    <string name="cancel">Cancel</string>
+    <string name="save">Save</string>
+
+    <string name="photo_title">Measure a photo</string>
+    <string name="photo_scale_hint">Tap the two ends of a bank card to set the scale. Keep the card and the object on one flat surface.</string>
+    <string name="photo_scaled">Reference: %1$s. Now tap the two ends of the thing you want to measure.</string>
+    <string name="reference_too_short">That line is too short to set the scale. Use a longer edge.</string>
+    <string name="photo_measure_hint">Tap the two ends of the thing you want to measure.</string>
+    <string name="set_scale">Set scale</string>
+    <string name="measure_again">Measure</string>
+    <string name="retake">Retake</string>
+    <string name="no_camera">No camera app was found on this phone.</string>
+    <string name="no_photo">The photo could not be read.</string>
+    <string name="reference_length">Reference length</string>
+    <string name="reference_hint">How long is the line you just drew, in millimetres? A bank card is 85.6 mm on its long side.</string>
+    <string name="photo_result">Length: %1$s</string>
+</resources>

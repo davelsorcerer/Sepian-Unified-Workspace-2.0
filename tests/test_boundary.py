@@ -191,6 +191,18 @@ b3, _ = fresh(cfg={"boundary_user": "ai_will_i"}, emotion=eng3, store=hostile_st
 b3.noise_hook = seen.append
 b3.apply_interaction_cost("ai_will_i", NOISE_FLOOR - 0.01)
 check(len(seen) == 1, f"stability below {NOISE_FLOOR} injects context noise", seen)
+check(b3.pending_context_noise == "",
+      "a hook that returns None queues no glitch text",
+      b3.pending_context_noise)
+
+b3b, _ = fresh(cfg={"boundary_user": "ai_will_i"},
+               emotion=FakeEngine(stability=0.5),
+               store=hostile_store(trust=0.1))
+b3b.noise_hook = lambda noise: f" 0000000 {noise} 0000000 "
+b3b.apply_interaction_cost("ai_will_i", NOISE_FLOOR - 0.01)
+check("0000000" in b3b.pending_context_noise,
+      "the injector's glitch text is kept for the next mood write",
+      b3b.pending_context_noise)
 
 eng4 = FakeEngine(stability=0.9)
 seen4 = []

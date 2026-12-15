@@ -13,8 +13,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sepian">
-<link rel="stylesheet" href="/static/app.css?v=31">
+<link rel="stylesheet" href="/static/app.css?v=65">
 <link rel="stylesheet" href="/static/house.css?v=19">
+<link rel="stylesheet" href="/static/kiosk.css?v=1">
 </head>
 <body>
 <a class="skip-link" href="#msg">Skip to the message box</a>
@@ -26,43 +27,152 @@
   </div>
   <p id="status" class="status" role="status" aria-live="polite">Status: connecting…</p>
 
+  <!-- Six groups instead of one button per feature. Lights, Audio, Desktop
+       and Phone live in Device; Instances and Models live in System. Every
+       id is unchanged, so the existing hookups still find them. -->
   <nav class="toolbar" aria-label="Sepian controls">
     <button type="button" id="btn-sys" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-sys">System</button>
     <button type="button" id="btn-vis" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-vis">Vision</button>
     <button type="button" id="btn-life" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-life">Life</button>
     <button type="button" id="btn-soc" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-soc">Social</button>
-    <button type="button" id="btn-adm" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-adm">Admin</button>
-    <button type="button" id="btn-inst" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-inst">Instances</button>
-    <button type="button" id="btn-homo" class="tb homo-launch" title="Launch HoMo Browser">
+    <button type="button" id="btn-plugins" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-plugins">Apps</button>
+    <button type="button" id="btn-device" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-device">Device</button>
+  </nav>
+
+  <!-- This computer: the bulbs, the sound levels, the desktop body and the
+       phone link. Each of the first three opens its own menu beside this
+       one. -->
+  <div id="menu-device" class="menu" role="menu" aria-labelledby="btn-device" hidden>
+    <p class="hint" role="none">This computer</p>
+    <button type="button" id="btn-lights" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-lights">Lights</button>
+    <button type="button" id="btn-audio" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-audio">Audio</button>
+    <button type="button" id="btn-desktop" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-desktop">Desktop</button>
+    <a class="menu-link" href="/phone" title="Adam's telephone number and calls">Phone <span class="menu-note">his number and calls</span></a>
+  </div>
+
+  <!-- The HoMo apps live in one menu instead of a button each. The ids are
+       unchanged, so every existing launcher hookup still finds them. -->
+  <div id="menu-plugins" class="menu plugins-menu" role="menu" aria-labelledby="btn-plugins" hidden>
+    <button type="button" id="btn-homo" class="homo-launch" title="Launch HoMo Browser">
       <img src="/static/homo-mark.png" alt="" aria-hidden="true"> HoMo Browser
     </button>
-    <button type="button" id="btn-coder" class="tb homo-launch" title="Launch HoMo Coder">
+    <button type="button" id="btn-coder" class="homo-launch" title="Launch HoMo Coder">
       <img src="/static/coder-mark.svg" alt="" aria-hidden="true"> HoMo Coder
     </button>
-    <button type="button" id="btn-vision" class="tb homo-launch" title="Launch HoMo Vision">
+    <button type="button" id="btn-vision" class="homo-launch" title="Launch HoMo Vision">
       <img src="/static/vision-mark.svg" alt="" aria-hidden="true"> HoMo Vision
     </button>
-    <button type="button" id="btn-tunes" class="tb homo-launch" title="Launch HoMo Tunes">
+    <button type="button" id="btn-tunes" class="homo-launch" title="Launch HoMo Tunes">
       <img src="/static/tunes-mark.svg" alt="" aria-hidden="true"> HoMo Tunes
     </button>
-    <button type="button" id="btn-file-roller" class="tb homo-launch" title="Launch HoMo File Roller">
+    <button type="button" id="btn-file-roller" class="homo-launch" title="Launch HoMo File Roller">
       <img src="/static/file-roller-mark.svg" alt="" aria-hidden="true"> File Roller
     </button>
-    <button type="button" id="btn-memory" class="tb homo-launch" title="Launch HoMo Memory Optimizer">
+    <button type="button" id="btn-memory" class="homo-launch" title="Launch HoMo Memory Optimizer">
       <img src="/static/memory-mark.svg" alt="" aria-hidden="true"> Memory
     </button>
-  </nav>
+    <button type="button" id="btn-terminal" class="homo-launch" title="Launch HoMo Terminal">
+      <span class="beat-mark" aria-hidden="true">&gt;_</span> HoMo Terminal
+    </button>
+    <button type="button" id="btn-pics" class="homo-launch" title="Launch HoMo Pics">
+      <img src="/static/pics-mark.svg" alt="" aria-hidden="true"> HoMo Pics
+    </button>
+    <button type="button" id="btn-heal" class="homo-launch"
+            title="Open HoMo Heal - Image Editor" data-action="open_heal">
+      <span class="beat-mark" aria-hidden="true">✚</span> HoMo Heal
+    </button>
+    <button type="button" id="btn-gary" class="homo-launch"
+            title="Play Gary the Crystal Grabber" data-action="open_gary">
+      <span class="beat-mark" aria-hidden="true">◆</span> HoMo Gary
+    </button>
+  </div>
+
+  <!-- Lights: every way to drive the WiZ bulbs. The beat entries that used
+       to be a submenu of the plugins menu, plus the rainbow, fire and fade
+       effects, each also available on the beat of the music. Every entry
+       posts its data-action to /api/action. -->
+  <div id="menu-lights" class="menu lights-menu" role="menu" aria-labelledby="btn-lights" hidden>
+    <p class="hint" role="none">Music</p>
+    <button type="button" id="btn-beat-lights" class="homo-launch"
+            title="Start or stop the lights pulsing to the beat of the music"
+            aria-pressed="false" data-action="beat_lights_toggle">
+      <span class="beat-mark" aria-hidden="true">♪</span> Beat Lights
+    </button>
+    <button type="button" data-action="beat_lights_mode"
+            data-beat-mode="colour" aria-checked="true">Colour steps on beat</button>
+    <button type="button" data-action="beat_lights_mode"
+            data-beat-mode="pulse" aria-checked="false">Pulse off and on to beat</button>
+    <button type="button" data-action="beat_lights_mode"
+            data-beat-mode="screen" aria-checked="false">Follow the screen</button>
+    <p class="hint" role="none">Effects</p>
+    <button type="button" data-action="rainbow_lights_on">Rainbow on</button>
+    <button type="button" data-action="rainbow_lights_beat_on">Rainbow to the beat</button>
+    <button type="button" data-action="rainbow_lights_off">Rainbow off</button>
+    <button type="button" data-action="fire_lights_on">Fire on</button>
+    <button type="button" data-action="fire_lights_beat_on">Fire flaring to the beat</button>
+    <button type="button" data-action="fire_lights_off">Fire off</button>
+    <button type="button" data-action="fade_lights_on">Blue to magenta fade</button>
+    <button type="button" data-action="fade_lights_beat_on">Fade stepping to the beat</button>
+    <button type="button" data-action="fade_lights_off">Fade off</button>
+    <p class="hint" role="none">Every effect</p>
+    <button type="button" data-action="lights_all_off">Stop everything</button>
+  </div>
+
+  <!-- Desktop mode: Adam's body alone in a small window on the desktop,
+       with no frame and no background. The page starts and stops the
+       window on the computer that runs Sepian. -->
+  <div id="menu-desktop" class="menu" role="menu" aria-labelledby="btn-desktop" hidden>
+    <p class="hint" role="none">Adam on the desktop</p>
+    <button type="button" data-action="desktop_mode_on">Show his body</button>
+    <button type="button" data-action="desktop_mode_off">Hide his body</button>
+  </div>
+
+  <!-- Speaker and microphone volume of the computer running Sepian. -->
+  <div id="menu-audio" class="menu audio-menu" role="group" aria-labelledby="btn-audio" hidden>
+    <div class="audio-row">
+      <label for="audio-speaker">Speaker</label>
+      <input id="audio-speaker" type="range" min="0" max="100" step="1"
+             value="0" aria-describedby="audio-speaker-v">
+      <output id="audio-speaker-v" for="audio-speaker">—</output>
+    </div>
+    <div class="audio-row">
+      <label for="audio-mic">Mic</label>
+      <input id="audio-mic" type="range" min="0" max="100" step="1"
+             value="0" aria-describedby="audio-mic-v">
+      <output id="audio-mic-v" for="audio-mic">—</output>
+    </div>
+    <p id="audio-status" class="hint" role="status" aria-live="polite"></p>
+  </div>
+
+  <!-- Every model Sepian can use, and where each one lives. The list is
+       filled from /api/models when the menu opens. -->
+  <div id="menu-models" class="menu models-menu" role="menu" aria-labelledby="btn-models" hidden>
+    <div class="inst-head">
+      <span class="inst-title">Models</span>
+      <button type="button" class="btn small" id="models-refresh">Refresh</button>
+    </div>
+    <p id="models-status" class="hint" role="status" aria-live="polite">Open to see what is active, on which box, and whether it uses CPU or GPU.</p>
+    <div id="models-list" class="models-list"></div>
+  </div>
 
   <!-- Category Menus -->
   <div id="menu-sys" class="menu" role="menu" aria-labelledby="btn-sys" hidden>
+    <p class="hint" role="none">Adam</p>
     <button type="button" id="btn-menu" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-main">Menu</button>
-    <button type="button" id="btn-qs" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick Settings</button>
+    <button type="button" id="btn-qs" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-qs">Quick settings</button>
     <button type="button" id="btn-pending" class="tb pending" aria-haspopup="dialog">Pending: 0</button>
+    <p class="hint" role="none">This machine</p>
+    <button type="button" id="btn-inst" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-inst">Instances</button>
+    <button type="button" id="btn-models" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-models">Models</button>
   </div>
 
   <div id="menu-vis" class="menu" role="menu" aria-labelledby="btn-vis" hidden>
     <button type="button" id="btn-detector" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-detector">Detector</button>
     <button type="button" id="btn-camera" class="tb">Camera</button>
+    <button type="button" id="btn-blink" class="tb"
+            title="Open the Blink cameras">Blink Cameras</button>
+    <button type="button" id="btn-wyze" class="tb"
+            title="Open the Wyze cameras">Wyze Cameras</button>
   </div>
 
   <div id="menu-life" class="menu" role="menu" aria-labelledby="btn-life" hidden>
@@ -74,10 +184,6 @@
   <div id="menu-soc" class="menu" role="menu" aria-labelledby="btn-soc" hidden>
     <button type="button" id="btn-video" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-video">Messenger</button>
     <button type="button" id="btn-mood" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-mood">Mood</button>
-  </div>
-
-  <div id="menu-adm" class="menu" role="menu" aria-labelledby="btn-adm" hidden>
-    <p class="hint">Admin tools coming soon</p>
   </div>
 
   <div id="menu-inst" class="menu instances-menu" role="menu" aria-labelledby="btn-inst" hidden>
@@ -97,6 +203,7 @@
     <button role="menuitem" type="button" data-action="reload_face">Reload animation files</button>
     <hr>
     <button role="menuitem" type="button" data-open="settings">Settings…</button>
+    <button role="menuitem" type="button" data-open="account">Account…</button>
     <button role="menuitem" type="button" data-action="boundary">Identity &amp; Boundary</button>
     <button role="menuitem" type="button" data-action="clear_chat">Clear Chat</button>
     <button role="menuitem" type="button" data-action="reset_turn">Reset stuck turn</button>
@@ -110,6 +217,7 @@
 
   <div id="menu-qs" class="menu" role="menu" aria-labelledby="btn-qs" hidden>
     <button role="menuitemcheckbox" type="button" id="mi-dev" aria-checked="false" data-toggle="dev_mode">Dev Mode</button>
+    <button role="menuitemcheckbox" type="button" id="mi-game" aria-checked="false" data-toggle="game_mode" title="Build complete games: plan, write, run, test and fix. Every edit and command still needs your approval.">Game Mode</button>
     <hr>
     <button role="menuitem" type="button" data-action="save_settings">Save All Settings</button>
   </div>
@@ -160,6 +268,11 @@
       <progress id="mood-trust" max="1" value="0" aria-label="Trust"></progress>
       <output id="mood-trust-v">0.00</output>
     </div>
+    <div class="mood-row" role="none">
+      <span>Love (Affection)</span>
+      <progress id="mood-love" max="1" value="0" aria-label="Love"></progress>
+      <output id="mood-love-v">0.00</output>
+    </div>
   </div>
 </header>
 
@@ -168,20 +281,89 @@
     <h2 id="stage-h" class="sr-only">Sepian's face and appearance</h2>
     <h3 id="face-title" class="sr-only">Sepian's face</h3>
     <p id="face-desc" class="sr-only">Sepian is idle and looking straight ahead.</p>
+    <div class="stage-tools">
+      <span id="wide-state" class="hint" role="status" aria-live="polite"></span>
+      <button type="button" class="btn small" id="btn-cartoon"
+              aria-pressed="false"
+              title="Cartoon mode: a wide stage across the page, shorter than it is wide, while the chat panel steps aside. Press again to bring the chat back.">Cartoon mode</button>
+    </div>
     <div class="face-wrap">
+      <!-- What Adam heard: the newest message you sent sits above his head,
+           word for word as the chat panel shows it, so the page, the
+           fullscreen head and the kiosk display all show that he got it.
+           app.js fills it when the server has the message. -->
+      <div id="heard" class="heard" role="group"
+           aria-label="The last message Adam heard" hidden>
+        <p class="heard-top">
+          <span id="heard-who" class="heard-who">You</span>
+          <span class="heard-badge" aria-hidden="true">✓ Heard</span>
+        </p>
+        <p id="heard-text" class="heard-text"></p>
+      </div>
+      <div class="face-stage">
       <div id="face-stack" class="face-stack" role="img" aria-labelledby="face-title face-desc" hidden>
+        <!-- The cartoon stage: a moving background painted here, so a
+             scene ships no picture. It sits behind the room and the body. -->
+        <canvas id="face-scene" class="face-scene" aria-hidden="true"></canvas>
         <img id="face-room" class="face-room" alt="" hidden>
         <div class="face-shade" aria-hidden="true"></div>
+        <!-- Body and worn kit move together; the scene stays still. -->
+        <div id="face-body" class="face-body">
+        <div id="face-sprite" class="face-sprite">
+        <!-- The staff sits behind the body, so the hand can close over it. -->
+        <img id="face-kit-staff" class="face-layer" alt="">
         <img id="face-base" class="face-layer" alt="">
         <img id="face-gaze" class="face-layer" alt="">
         <img id="face-blink" class="face-layer" alt="">
+        <!-- The mood picture goes under the mouth frame: the mouth frame is
+             cut from the same head, so a mood can stay up while the lips
+             move. Turn frames still cover the centered mouth. -->
+        <img id="face-mood" class="face-layer" alt="">
         <img id="face-viseme" class="face-layer" alt="">
         <img id="face-head" class="face-layer" alt="">
         <img id="face-turn" class="face-layer" alt="">
-        <img id="face-mood" class="face-layer" alt="">
         <img id="face-anim" class="face-layer" alt="">
+        <!-- The worn kit sits over every body and mood picture. The hat is
+             last because its shared head art would otherwise cover it; its
+             picture has a transparent hole where the mohawk stands. -->
+        <img id="face-kit-coat" class="face-layer" alt="">
+        <img id="face-kit-keys" class="face-layer" alt="">
+        <img id="face-kit-hat" class="face-layer" alt="">
+        </div>
+        </div>
+        <!-- The side characters, only while Adam has called them. -->
+        <canvas id="face-cast" class="face-cast" aria-hidden="true"></canvas>
         <img id="face-teleport" class="face-teleport" alt="" aria-hidden="true">
       </div>
+      <!-- Adam's chalkboard. It is a DOM panel over the stage, not part of
+           the canvas, so lesson text is sharp and a screen reader can read
+           it. app.js fills it from the head state. -->
+      <section id="face-board" class="face-board"
+               aria-label="Adam's chalkboard" hidden>
+        <h3 id="board-title" class="board-title">Chalkboard</h3>
+        <ul id="board-lines" class="board-lines"></ul>
+        <p id="board-result" class="board-result" hidden></p>
+      </section>
+      </div>
+      <!-- The lesson question waits here. The show pauses until an answer
+           or "Show answer" is given; the chat box also accepts the answer. -->
+      <form id="quiz-panel" class="quiz-panel" aria-labelledby="quiz-h" hidden>
+        <div class="quiz-head">
+          <h3 id="quiz-h">Adam asks</h3>
+          <span class="quiz-badge">Your turn</span>
+        </div>
+        <p id="quiz-question" class="quiz-question"></p>
+        <div id="quiz-row" class="quiz-row">
+          <label for="quiz-answer" class="sr-only">Your answer</label>
+          <input id="quiz-answer" class="quiz-answer" type="text"
+                 autocomplete="off" spellcheck="false"
+                 placeholder="Type your answer">
+          <button type="submit" class="btn primary">Answer</button>
+          <button type="button" id="quiz-skip" class="btn">Show answer</button>
+        </div>
+        <p id="quiz-result" class="quiz-result" role="status"
+           aria-live="assertive"></p>
+      </form>
       <p id="face-missing" class="face-missing" hidden>No body art found in <code>AdamBody/</code> (or the fallback head set), so there is nothing to draw. The text below still reports what Sepian is doing.</p>
     </div>
     <div id="attachments" class="attachments" hidden>
@@ -194,36 +376,60 @@
       <label for="msg" class="composer-label">Message to Sepian</label>
       <textarea id="msg" name="msg" rows="2" spellcheck="true"
                 aria-describedby="composer-help"></textarea>
-      <p id="composer-help" class="hint">Type <code>/whoami &lt;name&gt;</code>, <code>/boundary</code> or <code>/pardon</code> for identity commands. With Terminal Chat on, a line beginning <code>T&gt;</code> runs as a shell command. <strong>Talk</strong> records one spoken turn from this device's microphone. <strong>Conversation</strong> keeps this device's microphone open for hands-free speech; say “Adam” when you want a reply, and it pauses while Sepian speaks. Use it on a phone over the https address. <strong>Computer mic</strong> switches the listening loop on the computer that runs Sepian; on a phone that button hears nothing from the phone.</p>
+      <p id="composer-help" class="hint">Type <code>/whoami &lt;name&gt;</code>, <code>/boundary</code> or <code>/pardon</code> for identity commands. <strong>Talk</strong> records one spoken turn. <strong>Conversation</strong> keeps the microphone open. The other buttons say what they do when you rest on them.</p>
+      <!-- Talk, Conversation, Send and Stop sit on the first row. The rest of
+           the tools sit on a quieter second row, so the buttons you use most
+           are the ones you see first. -->
       <div class="composer-buttons">
-        <button type="button" class="btn" id="btn-attach">Attach</button>
-        <input type="file" id="file-input" multiple hidden>
-        <button type="button" class="btn" id="btn-talk" aria-pressed="false" aria-describedby="rec-status" title="Record a spoken turn with the microphone of THIS device — the phone or laptop you are using now">Talk</button>
-        <button type="button" class="btn" id="btn-phone" aria-pressed="false" aria-describedby="rec-status" title="Keep THIS device's microphone open for continuous conversation. Sends each spoken statement; pauses while Sepian's reply is playing. Needs a secure https page and microphone permission.">Conversation</button>
-        <span id="rec-status" class="rec-status" role="status" aria-live="assertive"></span>
-        <button type="button" class="btn" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
-        <button type="button" class="btn" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
-        <button type="button" class="btn" id="btn-barge" aria-pressed="false" title="Barge-in state loads when connected.">Barge: Off</button>
-        <button type="submit" class="btn primary" id="btn-send">Send</button>
-        <button type="button" class="btn danger" id="btn-stop">Stop</button>
-        <span id="conn" class="conn" role="status" aria-live="polite">Connecting…</span>
+        <div class="composer-main">
+          <button type="button" class="btn" id="btn-talk" aria-pressed="false" aria-describedby="rec-status" title="Record a spoken turn with the microphone of THIS device — the phone or laptop you are using now">Talk</button>
+          <button type="button" class="btn" id="btn-phone" aria-pressed="false" aria-describedby="rec-status" title="Keep THIS device's microphone open for continuous conversation. Sends each spoken statement; pauses while Sepian's reply is playing. Needs a secure https page and microphone permission.">Conversation</button>
+          <span id="rec-status" class="rec-status" role="status" aria-live="assertive"></span>
+          <span id="conn" class="conn" role="status" aria-live="polite">Connecting…</span>
+          <button type="submit" class="btn primary" id="btn-send">Send</button>
+          <button type="button" class="btn danger" id="btn-stop">Stop</button>
+        </div>
+        <div class="composer-more">
+          <button type="button" class="btn small" id="btn-attach">Attach</button>
+          <input type="file" id="file-input" multiple hidden>
+          <button type="button" class="btn small" id="btn-snap" title="Take a photo with THIS device's camera and attach it to your next message. Needs a secure https page and camera permission.">Photo</button>
+          <button type="button" class="btn small" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
+          <button type="button" class="btn small" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
+          <button type="button" class="btn small" id="btn-barge" aria-pressed="false" title="Barge-in state loads when connected.">Barge: Off</button>
+          <button type="button" class="btn small" id="btn-generation-over"
+                  title="After a picture or clip finishes on the model box, put the Supervisor's background ticks and the responsibilities reminder back on.">Generation over</button>
+        </div>
       </div>
     </form>
 
     <p id="face-state" class="face-state">Idle · looking centre</p>
-    <dl class="head-facts">
-      <div><dt>State</dt><dd id="fact-state">IDLE</dd></div>
-      <div><dt>Gaze</dt><dd id="fact-gaze">center</dd></div>
-      <div><dt>Expression</dt><dd id="fact-mood">none</dd></div>
-    </dl>
-    <fieldset class="prefs">
-      <legend>Display</legend>
-      <label><input type="checkbox" id="opt-speak" checked> Play replies aloud on this device</label>
-      <label><input type="checkbox" id="opt-large"> Larger text</label>
-      <label><input type="checkbox" id="opt-contrast" checked> High contrast</label>
-      <label><input type="checkbox" id="opt-motion" checked> Animate the face</label>
-    </fieldset>
-    <p class="hint">Tip: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, <kbd>Esc</kbd> stops listening or closes a dialog, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> holds to talk.</p>
+    <!-- The settings that are set once live in one folded block, so the stage
+         shows Adam, the message box and one status line. -->
+    <details class="stage-settings">
+      <summary>Display, TV link and tips</summary>
+      <dl class="head-facts">
+        <div><dt>State</dt><dd id="fact-state">IDLE</dd></div>
+        <div><dt>Gaze</dt><dd id="fact-gaze">center</dd></div>
+        <div><dt>Expression</dt><dd id="fact-mood">none</dd></div>
+      </dl>
+      <fieldset class="prefs">
+        <legend>Display</legend>
+        <label><input type="checkbox" id="opt-speak" checked> Play chat replies aloud on this device</label>
+        <label><input type="checkbox" id="opt-cast-voice" checked> Cartoon voices (Adam, Sorceress, Puff, Chef Wardo)</label>
+        <label><input type="checkbox" id="opt-large"> Larger text</label>
+        <label><input type="checkbox" id="opt-contrast" checked> High contrast</label>
+        <label><input type="checkbox" id="opt-motion" checked> Animate the face</label>
+      </fieldset>
+      <fieldset class="prefs tv-link-card">
+        <legend>TV / phone link</legend>
+        <p class="tv-link-row">
+          <a id="tv-link" href="#" target="_blank" rel="noreferrer">checking…</a>
+          <button type="button" id="tv-link-copy" class="btn ghost">Copy</button>
+        </p>
+        <p class="tv-link-when" id="tv-link-when"></p>
+      </fieldset>
+      <p class="hint">Tip: <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, <kbd>Esc</kbd> stops listening or closes a dialog, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd> holds to talk.</p>
+    </details>
   </section>
 
   <section class="conversation" aria-labelledby="conv-h">
@@ -232,7 +438,9 @@
       <ol id="messages" class="messages"></ol>
     </div>
 
-    <section id="coder-panel" class="coder-panel" aria-labelledby="coder-h">
+    <!-- The editor is a visit, not a fixed part of the page: it stays folded
+         until Apps > HoMo Coder opens it, and Close puts the chat back. -->
+    <section id="coder-panel" class="coder-panel" aria-labelledby="coder-h" hidden>
       <div class="coder-bar">
         <h3 id="coder-h">
           <img src="/static/coder-mark.svg" alt="" aria-hidden="true"> HoMo Coder
@@ -242,6 +450,7 @@
           <button type="button" class="btn small" id="coder-files">Files</button>
           <button type="button" class="btn small" id="coder-open-window">Open in window</button>
           <button type="button" class="btn small" id="coder-full" aria-pressed="false">Full screen</button>
+          <button type="button" class="btn small" id="coder-close">Close</button>
         </div>
       </div>
       <p class="hint coder-note">Open any file in your home folder. Text is editable; images and other binaries get a read-only preview. Adam's requests always wait for your approval.</p>
@@ -532,6 +741,60 @@
   </div>
 </dialog>
 
+<!-- ============ Photo capture (this device's camera) ============ -->
+<dialog id="dlg-snap" class="dialog wide" aria-labelledby="snap-h">
+  <div class="dialog-body">
+    <h2 id="snap-h">Take a photo</h2>
+    <p id="snap-note" class="hint">Live from THIS device's camera. Each photo you take is attached to your next message. <strong>Flip camera</strong> switches between the front and rear cameras on a phone.</p>
+    <video id="snap-video" class="camera-stream" playsinline muted autoplay></video>
+    <menu class="dialog-actions">
+      <button type="button" class="btn" id="snap-switch">Flip camera</button>
+      <button type="button" class="btn primary" id="snap-take">Use this photo</button>
+      <button type="button" class="btn" id="snap-close">Close</button>
+    </menu>
+  </div>
+</dialog>
+
+<!-- ============ Password gate (everything but chat) ============ -->
+<dialog id="dlg-unlock" class="dialog" aria-labelledby="unlock-h">
+  <div class="dialog-body">
+    <h2 id="unlock-h">Password required</h2>
+    <p class="hint">Chatting stays open. Settings, Files and the other HoMo apps open only with the password saved on this computer in <code>~/sepian_server_mount/web_password</code>.</p>
+    <form id="unlock-form">
+      <label for="unlock-password">Password</label>
+      <input id="unlock-password" name="password" type="password" autocomplete="current-password" required>
+      <p id="unlock-error" class="warn" hidden>That password did not match.</p>
+      <menu class="dialog-actions">
+        <button type="submit" class="btn primary">Unlock</button>
+        <button type="button" class="btn" id="unlock-cancel">Cancel</button>
+      </menu>
+    </form>
+  </div>
+</dialog>
+
+<!-- ============ Chat account (name + saved conversation) ============ -->
+<dialog id="dlg-account" class="dialog" aria-labelledby="account-h">
+  <div class="dialog-body">
+    <h2 id="account-h">Your Sepian account</h2>
+    <p class="hint" id="account-status">Not signed in. An account keeps your conversation saved and lets Sepian know your name. It does not open the settings or files pages.</p>
+    <form id="account-form">
+      <label for="account-user">Username</label>
+      <input id="account-user" name="user" type="text" autocomplete="username"
+             autocapitalize="none" autocorrect="off" spellcheck="false" required>
+      <label for="account-password">Password</label>
+      <input id="account-password" name="password" type="password"
+             autocomplete="current-password" required minlength="8">
+      <p id="account-error" class="warn" role="alert" hidden></p>
+      <menu class="dialog-actions">
+        <button type="submit" class="btn primary" id="account-submit">Sign in</button>
+        <button type="button" class="btn" id="account-create">Create account</button>
+        <button type="button" class="btn" id="account-signout" hidden>Sign out</button>
+        <button type="button" class="btn" id="account-close">Close</button>
+      </menu>
+    </form>
+  </div>
+</dialog>
+
 <!-- ============ Boundary ============ -->
 <dialog id="dlg-boundary" class="dialog wide" aria-labelledby="boundary-h">
   <div class="dialog-body">
@@ -549,7 +812,9 @@
   </div>
 </dialog>
 
-<script src="/static/app.js?v=46"></script>
+<script src="/static/launchbar.js?v=6"></script>
+<script src="/static/app.js?v=98"></script>
+<script src="/static/kiosk.js?v=1"></script>
 <script src="/static/house.js?v=20"></script>
 <script>
 // Install as a home-screen app. The worker caches only the shell; /api, /ws and

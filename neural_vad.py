@@ -19,6 +19,15 @@ class NeuralVAD:
         # Silero VAD state: [2, 1, 128] for this model
         self._state = np.zeros((2, 1, 128), dtype=np.float32)
         self._sr = np.array(sample_rate, dtype=np.int64)  # scalar
+
+        # This ONNX model is Silero v5, whose input is the window *plus* the
+        # previous 64 samples at 16 kHz (32 at 8 kHz). Feeding bare 512-sample
+        # windows still runs, but the probability never passes ~0.27, so every
+        # window reads as silence and the wake loop never fires. Measured on a
+        # 5.5 s speech clip: without context max=0.266, 0/173 windows above the
+        # 0.3 threshold; with context max=1.0, 106/173 above it.
+        self._ctx_len = 64 if int(sample_rate) == 16000 else 32
+        self._context = np.zeros(self._ctx_len, dtype=np.float32)
         
         self.model = None
         if not ORT_AVAILABLE:
@@ -109,18 +118,24 @@ class NeuralVAD:
             with self._lock:
                 state = self._state.copy()
                 sr = self._sr
+                context = self._context
                 for w in windows:
+                    # Prepend the carried context, as Silero v5 requires.
+                    window_input = np.concatenate(
+                        [context, w]).reshape(1, -1).astype(np.float32)
                     ort_inputs = {
-                        self.model.get_inputs()[0].name: w.reshape(1, -1).astype(np.float32),
+                        self.model.get_inputs()[0].name: window_input,
                         self.model.get_inputs()[1].name: state.astype(np.float32),
                         self.model.get_inputs()[2].name: sr
                     }
                     outputs = self.model.run(None, ort_inputs)
                     output = outputs[0]
                     state = outputs[1]
+                    context = window_input[0, -self._ctx_len:]
                     if output >= self.threshold:
                         speech_count += 1
                 self._state = state
+                self._context = context
             
             return (speech_count / len(windows)) >= self.ratio if len(windows) > 0 else False
 

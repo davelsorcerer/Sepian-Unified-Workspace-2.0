@@ -46,8 +46,8 @@ DEFAULT_SCORE = 0.5
 # trust below the threshold.
 STABILITY_FRICTION = 0.1
 
-# Stability below this and the context starts to glitch ("000000").
-NOISE_FLOOR = 0.4
+# Stability below this (30%) and the context starts to glitch ("000000").
+NOISE_FLOOR = 0.3
 
 
 def _today():
@@ -80,6 +80,10 @@ class BoundaryLayer:
         # Hook the mood engine's noise injector through; the app binds it
         # to EmotionEngine.apply_stability_noise.
         self.noise_hook = None
+        # Glitch text waiting to be carried into the next mood write.
+        # Below NOISE_FLOOR the injector's output is kept here so the
+        # noise actually reaches the model instead of only being logged.
+        self.pending_context_noise = ""
         # Identity source. Face recognition will fill this in once the
         # Xeon server is back: point it at a callable that takes no
         # arguments and returns a name (or None if nobody is recognized).
@@ -519,7 +523,9 @@ class BoundaryLayer:
         """
         if self.noise_hook is not None:
             try:
-                self.noise_hook(noise)
+                glitched = self.noise_hook(noise)
+                if isinstance(glitched, str) and glitched.strip():
+                    self.pending_context_noise = glitched
                 return
             except Exception as e:
                 print(f"[BOUNDARY] noise hook failed: {e}", flush=True)

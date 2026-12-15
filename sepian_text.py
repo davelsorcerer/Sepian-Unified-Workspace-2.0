@@ -222,8 +222,113 @@ class InternalStreamSplitter:
         return events
 
 
-# Fenced JSON in ```json ... ``` or ``` ... ``` (very common with
-# instruction-tuned models). We accept anything that looks like a tool
+class SpeechStream:
+    """Turn a reply as it streams into sentences that can be spoken now.
+
+    Tool-call blocks are instructions, not words, so they are dropped and an
+    unfinished block is held back rather than read aloud. A sentence is only
+    released once it is actually finished; short ones wait for their
+    neighbour so "Yes." does not become its own clip with a pause either
+    side of it.
+
+        speech = SpeechStream()
+        for sentence in speech.feed(token):   # 0, 1 or more sentences
+            tts.speak(sentence, part=True)
+        for sentence in speech.flush():       # the tail
+            tts.speak(sentence, part=True)
+    """
+
+    MIN_CHARS = 40
+    _TOOL_OPEN = "<tool_call>"
+    _TOOL_CLOSE = "</tool_call>"
+    _SENTENCE_END = re.compile(r"[.!?][\"')\]\u201d]*(?=\s|$)")
+    _PARA_END = re.compile(r"\n\s*\n")
+
+    def __init__(self, min_chars=None):
+        self._buffer = ""
+        self._pending = ""
+        self._inside_tool = False
+        self.min_chars = self.MIN_CHARS if min_chars is None else int(min_chars)
+
+    # ------------------------------------------------------------------
+    def feed(self, text):
+        if text:
+            self._buffer += text
+        return self._drain(final=False)
+
+    def flush(self):
+        return self._drain(final=True)
+
+    # ------------------------------------------------------------------
+    def _drop_tool_blocks(self):
+        """Remove complete <tool_call> blocks; hold everything after an open one."""
+        while True:
+            if self._inside_tool:
+                index = self._buffer.lower().find(self._TOOL_CLOSE)
+                if index < 0:
+                    # Keep only enough of the tail to spot a split close tag.
+                    keep = len(self._TOOL_CLOSE) - 1
+                    if len(self._buffer) > keep:
+                        self._buffer = self._buffer[-keep:]
+                    return
+                self._buffer = self._buffer[index + len(self._TOOL_CLOSE):]
+                self._inside_tool = False
+                continue
+            index = self._buffer.lower().find(self._TOOL_OPEN)
+            if index < 0:
+                return
+            self._buffer = self._buffer[index + len(self._TOOL_OPEN):]
+            self._inside_tool = True
+
+    def _release(self, chunk, sentences, final=False):
+        chunk = chunk.strip()
+        if not chunk:
+            return
+        pending = f"{self._pending} {chunk}".strip() if self._pending else chunk
+        if not final and len(pending) < self.min_chars:
+            self._pending = pending
+            return
+        self._pending = ""
+        sentences.append(pending)
+
+    def _drain(self, final):
+        sentences = []
+        self._drop_tool_blocks()
+        if not self._inside_tool:
+            while True:
+                match = self._SENTENCE_END.search(self._buffer)
+                para = self._PARA_END.search(self._buffer)
+                if para and (not match or para.start() < match.start()):
+                    end = para.start()
+                elif match:
+                    end = match.end()
+                else:
+                    break
+                chunk = self._buffer[:end]
+                self._buffer = self._buffer[end:]
+                if not chunk.strip():
+                    # A blank line sitting at the very start of the buffer
+                    # releases no words and leaves the buffer unchanged, so
+                    # the scan would spin on the same index forever and the
+                    # reply would stop mid-answer.  Drop the separator and
+                    # the indentation behind it, then look again.
+                    self._buffer = self._buffer.lstrip()
+                    if not self._buffer:
+                        break
+                    continue
+                self._release(chunk, sentences)
+            if final:
+                self._release(self._buffer, sentences, final=True)
+                self._buffer = ""
+                if self._pending:
+                    sentences.append(self._pending)
+                    self._pending = ""
+        elif final:
+            self._buffer = ""
+        return sentences
+
+
+# Fenced JSON in ```json ... ``` or ``` ... ``` (very common with# instruction-tuned models). We accept anything that looks like a tool
 # call object inside a fence.
 TOOL_CALL_RE_FENCED = re.compile(
     r"```(?:json)?\s*\n?(.*?)\n?```", re.DOTALL)
@@ -478,12 +583,19 @@ def _strip_tool_calls_from_message(content):
     # behind, and those stale tags taught the model to keep doubling them.
     tag_count = len(re.findall(r"<\s*/?\s*tool_call\s*>", content,
                                re.IGNORECASE))
-    if not tag_count:
-        return content, 0
-    clean, _calls = parse_tool_calls(content)
+    # The parser also understands the text dialect a native chat template
+    # writes (`<|open|>call tool=... command=... args={...}<|close|>`). It
+    # has to run even without a <tool_call> tag: otherwise the malformed
+    # shape stays in history and teaches the model to keep using it.
+    clean, calls = parse_tool_calls(content)
+    clean = re.sub(r"<\|\w+\|>", "", clean)
     clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-    removed = max(1, tag_count // 2)
-    return clean, removed
+    if calls or tag_count:
+        return clean, max(1, len(calls), tag_count // 2)
+    if clean != content.strip():
+        # Special tokens were cleaned away even though no call survived.
+        return clean, 1
+    return content, 0
 
 def _strip_tool_calls_from_messages(messages):
     if not messages:
@@ -504,6 +616,17 @@ def _strip_tool_calls_from_messages(messages):
                 if not clean.strip() and not new_m.get("images"):
                     continue
             out.append(new_m)
+        elif (m.get("role") == "system"
+              and str(m.get("content", "")).startswith("Your previous reply ")):
+            # The app's own retry prompt from an earlier broken tool call.
+            # Kept, it tells every later request that the last action was
+            # invalid -- and the model answers it again.
+            continue
+        elif (m.get("role") == "user"
+              and str(m.get("content", "")).strip().lower()
+              in ("tool was incomplete", "incomplete call")):
+            # Synthetic user turn paired with that retry prompt.
+            continue
         else:
             out.append(m)
     if total_removed:

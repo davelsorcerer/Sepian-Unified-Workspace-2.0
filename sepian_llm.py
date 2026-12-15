@@ -68,6 +68,138 @@ def _models_endpoint(url, server_type):
     return _openai_endpoint(base, "/models")
 
 
+def _thinking_payload(endpoint, options):
+    """Ask a reasoning model not to think before it answers, when we can.
+
+    Nemotron and the other reasoning models on NVIDIA's hosted NIM API  
+    stream their work in `reasoning_content` for thousands of tokens before
+    the first word of the answer. That is the whole wait before Adam speaks,
+    and it made the stream look empty to a parser that only reads `content`.
+    NIM accepts `chat_template_kwargs.enable_thinking = false`, which answers
+    this project's intent (thinking is suppressed anyway) and starts real
+    content in well under a second.
+
+    Only sent to endpoints known to accept it, so a plain OpenAI-compatible
+    server never receives a field it would reject.
+    """
+    options = options if isinstance(options, dict) else {}
+    if not _nim_endpoint(endpoint):
+        return {}
+    wanted = options.get("disable_model_thinking")
+    if wanted is None:
+        # Reasoning is only worth its cost when somebody can see it. When it
+        # is hidden (the default) the model would burn the whole waiting time
+        # thinking words that are then thrown away.
+        wanted = not bool(options.get("show_thinking_to_user", False))
+    if not wanted:
+        return {}
+    return {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def _nim_endpoint(endpoint):
+    """Is this NVIDIA's hosted API, which understands enable_thinking?"""
+    return "integrate.api.nvidia.com" in str(endpoint or "")
+
+
+# Some hosted reasoning models (Nemotron on NVIDIA's NIM API) answer a
+# "use the camera" request with a native function call and *nothing* in
+# `content` when no function definitions are supplied: the text channel
+# stays empty and the turn dies as "stream ended with no content". Give
+# them one generic function, and turn the call back into the text tool
+# call the rest of Sepian already executes.
+NATIVE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "call_plugin",
+        "description": (
+            "Run one Sepian plugin command. Use this to act -- look through "
+            "the camera, take a snapshot, move in the house, turn on a "
+            "light, read or edit a file -- instead of describing the action "
+            "in prose."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tool": {"type": "string",
+                         "description": "Plugin name, e.g. CameraVisionPlugin"},
+                "command": {"type": "string",
+                            "description": "Command, e.g. describe_camera"},
+                "args": {"type": "object",
+                         "description": "Command arguments, may be empty"},
+            },
+            "required": ["tool", "command"],
+        },
+    },
+}
+
+
+def _tools_payload(endpoint, options):
+    """Function definitions for servers that need them, else None.
+
+    Only NVIDIA's hosted API is opted in automatically: its reasoning
+    models are the ones that return an empty answer instead of a text tool
+    call. Everything else keeps the text protocol it already understands;
+    `native_tool_calls` can force or forbid it for any server.
+    """
+    options = options if isinstance(options, dict) else {}
+    wanted = options.get("native_tool_calls")
+    if wanted is None:
+        wanted = _nim_endpoint(endpoint)
+    return [NATIVE_TOOL] if wanted else None
+
+
+def _tool_calls_text(parts):
+    """Native tool-call fragments as Sepian's <tool_call> blocks.
+
+    `parts` maps a call index to {"name": ..., "args": ...}; streaming
+    arrives split across deltas, non-streaming as whole calls, and both
+    end up here.
+    """
+    blocks = []
+    for index in sorted(parts or {}):
+        slot = parts[index] or {}
+        name = str(slot.get("name") or "").strip()
+        raw = str(slot.get("args") or "").strip()
+        try:
+            args = json.loads(raw) if raw else {}
+        except Exception:
+            args = {}
+        if not isinstance(args, dict):
+            args = {}
+        tool = str(args.pop("tool", "") or "").strip()
+        command = str(args.pop("command", "") or "").strip()
+        # Some templates wrap the real parameters one level down:
+        # arguments = {"tool": ..., "command": ..., "args": {...}}.
+        for key in ("args", "arguments"):
+            inner = args.get(key)
+            if isinstance(inner, dict) and len(args) == 1:
+                args = inner
+                break
+        if not tool and "__" in name:
+            tool, _, command = name.partition("__")
+        elif not tool and "." in name:
+            tool, _, command = name.partition(".")
+        if not tool and name and name != "call_plugin":
+            tool = name
+        if not tool or not command:
+            continue
+        call = {"tool": tool, "command": command, "args": args}
+        blocks.append("<tool_call>" + json.dumps(call) + "</tool_call>")
+    return "\n".join(blocks)
+
+
+def _ollama_think(options):
+    """Ask an Ollama thinking model not to think when nobody will see it.
+
+    A local reasoning model otherwise writes hundreds of hidden tokens
+    before its first word -- minutes on Adam's card. Only sent when the
+    caller asks for it, so an ordinary model is never handed the field.
+    """
+    options = options if isinstance(options, dict) else {}
+    if not options.get("disable_model_thinking"):
+        return {}
+    return {"think": False}
+
+
 def non_streaming_request(url, model, server_type, messages, system, timeout, options=None):
     options = options if isinstance(options, dict) else {}
     server_type = str(server_type or "ollama").lower()
@@ -89,6 +221,7 @@ def non_streaming_request(url, model, server_type, messages, system, timeout, op
                 "temperature": float(options.get("temperature", 0.7)),
             }
         }
+        payload.update(_ollama_think(options))
     else:
         payload = {
             "model": model,
@@ -96,6 +229,11 @@ def non_streaming_request(url, model, server_type, messages, system, timeout, op
             "stream": False,
             "temperature": float(options.get("temperature", 0.7)),
         }
+        payload.update(_thinking_payload(endpoint, options))
+        tools = _tools_payload(endpoint, options)
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = options.get("tool_choice", "auto")
 
     if REQUESTS_AVAILABLE:
         r = requests.post(endpoint, json=payload, headers=headers,
@@ -117,7 +255,20 @@ def non_streaming_request(url, model, server_type, messages, system, timeout, op
         return msg.get("content", "") or "", msg.get("thinking", "") or ""
     else:
         choices = data.get("choices") or [{}]
-        return (choices[0].get("message", {}) or {}).get("content", "") or "", ""
+        message = choices[0].get("message", {}) or {}
+        content = message.get("content", "") or ""
+        calls = message.get("tool_calls") or []
+        if calls:
+            parts = {}
+            for index, call in enumerate(calls):
+                function = (call or {}).get("function") or {}
+                parts[index] = {"name": function.get("name") or "",
+                                "args": function.get("arguments") or ""}
+            text = _tool_calls_text(parts)
+            if text:
+                content = (content + "\n" + text) if content else text
+        thinking = message.get("reasoning_content") or ""
+        return content, thinking
 
 def stream_llm_response(url, model, server_type, messages, system, timeout, cancel_event=None, options=None):
     """
@@ -181,6 +332,7 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
                 "temperature": float(options.get("temperature", 0.7)),
             }
         }
+        payload.update(_ollama_think(options))
     else:
         payload = {
             "model": model,
@@ -188,8 +340,16 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
             "stream": True,
             "temperature": float(options.get("temperature", 0.7)),
         }
+        payload.update(_thinking_payload(endpoint, options))
+        tools = _tools_payload(endpoint, options)
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = options.get("tool_choice", "auto")
 
     suppress_thinking = bool(options.get("suppress_thinking", True))
+    # Native function calls arrive split over many deltas; collect them and
+    # turn the finished call back into text for parse_tool_calls.
+    tool_parts = {}
 
     def _parse_line(line):
         line = line.strip()
@@ -224,11 +384,31 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
             choices = chunk.get("choices") or [{}]
             if choices:
                 delta = choices[0].get("delta", {}) or {}
+                # Reasoning models (Nemotron and friends) spend their first
+                # thousands of tokens in reasoning_content. Ignoring that
+                # field made a perfectly good stream look empty, which then
+                # bought a second, full non-streaming request on every turn.
+                thinking = (delta.get("reasoning_content")
+                            or delta.get("reasoning") or "")
+                if thinking and not suppress_thinking:
+                    out.append((thinking, "thinking"))
                 content = delta.get("content", "") or ""
                 if not content:
                     content = choices[0].get("text", "") or ""
                 if content:
                     out.append((content, "content"))
+                for call in delta.get("tool_calls") or []:
+                    try:
+                        index = int((call or {}).get("index") or 0)
+                    except (TypeError, ValueError):
+                        index = 0
+                    slot = tool_parts.setdefault(
+                        index, {"name": "", "args": ""})
+                    function = (call or {}).get("function") or {}
+                    if function.get("name"):
+                        slot["name"] += str(function.get("name"))
+                    if function.get("arguments"):
+                        slot["args"] += str(function.get("arguments"))
         return out
 
     # Timeout strategy
@@ -332,6 +512,17 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
     if cancelled:
         yield None, "cancelled"
         return
+
+    # A native function call carries no text of its own. Turn it into the
+    # <tool_call> block the turn loop runs, so the plugin actually fires
+    # instead of the reply dying as "no content".
+    if tool_parts:
+        text = _tool_calls_text(tool_parts)
+        if text:
+            if accumulated_content.strip():
+                text = "\n" + text
+            accumulated_content += text
+            yield text, "content"
 
     stream_empty = not accumulated_content.strip()
     if (stream_failed or stream_empty) and not cancelled:

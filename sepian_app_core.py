@@ -187,13 +187,21 @@ class AppCore:
             cfg=self.cfg,
             state_provider=lambda: getattr(self.emotion_engine, "state", {}),
             notebook_provider=self._supervisor_notebook,
+            goals_provider=self._supervisor_goals,
             side_conversations_provider=lambda: ambient_journal.recent_entries(
                 getattr(self, "cfg", {}) or {},
                 max_entries=ambient_journal.MAX_CONTEXT_ENTRIES),
             inject=self._supervisor_inject,
             notify=self._supervisor_notify,
-            speak=self._supervisor_speak)
+            speak=self._supervisor_speak,
+            resume=self._supervisor_resume)
         self.supervisor.start()
+
+        # Generation switch. Plugin work runs on worker threads, so only the
+        # flag is touched there; the Supervisor's pause is an event, and the
+        # responsibilities plugin queues its own Tk work.
+        self._generation_lock = threading.Lock()
+        self._generation_active = False
         
         self._pump_ui()
 
@@ -260,12 +268,14 @@ class AppCore:
                     import traceback
                     traceback.print_exc()
 
-        # SelfDevPlugin: enable it only if dev_mode is on, and wire its
-        # approval callback to the main-thread modal.
+        # SelfDevPlugin: enable it when Dev Mode or Game Mode is on, and
+        # wire its approval callback to the main-thread modal. Game Mode
+        # builds games, so it needs the same file and shell tools.
         self._dev_plugin = self.plugin_manager.get_plugin("SelfDevPlugin")
         if self._dev_plugin is not None:
             self._dev_plugin.set_approval_callback(self._dev_approval_request)
-            dev_on = bool(self.cfg.get("dev_mode_enabled", False))
+            dev_on = (bool(self.cfg.get("dev_mode_enabled", False))
+                      or bool(self.cfg.get("game_mode_enabled", False)))
             self._dev_plugin.enabled = dev_on
             if hasattr(self._dev_plugin, "set_config"):
                 paths = self.cfg.get("dev_allowed_paths") or ["/home/davel/Sepian-Unified-Workspace"]
@@ -643,7 +653,22 @@ class AppCore:
                 self.head.start_lip_sync(duration, playback_start_time)
             except Exception as e:
                 print(f"[DEBUG] Lip sync start error: {e}", flush=True)
+        elif event == "reply_end":
+            # The mouth stops when the reply does, not after every sentence.
+            try:
+                self.head.stop_lip_sync()
+            except Exception as e:
+                print(f"[DEBUG] Lip sync stop error: {e}", flush=True)
         elif event == "end":
+            # A sentence ending inside a reply is only a beat, not the end of
+            # speaking: keeping lip-sync alive across it stops the mouth
+            # flickering between sentences.
+            tts = getattr(self, "tts", None)
+            try:
+                if tts is not None and tts.reply_in_progress():
+                    return
+            except Exception:
+                pass
             try:
                 self.head.stop_lip_sync()
             except Exception as e:
@@ -745,6 +770,85 @@ class AppCore:
             print(f"[CONFIG] Save failed: {e}")
 
         except: pass
+
+    # ------------------------------------------------------------------
+    # Generation switch: park the Supervisor and the reminders while the
+    # model box renders, and put them back from Generation over.
+    # ------------------------------------------------------------------
+    @property
+    def generation_active(self) -> bool:
+        with self._generation_lock:
+            return self._generation_active
+
+    def begin_generation(self, kind: str = "image") -> bool:
+        """Pause background model work for the duration of a render.
+
+        A picture or clip can hold the model box's card for many minutes.
+        The Supervisor's whisper tick and the responsibilities reminder both
+        make model calls on that same machine, and a reload mid-render is
+        what pushed earlier video jobs into CUDA out-of-memory. This is a
+        runtime pause only: the saved ``supervisor_enabled`` and plugin
+        enabled values are untouched, so end_generation() restores exactly
+        what was running before.
+        """
+        with self._generation_lock:
+            first = not self._generation_active
+            self._generation_active = True
+        if not first:
+            return False
+        supervisor = getattr(self, "supervisor", None)
+        if supervisor is not None and hasattr(supervisor, "pause_background"):
+            try:
+                supervisor.pause_background(kind)
+            except Exception as exc:
+                print(f"[GENERATION] could not pause Supervisor: {exc}",
+                      flush=True)
+        try:
+            manager = getattr(self, "plugin_manager", None)
+            plugin = (manager.get_plugin("ResponsibilitiesPlugin")
+                      if manager is not None else None)
+            if plugin is not None and hasattr(plugin, "pause_reminders"):
+                plugin.pause_reminders(kind)
+        except Exception as exc:
+            print(f"[GENERATION] could not pause reminders: {exc}", flush=True)
+        print(f"[GENERATION] {kind} started: Supervisor and reminders paused",
+              flush=True)
+        return True
+
+    def end_generation(self) -> bool:
+        """Undo begin_generation(): background model work may run again."""
+        with self._generation_lock:
+            was_active = self._generation_active
+            self._generation_active = False
+        supervisor = getattr(self, "supervisor", None)
+        if supervisor is not None and hasattr(supervisor, "resume_background"):
+            try:
+                supervisor.resume_background()
+            except Exception as exc:
+                print(f"[GENERATION] could not resume Supervisor: {exc}",
+                      flush=True)
+        try:
+            manager = getattr(self, "plugin_manager", None)
+            plugin = (manager.get_plugin("ResponsibilitiesPlugin")
+                      if manager is not None else None)
+            if plugin is not None and hasattr(plugin, "resume_reminders"):
+                plugin.resume_reminders()
+        except Exception as exc:
+            print(f"[GENERATION] could not resume reminders: {exc}", flush=True)
+        if was_active:
+            print("[GENERATION] over: Supervisor and reminders back on",
+                  flush=True)
+        return was_active
+
+    def _generation_over(self) -> dict:
+        """The Generation over button: put background work back on."""
+        resumed = self.end_generation()
+        return {
+            "ok": True,
+            "resumed": bool(resumed),
+            "message": ("Supervisor and reminders back on." if resumed
+                        else "Nothing was paused."),
+        }
 
     # ------------------------------------------------------------------
     # Detector menu (Menu -> Detector): pick what happens when the person
@@ -961,9 +1065,17 @@ class AppCore:
             to_save = _truncate_tool_results_in_messages(
                 _strip_tool_calls_from_messages(base)
             )
-            with open(CHAT_HISTORY_FILE, "w", encoding="utf-8") as f:
-                json.dump(to_save, f, indent=2)
+            self._write_chat_history_file(to_save)
         except: pass
+
+    def _write_chat_history_file(self, messages):
+        """Persist one conversation to CHAT_HISTORY_FILE.
+
+        Web mode overrides this: there the file belongs to the local/main
+        chat, and a remote connection's chat must never overwrite it.
+        """
+        with open(CHAT_HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(messages, f, indent=2)
 
     def _pump_ui(self):
         if self._shutting_down: return
@@ -1020,12 +1132,28 @@ class AppCore:
                 print(f"[HEAD] Animation loop error: {e}", flush=True)
                 self._shutting_down = True
 
-    def _display(self, sender, msg, system=False):
+    def _user_label(self, speaker=None):
+        """What to call the person in the chat.
+
+        A spoken turn is labelled with the name voice ID recognised, so the
+        transcript shows who actually said it instead of a bare "User".
+        Anything unidentifiable (or typed, where there is no voice to
+        recognise) stays "User".
+        """
+        name = ""
+        if isinstance(speaker, dict):
+            name = str(speaker.get("name") or "").strip()
+        return name or "User"
+
+    def _display(self, sender, msg, system=False, from_user=False):
         if self._shutting_down: return
         try:
             self._chat_stream_open = False
             self.chat.configure(state="normal")
-            tag = "system" if system else ("user" if sender == "User" else "ai")
+            # from_user keeps the user colour for a spoken turn labelled
+            # with a recognised name rather than the literal "User".
+            tag = "system" if system else (
+                "user" if (from_user or sender == "User") else "ai")
             stamp = chat_time.format_display()
             self.chat.insert("end", f"[{stamp}] [{sender}] {msg}\n\n", tag)
             self.chat.configure(state="disabled")
@@ -1262,6 +1390,13 @@ class AppCore:
             vc = self.plugin_manager.get_plugin("VirtualCamPlugin")
             if vc is not None and hasattr(vc, "shutdown"):
                 vc.shutdown()
+        except Exception:
+            pass
+        # The desktop body is a separate window: close it with the app.
+        try:
+            if getattr(self, "desktop_avatar", None) is not None:
+                self.desktop_avatar.close()
+                self.desktop_avatar = None
         except Exception:
             pass
         self.cancel_event.set()

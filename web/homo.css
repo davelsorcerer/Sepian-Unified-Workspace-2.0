@@ -1133,3 +1133,16 @@ a.chip-btn {
     animation-iteration-count: 1 !important;
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Real-browser mode                                                   */
+/* ------------------------------------------------------------------ */
+
+/* In real-browser mode the browser engine draws the tabs and the navigation
+   buttons, so the shell keeps only its address bar and the HoMo start page. */
+body.real-mode .tabs-wrap,
+body.real-mode .nav-buttons,
+body.real-mode #progress,
+body.real-mode .viewport { display: none; }
+body.real-mode .nav-row { padding-inline: 12px; }
+body.real-mode .address-form { flex: 1 1 auto; }

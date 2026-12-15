@@ -48,6 +48,12 @@ class AppUI:
         m.add_command(label="Test Mic (3s)", command=self._test_mic)
         m.add_command(label="Settings", command=self._show_settings)
         m.add_command(label="Identity & Boundary", command=self._show_boundary)
+        # Desktop mode: his body alone on the desktop, on a clear background.
+        self._desktop_var = tk.BooleanVar(
+            value=bool(self.cfg.get("desktop_mode", False)))
+        m.add_checkbutton(
+            label="Desktop mode  (body only, clear background)",
+            variable=self._desktop_var, command=self._toggle_desktop_mode)
         # Supervisor settings live in their own menu: they are all the
         # same kind of thing (how often, and how readily, Adam speaks
         # first) and the Menu above is already long.
@@ -69,6 +75,12 @@ class AppUI:
         # stays in the Settings dialog — only the toggles live here.
         self._var_qs_dev = tk.BooleanVar(value=bool(self.cfg.get("dev_mode_enabled", False)))
         qs.add_checkbutton(label="Dev Mode", variable=self._var_qs_dev, command=self._toggle_dev_mode_quick)
+        # Game Mode uses the same tools, with a prompt that makes Adam
+        # plan, build, test and fix a complete game.
+        self._var_qs_game = tk.BooleanVar(value=bool(self.cfg.get("game_mode_enabled", False)))
+        qs.add_checkbutton(label="Game Mode  (build and test games)",
+                           variable=self._var_qs_game,
+                           command=self._toggle_game_mode_quick)
         qs.add_separator()
         qs.add_command(label="Save All Settings", command=self._save_settings_quick)
         # Terminal chat: while enabled, chat lines beginning with "T>"
@@ -156,6 +168,10 @@ class AppUI:
         self.head_canvas = tk.Canvas(self.left_panel, width=400, height=450, bg=self.bg, highlightthickness=0)
         self.head_canvas.pack(pady=(5, 5))
         self.head = VisualHead(self.head_canvas, cfg=self.cfg)
+        # The desktop body is a second window driven by this same head.
+        self.desktop_avatar = None
+        if self._desktop_var.get():
+            self.master.after(1200, self._start_desktop_avatar)
         self.status_label = tk.Label(self.left_panel, text="Status: Ready", fg=self.user_col, bg=self.bg, font=("Segoe UI", 10, "bold"))
         self.status_label.pack(pady=(0, 5), fill="x")
         self.right_panel = tk.Frame(self.main_pane, bg=self.bg)
@@ -277,6 +293,7 @@ class AppUI:
                 ("arousal", "Arousal (Energy)"),
                 ("curiosity", "Curiosity (Explore)"),
                 ("trust", "Trust (Openness)"),
+                ("love", "Love (Affection)"),
             ]
             
             for key, label_text in emotions:
@@ -301,6 +318,7 @@ class AppUI:
                 ("arousal", "Arousal (Energy)"),
                 ("curiosity", "Curiosity (Explore)"),
                 ("trust", "Trust (Openness)"),
+                ("love", "Love (Affection)"),
             ]
             
             for key, label_text in emotions:
@@ -848,12 +866,9 @@ class AppUI:
                 "/home/davel/Sepian-Unified-Workspace"]
             self.cfg["dev_chat_fallback_enabled"] = bool(
                 self._var_dev_chat_fallback.get())
-            # Apply live
-            if self._dev_plugin is not None:
-                self._dev_plugin.enabled = bool(self.cfg["dev_mode_enabled"])
-                if hasattr(self._dev_plugin, "set_config"):
-                    self._dev_plugin.set_config(
-                        {"allowed_paths": self.cfg["dev_allowed_paths"]})
+            # Apply live. Game Mode uses the same plugin, so either mode
+            # keeps the tools enabled.
+            self._apply_dev_plugin_state()
             self._save_config()
             self.server_url = self.cfg["server_url"]
             self.model_name = self.cfg["model"]
@@ -1186,24 +1201,74 @@ class AppUI:
         """
         val = bool(self._var_qs_dev.get())
         self.cfg["dev_mode_enabled"] = val
-        try:
-            if self._dev_plugin is not None:
-                self._dev_plugin.enabled = val
-                if hasattr(self._dev_plugin, "set_config"):
-                    self._dev_plugin.set_config(
-                        {"allowed_paths": self.cfg.get("dev_allowed_paths")
-                                          or ["/home/davel/Sepian-Unified-Workspace"]})
-        except Exception as e:
-            print(f"[Sepian] _toggle_dev_mode_quick apply error: {e}",
-                  flush=True)
+        # Game Mode may still need the same tools.
+        self._apply_dev_plugin_state()
         self._rebuild_dev_workflow_prompt()
         self._save_config()
         self._refresh_dev_mode_button()   # no-op now, guarded
         self._say(f"Dev Mode {'enabled' if val else 'disabled'}.")
 
+    def _toggle_game_mode_quick(self, value=None):
+        """Quick Settings -> Game Mode, and the /game chat command.
+
+        Game Mode uses the same SelfDevPlugin and shell tools as Dev Mode,
+        with a prompt that makes Adam plan, build, test and fix a complete
+        game. Every write and command still opens the approval dialog.
+        """
+        if value is None:
+            value = bool(self._var_qs_game.get())
+        value = bool(value)
+        self.cfg["game_mode_enabled"] = value
+        try:
+            self._var_qs_game.set(value)
+        except Exception:
+            pass
+        self._apply_dev_plugin_state()
+        self._rebuild_system_prompt()
+        self._save_config()
+        self._refresh_dev_mode_button()   # no-op now, guarded
+        if value:
+            self._say("Game Mode on. I will plan, build, test and fix a "
+                      "complete game. Every edit and command still needs "
+                      "your approval.")
+        else:
+            self._say("Game Mode off.")
+
     def _save_settings_quick(self):
         self._save_config()
         self._say("Settings saved.")
+
+    # ---- desktop mode ------------------------------------------------ #
+    def _toggle_desktop_mode(self):
+        """Show or hide the body-only window on the desktop."""
+        if self.desktop_avatar is not None:
+            self._stop_desktop_avatar()
+        else:
+            self._start_desktop_avatar()
+
+    def _start_desktop_avatar(self):
+        if self.desktop_avatar is not None:
+            return
+        try:
+            from desktop_avatar import DesktopAvatar
+            self.desktop_avatar = DesktopAvatar(
+                self.master, self.cfg, self.head)
+        except Exception as exc:
+            self.desktop_avatar = None
+            self._desktop_var.set(False)
+            print(f"[DESKTOP] avatar failed: {exc}", flush=True)
+            return
+        self._desktop_var.set(True)
+        self.cfg["desktop_mode"] = True
+        self._save_config()
+
+    def _stop_desktop_avatar(self):
+        avatar, self.desktop_avatar = self.desktop_avatar, None
+        if avatar is not None:
+            avatar.close()
+        self._desktop_var.set(False)
+        self.cfg["desktop_mode"] = False
+        self._save_config()
 
     def _on_ctrl_v(self, event=None):
         if not PIL_AVAILABLE:

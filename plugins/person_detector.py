@@ -47,6 +47,20 @@ SIGNAL_FILE = os.environ.get(
     "/home/davel/Sepian-Unified-Workspace/sepian_person_signal",
 )
 FACE_DIR = os.environ.get("SEPIAN_FACE_DIR", DEFAULT_FACE_DIR)
+
+# The detector owns the camera, so it publishes what it sees here: the HoMo
+# preview screen shows this file instead of trying to open the camera itself.
+try:
+    from plugins import hand_session
+except ImportError:                                   # run from plugins/
+    import hand_session
+
+PREVIEW_FILE = os.environ.get(
+    "SEPIAN_PREVIEW_FILE",
+    "/home/davel/Sepian-Unified-Workspace/sepian_camera_preview.png",
+)
+PREVIEW_MIN_INTERVAL = 0.3   # seconds between preview writes
+PREVIEW_WIDTH = 480          # downscaled so the file stays small and quick
 try:
     FACE_THRESHOLD = float(
         os.environ.get("SEPIAN_FACE_THRESHOLD", DEFAULT_THRESHOLD)
@@ -64,8 +78,13 @@ except ValueError:
 CAM_INDEX = (int(os.environ["SEPIAN_CAM_INDEX"])
              if os.environ.get("SEPIAN_CAM_INDEX") else 2)
 
-# Try the real UVC stream first, then other nodes as fallbacks.
-CAM_INDEX_FALLBACKS = [2, 0, 3, 1]
+# This camera's own nodes only (3 is the C920's second node), then spare
+# cameras. Nodes 0/1 belong to the other webcam, which camera vision uses:
+# a fallback that grabbed it would leave vision permanently blind.
+CAM_INDEX_FALLBACKS = [
+    int(part) for part in os.environ.get("SEPIAN_CAM_FALLBACKS", "3,4,5").split(",")
+    if part.strip().isdigit()
+]
 
 # Detection parameters. The first pass is conservative; if it misses, the
 # relaxed pass runs on contrast-enhanced copies of the same frame. On this
@@ -97,8 +116,9 @@ GAZE_MIDDLERIGHT_THRESHOLD = 0.6
 GAZE_RIGHT_THRESHOLD = 0.8
 
 
-def write_signal(face_center_x, frame_width, name=None, confidence=None):
-    """Publish presence, gaze, and recognized identity atomically."""
+def write_signal(face_center_x, frame_width, name=None, confidence=None,
+                 hand=None):
+    """Publish presence, gaze, recognized identity and the hand point."""
     normalized_x = face_center_x / max(frame_width, 1)
     if normalized_x < GAZE_LEFT_THRESHOLD:
         gaze = "left"
@@ -129,6 +149,9 @@ def write_signal(face_center_x, frame_width, name=None, confidence=None):
         "name": clean_name,
         "confidence": clean_conf,
         "recognizer": "lbph",
+        # Where the hand is, normalised, so the hand pointer can follow it
+        # without opening the camera a second time.
+        "hand": hand,
     }
     directory = os.path.dirname(SIGNAL_FILE) or "."
     try:
@@ -182,6 +205,27 @@ def load_haar_cascade():
         "ERROR: no usable haarcascade_frontalface_default found; tried:\n  "
         + "\n  ".join(candidates) + "\n")
     sys.exit(1)
+
+
+def _show_preview(title, image) -> bool:
+    """Draw the debug window only when OpenCV has a GUI backend.
+
+    The project venv ships opencv-python-headless (no GTK/Qt), and the
+    detector runs as a background service here, so the window is optional
+    instead of a hard crash on imshow.
+    """
+    try:
+        cv2.imshow(title, image)
+        return True
+    except cv2.error:
+        return False
+
+
+def _close_previews() -> None:
+    try:
+        cv2.destroyAllWindows()
+    except cv2.error:
+        pass
 
 
 def _detect_faces(face_cascade, gray):
@@ -391,6 +435,193 @@ def _configure_camera(cap):
           f"({fourcc_text or 'unknown'} format)")
 
 
+def _hand_point(frame):
+    """The pointing hand in this frame, for the hand pointer.
+
+    Called from the detector's own loop: it already owns the camera, so the
+    pointer never has to open it (the webcams refuse a second reader).
+    """
+    try:
+        import numpy as _np
+        try:
+            from plugins.hand_mouse import hand_point as _find
+        except ImportError:
+            from hand_mouse import hand_point as _find
+        point, gesture, _fingers = _find(frame, cv2, _np)
+    except Exception:                             # never break the detector
+        return None
+    if point is None or gesture is None:
+        return None
+    return {"x": round(point[0], 4), "y": round(point[1], 4),
+            "gesture": gesture}
+
+
+# ----------------------------------------------------------------------
+# Hand-off to the hand mouse
+# ----------------------------------------------------------------------
+# Which camera the detector is holding, so a session can name it.
+_CURRENT_CAMERA_INDEX = [None]
+
+
+def _open_camera_any():
+    """The detector's own camera, or the other webcam when that one is dead.
+
+    A UVC camera can stop accepting opens after an unplug or a stuck stream;
+    exiting the detector leaves the whole hand-mouse chain blind, so fall back
+    to the other camera's node rather than giving up.
+    """
+    cap, index, backend = open_camera(CAM_INDEX)
+    if cap is not None:
+        _CURRENT_CAMERA_INDEX[0] = index
+        return cap, index, backend
+    for spare in (0, 1):
+        if spare in CAM_INDEX_FALLBACKS:
+            continue
+        cap, index, backend = open_camera(spare)
+        if cap is not None:
+            _CURRENT_CAMERA_INDEX[0] = index
+            print(f"[CAMERA] own camera unavailable; using index {index} "
+                  f"({backend})", flush=True)
+            return cap, index, backend
+    return None, None, None
+
+
+def _stand_down(session) -> None:
+    """Wait out a hand-mouse session with the camera released.
+
+    Ends early when the pointer is not running: standing blind for five
+    minutes with nothing using the camera would be worse than useless.
+    """
+    until = float(session["until"])
+    while time.time() < until:
+        if hand_session.read_session() is None:
+            return
+        if hand_session.pointer_pid() is None:
+            hand_session.end_session()
+            print("[HANDOFF] no hand mouse running; taking the camera back",
+                  flush=True)
+            return
+        if time.time() - float(session["started"]) > 40:
+            # The pointer publishes the signal several times a second once it
+            # has the camera, but opening a UVC camera can take several
+            # seconds, so allow a generous grace period before calling it
+            # wedged.
+            try:
+                fresh = time.time() - os.path.getmtime(SIGNAL_FILE) < 30
+            except OSError:
+                fresh = False
+            if not fresh:
+                hand_session.end_session()
+                print("[HANDOFF] the hand mouse went silent; taking the "
+                      "camera back", flush=True)
+                return
+        time.sleep(0.5)
+
+
+def _take_camera_back(timeout: float = 15.0):
+    """Reopen the camera once the pointer has let go of it."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        cap, index, backend = _open_camera_any()
+        if cap is not None:
+            _CURRENT_CAMERA_INDEX[0] = index
+            print(f"[HANDOFF] camera back on index {index} ({backend})",
+                  flush=True)
+            for _ in range(5):
+                cap.read()
+            return cap
+        time.sleep(0.5)
+    print("[HANDOFF] the camera did not come back", flush=True)
+    return None
+
+
+def _recognise_once(cap, face_cascade, registry, wait: float = 8.0):
+    """Look for a recognised face for a few seconds; None when there is none."""
+    deadline = time.time() + wait
+    registry.refresh_if_changed()
+    while time.time() < deadline:
+        ret, frame = cap.read()
+        if not ret:
+            time.sleep(0.05)
+            continue
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = _detect_faces(face_cascade, gray)
+        if faces:
+            largest = max(faces, key=lambda face: face[2] * face[3])
+            name, _confidence = registry.recognize(_crop_face(gray, largest))
+            if name:
+                return name
+        time.sleep(0.05)
+    return None
+
+
+def _hand_off(cap, face_cascade, registry, name):
+    """Give the camera to the hand mouse, then check back to keep it going.
+
+    Returns the camera for the normal detection loop, or None if it could not
+    be reopened.
+    """
+    while True:
+        session = hand_session.start_session(
+            name, camera=_CURRENT_CAMERA_INDEX[0])
+        seconds = int(session["until"] - session["started"])
+        print(f"[HANDOFF] hand mouse has the camera for {seconds}s "
+              f"({name})", flush=True)
+        cap.release()
+        _stand_down(session)
+        cap = _take_camera_back()
+        if cap is None:
+            return None
+        again = _recognise_once(cap, face_cascade, registry)
+        if again is None:
+            hand_session.end_session()
+            print("[HANDOFF] nobody recognised; hand mouse is off", flush=True)
+            return cap
+        name = again
+        print(f"[HANDOFF] still {again}; keeping the hand mouse", flush=True)
+
+
+def _draw_hand(display, hand):
+    """Mark the hand point the mouse is following."""
+    if not hand:
+        return
+    height, width = display.shape[:2]
+    x = int(hand["x"] * width)
+    y = int(hand["y"] * height)
+    cv2.drawMarker(display, (x, y), (255, 0, 255), cv2.MARKER_CROSS, 18, 2)
+    cv2.putText(display, hand.get("gesture") or "hand", (x + 12, max(16, y - 10)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 1, cv2.LINE_AA)
+
+
+_last_preview_at = 0.0
+
+
+def _publish_preview(display):
+    """Write a downscaled PNG of the annotated frame for the HoMo screen.
+
+    Throttled by time rather than frame count: the detector runs at about
+    one frame a second here, so every frame is worth showing.
+    """
+    global _last_preview_at
+    now = time.time()
+    if now - _last_preview_at < PREVIEW_MIN_INTERVAL:
+        return
+    _last_preview_at = now
+    try:
+        height, width = display.shape[:2]
+        if width > PREVIEW_WIDTH:
+            scale = PREVIEW_WIDTH / float(width)
+            shown = cv2.resize(display, (PREVIEW_WIDTH, int(height * scale)))
+        else:
+            shown = display
+        temporary = PREVIEW_FILE + ".tmp.png"
+        if not cv2.imwrite(temporary, shown):
+            return
+        os.replace(temporary, PREVIEW_FILE)
+    except Exception:                       # a preview must never stop the detector
+        pass
+
+
 def _draw_face(display, box, name=None, confidence=None):
     x, y, w, h = box
     if name:
@@ -411,7 +642,16 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
     face_cascade = load_haar_cascade()
     print("Haar cascade loaded ✓")
 
-    cap, opened_index, opened_backend = open_camera(cam_index)
+    # A hand session may already be running (started by an earlier detector,
+    # or by another Sepian). Wait for it rather than fighting over the camera.
+    waiting_for = hand_session.read_session()
+    if waiting_for is not None:
+        name = waiting_for.get("name") or "someone"
+        print(f"[HANDOFF] a hand session for {name} is running; waiting",
+              flush=True)
+        _stand_down(waiting_for)
+
+    cap, opened_index, opened_backend = _open_camera_any()
     if cap is None:
         return 1
     print(f"Camera opened and reads frames OK on index {opened_index} "
@@ -441,6 +681,19 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
 
     try:
         while True:
+            # A session can open while we are detecting (another instance, or
+            # a fresh one): the pointer owns the camera then, so step aside.
+            session = hand_session.read_session()
+            if session is not None:
+                print("[HANDOFF] hand session opened; releasing the camera",
+                      flush=True)
+                cap.release()
+                _stand_down(session)
+                cap = _take_camera_back()
+                if cap is None:
+                    return 0
+                continue
+
             ret, frame = cap.read()
             if not ret:
                 time.sleep(0.01)
@@ -449,6 +702,8 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             faces = _detect_faces(face_cascade, gray)
             display = frame.copy()
+            # One hand reading per frame, shared by the signal and the preview.
+            hand = _hand_point(frame)
 
             if len(faces) > 0:
                 pos_run += 1
@@ -472,14 +727,30 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
                 name, confidence = _stable_identity(identity_history)
                 _draw_face(display, largest_face, name, confidence)
 
+                if name and hand_session.read_session() is None:
+                    # A session may have finished while we were looking at
+                    # this frame; only start one when there is still nobody
+                    # pointing.
+                    cap = _hand_off(cap, face_cascade, registry, name)
+                    if cap is None:
+                        return 0
+                    present = False
+                    pos_run = 0
+                    neg_run = 0
+                    face_center_history.clear()
+                    identity_history.clear()
+                    continue
+
                 if present:
                     write_signal(smoothed_face_x, frame.shape[1],
-                                 name=name, confidence=confidence)
+                                 name=name, confidence=confidence,
+                                 hand=hand)
                 elif pos_run >= DEBOUNCE_FRAMES:
                     present = True
                     pos_run = 0
                     write_signal(smoothed_face_x, frame.shape[1],
-                                 name=name, confidence=confidence)
+                                 name=name, confidence=confidence,
+                                 hand=hand)
                     who = name if name else "unknown face"
                     print(f"🔔 PERSON DETECTED ({who}) → Signal sent", flush=True)
             else:
@@ -509,10 +780,11 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
                         (10, display.shape[0] - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5,
                         (255, 255, 255), 1, cv2.LINE_AA)
-            cv2.imshow("Sepian Face Recognizer (Press Q to quit)", display)
-
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
+            _draw_hand(display, hand)
+            _publish_preview(display)
+            if _show_preview("Sepian Face Recognizer (Press Q to quit)", display):
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
             time.sleep(0.01)
 
     except KeyboardInterrupt:
@@ -520,7 +792,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
     finally:
         print("Releasing camera and cleaning up …")
         cap.release()
-        cv2.destroyAllWindows()
+        _close_previews()
         if os.path.exists(SIGNAL_FILE):
             try:
                 os.remove(SIGNAL_FILE)
@@ -607,15 +879,15 @@ def enroll_face(name, samples=20, face_dir=FACE_DIR, cam_index=CAM_INDEX,
                         (10, display.shape[0] - 12),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6,
                         (255, 255, 255), 1, cv2.LINE_AA)
-            cv2.imshow("Sepian Face Enrollment (Press Q to cancel)", display)
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                break
+            if _show_preview("Sepian Face Enrollment (Press Q to cancel)", display):
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
             time.sleep(0.01)
     except KeyboardInterrupt:
         print("\nEnrollment cancelled.")
     finally:
         cap.release()
-        cv2.destroyAllWindows()
+        _close_previews()
 
     if captured:
         print(f"Enrolled {captured} sample(s) for '{person}' in {person_dir}")

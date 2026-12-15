@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070d">
+<title>Tape Measure — download</title>
+<link rel="icon" href="/static/icons/icon-192.png">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #07070d;
+    --edge: #1b1d27;
+    --text: #e9e6ef;
+    --muted: #9494a5;
+    --amber: #ffc400;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  }
+  .page {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 0 20px 64px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 0 8px;
+  }
+  .back {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    padding: 6px 12px;
+  }
+  .back:hover { color: var(--text); border-color: #33374a; }
+  .tag {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--amber);
+  }
+  h1 {
+    margin: 18px 0 6px;
+    font-size: clamp(30px, 7vw, 44px);
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+  }
+  .lede {
+    margin: 0 0 26px;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  .download {
+    display: block;
+    padding: 20px 22px;
+    border-radius: 16px;
+    background: var(--amber);
+    color: #14100a;
+    text-decoration: none;
+    box-shadow: 0 12px 30px rgba(255, 196, 0, 0.16);
+  }
+  .download:hover { background: #ffd23a; }
+  .download:active { transform: translateY(1px); }
+  .download-title {
+    display: block;
+    font-size: 20px;
+    font-weight: 800;
+  }
+  .download-sub {
+    display: block;
+    margin-top: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.75;
+  }
+  .note {
+    margin: 12px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h2 {
+    margin: 38px 0 10px;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  ol, ul { margin: 0; padding-left: 22px; }
+  li { margin: 8px 0; }
+  b { color: var(--amber); font-weight: 700; }
+  .rule {
+    margin: 38px 0 0;
+    padding-top: 18px;
+    border-top: 1px solid var(--edge);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .rule p { margin: 4px 0; }
+  a.plain { color: var(--text); }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="top">
+    <a class="back" href="/">Sepian</a>
+    <span class="tag">Android</span>
+  </div>
+
+  <h1>Tape Measure</h1>
+  <p class="lede">An app that turns your phone into a ruler. Measure small things on the
+    screen, or measure big things from a photo.</p>
+
+  <a class="download" href="/static/tape-measure.apk" download="tape-measure.apk">
+    <span class="download-title">Download the app</span>
+    <span class="download-sub">tape-measure.apk · 49 KB · Android 5.0 and newer</span>
+  </a>
+  <p class="note">Open the file on your phone to install it. Android asks you to allow
+    installs from your browser the first time.</p>
+
+  <h2>How it measures</h2>
+  <ul>
+    <li><b>On the screen.</b> The top of the screen is a ruler with millimetre marks.
+      Drag the two round handles over the thing. It shows the length in cm and in
+      inches.</li>
+    <li><b>From a photo.</b> Take a photo of the thing with a bank card next to it. Tap
+      the two ends of the card, then tap the two ends of the thing. The app works out
+      the length.</li>
+  </ul>
+
+  <h2>Set the true size first</h2>
+  <p>Every screen is a little different, so the app does not know how big its own
+    pixels are until you tell it. Tap <b>Calibrate</b>, put a bank card flat on the
+    glass and line its short edge up with the yellow bar. Then tap <b>Save</b>.</p>
+  <p>You only do this once. Without it the ruler can be off by a few per cent.</p>
+
+  <h2>What it cannot do</h2>
+  <ul>
+    <li>The screen ruler stops at the size of your screen. Use a tape for longer
+      things.</li>
+    <li>The photo mode needs the card and the thing at the same distance from the
+      camera, and flat to it. A photo taken at an angle gives a wrong number.</li>
+  </ul>
+
+  <div class="rule">
+    <p>Version 1.0 · Android 5.0 and newer · no ads, no network use, no permissions but
+      the camera</p>
+    <p>Signed with a test key, so it is for your own phone, not for the Play Store.</p>
+  </div>
+</main>
+</body>
+</html>

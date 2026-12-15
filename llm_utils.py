@@ -286,6 +286,55 @@ TOOL_CALL_RE = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
 # characters before parsing so the call is still executable.
 _INVISIBLE_TAG_CHARS = str.maketrans("", "", "\u200b\u200c\u200d\ufeff")
 
+# Some chat templates write a tool call as text instead of JSON in a tag:
+#   <|open|>call tool="SelfDevPlugin" command="read_file" args={"path": ...}
+# Nemotron does this. The parser used to drop it, the app told the model its
+# call was malformed, and it answered in the same dialect forever.
+_OPEN_CLOSE_TAG_RE = re.compile(r"<\|(?:open|close)\|>")
+# Special tokens leak into text when a chat template writes a native tool
+# call (`<|sep|>`, `<|open|>`, `<|close|>`, ...). They are never prose.
+_SPECIAL_TOKEN_RE = re.compile(r"<\|\w+\|>")
+# What is left when only the token names survive: "argument<|sep|>call...".
+_TOKEN_DEBRIS_RE = re.compile(
+    r"^(?:argument|call|tools?|message|tool_call|assistant|user|system|"
+    r"function|json)+$", re.IGNORECASE)
+_CALL_DIALECT_RE = re.compile(
+    r"(?:<\|open\|>\s*)?call\s+tool\s*=\s*[\"']?([A-Za-z_][\w.]*)[\"']?\s*,?\s*"
+    r"command\s*=\s*[\"']?([A-Za-z_]\w*)[\"']?\s*,?\s*args\s*=\s*",
+    re.IGNORECASE)
+# Native XML function-call dialect from the Nemotron chat template:
+#   <function=SelfDevPlugin.read_file>
+#   <parameter=path>
+#   /abs/path
+#   </parameter>
+#   </function>
+# Several of these can appear in one reply. The parser used to speak them
+# aloud as prose, then call the turn incomplete, and the model re-sent the
+# identical block.
+_FUNCTION_CALL_RE = re.compile(
+    r"<\s*function\s*=\s*[\"']?([A-Za-z_][\w.\-]*)[\"']?\s*>(.*?)"
+    r"(<\s*/\s*function\s*>|(?=<\s*function\s*=)|\Z)",
+    re.DOTALL | re.IGNORECASE)
+_PARAMETER_RE = re.compile(
+    r"<\s*parameter\s*(?:=\s*|name\s*=\s*)?[\"']?([A-Za-z_][\w.\-]*)[\"']?\s*>"
+    r"(.*?)<\s*/\s*parameter\s*>",
+    re.DOTALL | re.IGNORECASE)
+
+
+def _coerce_scalar(value):
+    """Turn XML parameter text into the closest JSON scalar."""
+    if value == "":
+        return value
+    low = value.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    if low == "null":
+        return None
+    try:
+        return json.loads(value)
+    except Exception:
+        return value
+
 def _looks_like_tool_call_obj(obj):
     """Check if a JSON object has the structure of a tool call."""
     if not isinstance(obj, dict):
@@ -518,12 +567,71 @@ def parse_tool_calls(text):
         if last_end is not None:
             removal_spans.append((opening.start(), last_end))
 
+    # 1b. The text dialect: `call tool=... command=... args={...}`, with or
+    # without the <|open|>/<|close|> markers. The arguments are a real JSON
+    # object; without one the call is genuinely incomplete and is left in
+    # the text so the app can say so.
+    #
+    # Scanned on the ORIGINAL text: the model frequently wraps this dialect
+    # inside a literal <tool_call> tag, and the wrapper spans are removed
+    # below. Scanning the cleaned text would throw the call away with the
+    # wrapper -- which is exactly how a live turn ended up in the
+    # "incomplete tool call" retry loop.
+    seen_calls = set()
+    for match in _CALL_DIALECT_RE.finditer(text):
+        candidates = _find_balanced_json_objects(text[match.end():])
+        if not candidates:
+            continue
+        _obj_start, obj_end, obj_text = candidates[0]
+        try:
+            args = json.loads(obj_text)
+        except Exception:
+            continue
+        if not isinstance(args, dict):
+            continue
+        key = (match.group(1), match.group(2), obj_text)
+        if key in seen_calls:
+            continue
+        seen_calls.add(key)
+        end = match.end() + obj_end
+        close = re.match(r"\s*<\|close\|>", text[end:])
+        if close:
+            end += close.end()
+        calls.append({"plugin": match.group(1),
+                      "command": match.group(2), "args": args})
+        removal_spans.append((match.start(), end))
+
+    # 1c. XML function/parameter dialect: `<function=Plugin.command>` with
+    # `<parameter=name>value</parameter>` children. Each block is one call.
+    for match in _FUNCTION_CALL_RE.finditer(text):
+        target = match.group(1)
+        plugin, _, command = target.rpartition(".")
+        if not command:
+            plugin, command = "", target
+        args = {}
+        for pm in _PARAMETER_RE.finditer(match.group(2)):
+            args[pm.group(1)] = _coerce_scalar(pm.group(2).strip())
+        # An unclosed block with no parameters is not a call; leaving it in
+        # the text is safer than deleting the prose that follows it.
+        if not args and not match.group(3).strip():
+            continue
+        key = (plugin, command,
+               json.dumps(args, sort_keys=True, default=str))
+        if key in seen_calls:
+            continue
+        seen_calls.add(key)
+        calls.append({"plugin": plugin, "command": command, "args": args})
+        removal_spans.append((match.start(), match.end()))
+
     # Remove every recognised wrapper, then drop any leftover tag tokens
     # (a bare `<tool_call>` must never reach TTS or chat history).
     clean_text = text
     for start, end in reversed(_merge_spans(removal_spans)):
         clean_text = clean_text[:start] + clean_text[end:]
     clean_text = _TOOL_CALL_TAG_RE.sub("", clean_text)
+    clean_text = _SPECIAL_TOKEN_RE.sub("", clean_text)
+    if _TOKEN_DEBRIS_RE.match(re.sub(r"\s+", "", clean_text)):
+        clean_text = ""
 
     # 2. Fenced JSON blocks (```json ... ```)
     fenced_re = re.compile(r"```(?:json)?\s*(.*?)\s*```", re.DOTALL)

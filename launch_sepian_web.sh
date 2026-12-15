@@ -48,58 +48,6 @@ show_warning() {
   fi
 }
 
-ensure_gmail_password() {
-  if [ -s "$GMAIL_PASSWORD_FILE" ] && [ -r "$GMAIL_PASSWORD_FILE" ]; then
-    local existing
-    existing="$(tr -d '[:space:]' < "$GMAIL_PASSWORD_FILE" 2>/dev/null || true)"
-    if [ "${#existing}" -eq 16 ]; then
-      chmod 600 "$GMAIL_PASSWORD_FILE" 2>/dev/null || true
-      return 0
-    fi
-    # Gmail is only the optional "email me the link" convenience. Never
-    # block a launch on a stale or invalid password: the dialog used to stay
-    # open for hours and held launch_web.lock, so later clicks were ignored.
-    log "stored Gmail password is not a 16-character App Password; skipping email link"
-    return 1
-  fi
-  if ! command -v zenity >/dev/null 2>&1; then
-    log "Gmail App Password missing and zenity unavailable"
-    return 1
-  fi
-  local pass
-  pass="$(timeout 90 zenity --password --title="Sepian Gmail" \
-    --text="Sepian can email the new web link to ${GMAIL_ADDRESS}.
-
-Create a Gmail App Password (2-Step Verification required):
-https://myaccount.google.com/apppasswords
-
-Paste it here. It is stored only in:
-~/sepian_server_mount/gmail_app_password" 2>/dev/null)" || return 1
-  pass="${pass%$'\r'}"
-  [ -n "$pass" ] || return 1
-  mkdir -p "$(dirname "$GMAIL_PASSWORD_FILE")" || return 1
-  ( umask 077; printf '%s\n' "$pass" > "$GMAIL_PASSWORD_FILE" ) || return 1
-  chmod 600 "$GMAIL_PASSWORD_FILE" 2>/dev/null || true
-  log "saved Gmail App Password"
-  return 0
-}
-
-send_link_email() {
-  local page="$1"
-  local out rc msg
-  out="$(printf '%s\n' "$page" | timeout 45 ./venv/bin/python -m plugins.gmail_plugin --url-stdin 2>&1)"
-  rc=$?
-  if [ "$rc" -eq 0 ]; then
-    log "emailed web link to ${GMAIL_ADDRESS}"
-    return 0
-  fi
-  log "Gmail send failed (exit $rc)"
-  msg="$(printf '%s\n' "$out" | tail -n 1 | sed -E 's#https?://[^ ]+#[link]#g')"
-  show_warning "Sepian opened, but Gmail could not send the link.
-${msg:-See logs/launch_web.log.}"
-  return 1
-}
-
 wait_for_local_web() {
   log "web not ready yet; waiting up to 60s"
   local deadline=$((SECONDS + 60))
@@ -126,7 +74,7 @@ fi
 
 if command -v zenity >/dev/null 2>&1; then
   zenity --progress --pulse --no-cancel --title="Sepian Web" \
-    --text="Starting the web server and a new Cloudflare tunnel…" \
+    --text="Starting the web server and the Cloudflare tunnel…" \
     >/dev/null 2>&1 9>&- &
   splash=$!
 fi
@@ -137,7 +85,9 @@ out="$(timeout 240 ./run_sepian.sh 9>&- 2>&1)"
 rc=$?
 printf '%s\n' "$out" >> "$LOG"
 
-url="$(printf '%s\n' "$out" | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1 || true)"
+# sepian6.com is the named tunnel's fixed address; a trycloudflare URL only
+# appears when no named tunnel is configured on this machine.
+url="$(printf '%s\n' "$out" | grep -oE 'https://([a-z0-9-]+\.trycloudflare\.com|(www\.)?sepian6\.com)' | tail -n 1 || true)"
 web_code="$(printf '%s\n' "$out" | sed -n 's/.*http=\([0-9][0-9][0-9]\).*/\1/p' | tail -n 1 || true)"
 
 if [ "$rc" -ne 0 ]; then
@@ -209,10 +159,8 @@ Token: ~/sepian_server_mount/web_token"
 fi
 
 log "opened ${url} in HoMo Browser with the saved token"
-if ensure_gmail_password; then
-  send_link_email "$page"
-else
-  show_warning "Sepian opened, but Gmail isn't configured.
-Create a Gmail App Password at myaccount.google.com/apppasswords, then click Sepian Web again."
-fi
+# Record the new link and email it when Gmail is set up. This never prompts:
+# the old password dialog turned every launch into a question, so the link
+# email is now unconditional and one-time setup moved to set_gmail_password.sh.
+./sepian_link.sh "$page" >/dev/null 2>&1 || log "link helper failed"
 exit 0

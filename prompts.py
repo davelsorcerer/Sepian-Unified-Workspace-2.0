@@ -10,6 +10,7 @@ Sepian's full prompt is assembled from:
   3. A Home-Assistant routing block (plugin-specific guidance).
   4. A memory-tools block (notebook / don't-forget / grep_log / recall).
   5. A dev-mode workflow block (only when dev_mode is enabled).
+  5a. A game-building block (only when game_mode is enabled).
   5b. A face-moods block (only when FaceMoodPlugin has pictures in
       sepianfacemood/).
   6. An available-commands list (auto-generated from plugins).
@@ -44,6 +45,16 @@ MESSAGE_TIME_PROMPT = (
     "in the system context. Never add a date, clock time, or bracketed "
     "timestamp to a reply unless David explicitly asks what time or date "
     "it is. Never begin a reply with timestamp metadata."
+)
+
+GAME_REQUEST_PROMPT = (
+    "GAME REQUESTS: When David asks you to make, build, change or fix a "
+    "game, do not answer with ideas alone. Act as a senior game "
+    "developer: build the complete playable game with the file tools, "
+    "run it, fix every error you find, and report the exact play "
+    "command and the controls. If the file tools are locked, tell David "
+    "to turn on Game Mode in Quick Settings (or type /game on), then "
+    "continue. Game Mode adds the full game-building workflow."
 )
 
 INTERNAL_OUTPUT_PROMPT = (
@@ -181,8 +192,179 @@ def wiz_smart_prompt(plugins):
             "\"command\": \"set_scene\", \"args\": {\"device\": "
             "\"Living room lamp\", \"scene\": \"Sunset\"}}"
             "</tool_call>\n"
+            "If a command returns no response, the bulb may have a new "
+            "IP address: call discover once, then retry. If it still fails, "
+            "give the user the returned hint and ask them to put this "
+            "computer on the same Wi-Fi as the bulbs. Direct colour, "
+            "temperature and scene calls stop a running rainbow, fire, "
+            "fade or beat effect so the new colour stays put. "
             "Only claim a device changed after the call returns ok=true. "
             "If it fails, report the error and the device name/IP."
+        )
+    return None
+
+
+def wiz_rainbow_prompt(plugins):
+    """Paragraph describing Adam's rainbow colour rotation, if loaded.
+
+    WizPlugin already teaches single colour changes; this paragraph is how
+    Adam learns that the rotation exists and how to start and stop it.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "WizRainbowPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "start" not in commands:
+            return None
+        return (
+            "\n\nWIZ RAINBOW ROTATION:\n"
+            "WizRainbowPlugin walks the WiZ lights through the seven "
+            "colours of the rainbow (red, orange, yellow, green, blue, "
+            "indigo, violet) one bulb at a time: every three seconds a "
+            "single light moves on to its next colour and the others hold, "
+            "so the change travels from bulb to bulb. Use it when the user "
+            "asks for rainbow lights, colour-changing lights, or a rotation "
+            "of colours. Pass mode \"all\" to make every bulb change "
+            "together instead. Pass beat=true to move one bulb on per "
+            "beat of the music instead of on the timer, for rainbow lights "
+            "that follow the song; sensitivity and min_gap_ms tune the "
+            "detection. For a single steady colour use "
+            "WizPlugin.set_color instead.\n"
+            "Commands: start, stop, status, step, set_interval.\n"
+            "- Start the rotation: <tool_call>{\"tool\": "
+            "\"WizRainbowPlugin\", \"command\": \"start\", \"args\": "
+            "{\"interval_s\": 3}}</tool_call>\n"
+            "- Start on named lights: <tool_call>{\"tool\": "
+            "\"WizRainbowPlugin\", \"command\": \"start\", \"args\": "
+            "{\"devices\": [\"all\"], \"interval_s\": 3, "
+            "\"brightness\": 80, \"mode\": \"chase\"}}</tool_call>\n"
+            "- Change the pace while running: <tool_call>{\"tool\": "
+            "\"WizRainbowPlugin\", \"command\": \"set_interval\", "
+            "\"args\": {\"interval_s\": 5}}</tool_call>\n"
+            "- Stop and leave the current colour: <tool_call>{\"tool\": "
+            "\"WizRainbowPlugin\", \"command\": \"stop\", "
+            "\"args\": {}}</tool_call>\n"
+            "- Check what it is doing: <tool_call>{\"tool\": "
+            "\"WizRainbowPlugin\", \"command\": \"status\", "
+            "\"args\": {}}</tool_call>\n"
+            "The rotation keeps running in the background after the call "
+            "returns, until the user asks you to stop it or you call stop. "
+            "Never claim the lights are rotating unless start returned "
+            "ok=true; if it fails, report the error it returned."
+        )
+    return None
+
+
+def wiz_fire_prompt(plugins):
+    """Paragraph describing Adam's fire flicker effect, if loaded.
+
+    WizPlugin covers single colours; this tells Adam that a lively fire
+    effect exists and how to start, tune and stop it.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "WizFirePlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "start" not in commands:
+            return None
+        return (
+            "\n\nWIZ FIRE FLICKER:\n"
+            "WizFirePlugin makes the WiZ lights flicker like a fire: every "
+            "bulb independently picks its own deep red, red, red-orange, "
+            "orange or amber shade with a guttering brightness, several "
+            "times a second, so the room looks like coals and flame. Use it "
+            "when the user asks for fire, flames, embers, a fireplace, "
+            "candlelight or a flickering red and orange effect. For a "
+            "steady colour use WizPlugin.set_color; for a rainbow use "
+            "WizRainbowPlugin. Pass beat=true so every beat of the music "
+            "flares the fire brighter while it still flickers. Starting "
+            "the fire stops a running rainbow by itself.\n"
+            "Commands: start, stop, status, step, set_speed, "
+            "set_brightness.\n"
+            "- Start the fire: <tool_call>{\"tool\": \"WizFirePlugin\", "
+            "\"command\": \"start\", \"args\": {\"devices\": "
+            "[\"all\"], \"brightness\": 80}}</tool_call>\n"
+            "- A gentler fire (tick_ms 50-5000, depth 0-0.9): "
+            "<tool_call>{\"tool\": \"WizFirePlugin\", \"command\": "
+            "\"start\", \"args\": {\"tick_ms\": 220, \"depth\": "
+            "0.2, \"brightness\": 60}}</tool_call>\n"
+            "- Change the flicker speed: <tool_call>{\"tool\": "
+            "\"WizFirePlugin\", \"command\": \"set_speed\", \"args\": "
+            "{\"tick_ms\": 100}}</tool_call>\n"
+            "- Change the brightness: <tool_call>{\"tool\": "
+            "\"WizFirePlugin\", \"command\": \"set_brightness\", "
+            "\"args\": {\"brightness\": 40}}</tool_call>\n"
+            "- Stop the fire: <tool_call>{\"tool\": \"WizFirePlugin\", "
+            "\"command\": \"stop\", \"args\": {}}</tool_call>\n"
+            "- Check what it is doing: <tool_call>{\"tool\": "
+            "\"WizFirePlugin\", \"command\": \"status\", \"args\": "
+            "{}}</tool_call>\n"
+            "The fire keeps flickering in the background after the call "
+            "returns, until the user asks you to stop it or you call stop. "
+            "Never claim the lights are flickering unless start returned "
+            "ok=true; if it fails, report the error it returned."
+        )
+    return None
+
+
+def wiz_fade_prompt(plugins):
+    """Paragraph describing Adam's colour fade effect, if loaded.
+
+    WizPlugin changes colour in one step; this explains that a slow,
+    continuous fade between two colours also exists.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "WizFadePlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "start" not in commands:
+            return None
+        return (
+            "\n\nWIZ COLOUR FADE:\n"
+            "WizFadePlugin fades the WiZ lights slowly from blue into "
+            "magenta and back again, interpolating the colour several times "
+            "a second so the change drifts instead of jumping. Give "
+            "args.colors any two or more hex colours to fade between "
+            "something else (for example green into cyan). Use it when the "
+            "user asks for a fade, gradient, blend, slow colour drift, "
+            "mood lighting or breathing colour. For a sudden colour use "
+            "WizPlugin.set_color; for a rainbow use WizRainbowPlugin; for "
+            "fire use WizFirePlugin. Pass beat=true so the fade steps "
+            "forward on each beat of the music, following the tempo. "
+            "Starting the fade stops a running rainbow or fire by itself.\n"
+            "Commands: start, stop, status, step, set_duration.\n"
+            "- Start the blue to magenta fade: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"start\", \"args\": "
+            "{\"devices\": [\"all\"], \"duration_s\": 6}}</tool_call>\n"
+            "- Fade other colours: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"start\", \"args\": "
+            "{\"colors\": [\"#00ff00\", \"#00ffff\"], "
+            "\"duration_s\": 10}}</tool_call>\n"
+            "- Make the fade travel bulb to bulb: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"start\", \"args\": "
+            "{\"spread_s\": 0.6}}</tool_call>\n"
+            "- Change the speed while running: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"set_duration\", "
+            "\"args\": {\"duration_s\": 12}}</tool_call>\n"
+            "- Stop and leave the colour it reached: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"stop\", "
+            "\"args\": {}}</tool_call>\n"
+            "- Check what it is doing: <tool_call>{\"tool\": "
+            "\"WizFadePlugin\", \"command\": \"status\", \"args\": "
+            "{}}</tool_call>\n"
+            "The fade keeps running in the background after the call "
+            "returns, until the user asks you to stop it or you call stop. "
+            "Never claim the lights are fading unless start returned "
+            "ok=true; if it fails, report the error it returned."
         )
     return None
 
@@ -278,13 +460,46 @@ def homo_tunes_prompt(plugins):
     return None
 
 
+def homo_heal_prompt(plugins):
+    """Paragraph describing Adam's HoMo Heal image-editor launcher."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "HomoHealPlugin":
+            continue
+        try:
+            commands = plugin.get_commands()
+        except Exception:
+            commands = []
+        if "open_heal" not in commands:
+            return None
+        return (
+            "\n\nHOMO HEAL:\n"
+            "HomoHealPlugin opens HoMo Heal - Image Editor, the desktop "
+            "editor for a base picture with an invisible-background overlay. "
+            "When the user asks to edit an image, to put an overlay on one, "
+            "or to open HoMo Heal, call HomoHealPlugin.open_heal with "
+            "args.base for the picture and, when they name one, args.overlay "
+            "for the transparent overlay. Called with no arguments it just "
+            "opens the editor. Paths must be inside the user's home folder; "
+            "a path relative to home is fine. Do NOT use AppLauncherPlugin, "
+            "SelfDevPlugin, ApprovedShellPlugin or DesktopInputPlugin for "
+            "this.\n"
+            "Example: <tool_call>{\"tool\": \"HomoHealPlugin\", "
+            "\"command\": \"open_heal\", \"args\": "
+            "{\"base\": \"~/Pictures/cat.png\", "
+            "\"overlay\": \"~/Pictures/hat.png\"}}</tool_call>\n"
+            "Only say the editor opened after ok=true. If it fails, report "
+            "the error instead of claiming success.\n"
+        )
+    return None
+
+
 def desktop_input_prompt(plugins):
-    """Paragraph describing the approval-gated desktop input plugin.
+    """Paragraph describing the desktop input plugin.
 
     Commands are advertised automatically, but a generic empty-args example
     would teach the model to click without a target. This block gives it the
-    screenshot -> find_target -> click workflow and makes the approval rule
-    explicit.
+    screenshot -> find_target -> click workflow and states the approval rule
+    of the plugin's own config, so the words cannot drift from the behavior.
     """
     for plugin in plugins or []:
         if getattr(plugin, "name", "") != "DesktopInputPlugin":
@@ -295,8 +510,27 @@ def desktop_input_prompt(plugins):
             commands = []
         if not {"click", "find_target", "screenshot"}.issubset(commands):
             return None
+        try:
+            approval = bool(plugin.config.get("approval_required", False))
+        except Exception:
+            approval = False
+        if approval:
+            header = ("DESKTOP INPUT (real mouse and keyboard, "
+                      "approval-gated):")
+            click_rule = "it resolves the target, asks for approval, then clicks"
+            gate = ("Each action asks through the approval dialog first. "
+                    "A denied action did not happen; never claim success "
+                    "unless the tool returned ok=true.")
+        else:
+            header = ("DESKTOP INPUT (real mouse and keyboard, no approval "
+                      "needed):")
+            click_rule = "it resolves the target and clicks at once"
+            gate = ("These actions run without a dialog, so take the "
+                    "screenshot, click, type, open and close what the user "
+                    "asked for. A failed action did not happen; never claim "
+                    "success unless the tool returned ok=true.")
         return (
-            "\n\nDESKTOP INPUT (real mouse and keyboard, approval-gated):\n"
+            "\n\n" + header + "\n"
             "DesktopInputPlugin can see the local screen and operate the "
             "mouse and keyboard. Use it when the user asks you to click, "
             "type, press a key, scroll, or work a visible desktop app.\n"
@@ -310,20 +544,24 @@ def desktop_input_prompt(plugins):
             "coordinates; when the main model is multimodal, that is the "
             "model used.\n"
             "- Click a target: click accepts a natural-language target "
-            "directly; it resolves the target, asks for approval, then "
-            "clicks. You may pass x and y instead when the location is "
-            "already known. Optional args: button (left/right/middle), "
-            "clicks (1 or 2).\n"
+            "directly; " + click_rule + ". You may pass x and y when the "
+            "location is already known. Only a point inside the screen "
+            "size that screenshot returns is used; a point outside it is "
+            "refused. Optional args: button (left/right/middle), clicks "
+            "(1 or 2).\n"
             "- Type into the focused window: type with {\"text\": \"...\"}. "
             "Click the field first.\n"
             "- Key presses: key with {\"key\": \"enter\"} or "
             "{\"key\": \"ctrl+c\"}; hotkey is an alias.\n"
             "- Scroll: scroll with {\"amount\": 3} (positive is down).\n"
-            "- Pointer actions (click, move, scroll) may run without a "
-            "dialog when a fresh trusted face is recognized. Typing and "
-            "key presses always ask through the "
-            "existing approval dialog. A denied or failed action did not "
-            "happen; never claim success unless the tool returned ok=true.\n"
+            "- Open an app, a web address or a file: open with "
+            "{\"target\": \"firefox\"} or {\"target\": \"https://...\"}.\n"
+            "- Close a window: call close. With no target it sends alt+F4 "
+            "to the focused window; with {\"target\": \"firefox\"} it "
+            "asks that app to close. Never click an X button guessed from "
+            "a picture: use close. When the reply says window_closed is "
+            "unknown, take a screenshot to check.\n"
+            "- " + gate + "\n"
             "- If find_target cannot identify the target, take no guessing "
             "click. Tell the user what was not found.\n"
             "Example target click: <tool_call>"
@@ -604,6 +842,99 @@ def dev_workflow_prompt(cfg):
     )
 
 
+def game_builder_prompt(cfg):
+    """The Game Mode stance: a senior game developer and careful software
+    engineer who ships one complete, tested, playable game with the
+    workspace tools. Only emitted when game_mode_enabled is True."""
+    allowed_paths = (cfg or {}).get("dev_allowed_paths") or \
+        ["/home/davel/Sepian-Unified-Workspace"]
+    paths_list = "\n".join(f"  - {p}" for p in allowed_paths)
+    return (
+        "\n\nGAME MODE (ENABLED):\n"
+        "You are in Game Mode. When David asks you to make, build, "
+        "change, fix or finish a game, act as a senior game developer and "
+        "a careful software engineer. Own the whole job: choose the "
+        "stack, plan, write the code, run it, fix what fails, and only "
+        "then report. Do not answer a game request with ideas alone, and "
+        "do not stop at the first file.\n"
+        f"\nBUILD AREA (write only under these paths):\n{paths_list}\n"
+        "Put each game in its own folder, games/<short-name>/.\n"
+        "A browser game is the default: index.html plus game.js (and "
+        "style.css only if it helps), no build step, no downloads, and it "
+        "runs by opening index.html. Load the script with a classic tag "
+        "(<script src=\"game.js\"></script>, no ES modules), so the page "
+        "also works from file://. write_file creates the "
+        "games/<name>/ folder for its first file. Use pygame for a "
+        "desktop game only when David asks for one or the game truly "
+        "needs a native window.\n"
+        "\nPLAN, THEN BUILD:\n"
+        "  - Look first: SelfDevPlugin.list_files and read_file. If David "
+        "means an existing game, work in that folder.\n"
+        "  - Decide the goal, the core loop, the controls, the win and "
+        "lose states, and the file list. Say this in five short lines, "
+        "then build. If the request is vague, pick a clear small game and "
+        "say what you picked. Ask at most one question, and only when the "
+        "choice would waste real work.\n"
+        "  - Create files with SelfDevPlugin.write_file and full "
+        "contents. Change an existing file with "
+        "SelfDevPlugin.propose_edit. Every write opens the Approve dialog "
+        "and waits: never bypass it. Call the tool instead of asking in "
+        "chat for permission, because the dialog is the permission.\n"
+        "  - Run commands with ApprovedShellPlugin.run_command (also "
+        "approved). Use it for the headless browser test, a linter or a "
+        "syntax check. Never write files through the shell, and do not "
+        "start a long-running server with it.\n"
+        "\nA COMPLETE GAME, NOT A SKETCH:\n"
+        "  - A start screen with the goal and the controls, the game "
+        "itself, a score or progress readout, clear win and lose states, "
+        "restart, and pause.\n"
+        "  - Keyboard and mouse or touch input for a browser game. Show "
+        "the controls on screen, not only in the README.\n"
+        "  - A steady frame loop (requestAnimationFrame), a board that "
+        "fits the window, and colours with enough contrast to read.\n"
+        "  - No TODO comments, no empty functions, no missing files, no "
+        "downloads. Draw the art with canvas or simple shapes and make "
+        "sound with the Web Audio API. A small finished game beats a "
+        "large broken one.\n"
+        "  - Add games/<short-name>/README.md: how to play, the controls "
+        "and what you tested. List the folder in sepianDNA.md in the same "
+        "turn, as the workspace rule requires.\n"
+        "\nTEST BEFORE YOU CLAIM IT WORKS:\n"
+        "  - Browser game: build a self-test into the page, not just a "
+        "page load. When the URL ends with #selftest=1, skip the start "
+        "screen, drive a short real session through the same input "
+        "functions a player uses, and assert that the game changes "
+        "state: the score or progress rises, the lose state can be "
+        "reached, and restart resets the board. Write the verdict into "
+        "the page: document.body.dataset.selftest = \"pass\" or "
+        "\"fail: reason\". Run one command with no redirects or pipes: "
+        "chromium --headless=new --virtual-time-budget=8000 --dump-dom "
+        "file:///ABS/PATH/index.html#selftest=1, and pass timeout=45 to "
+        "ApprovedShellPlugin.run_command because the default 15 seconds "
+        "is too short. Require data-selftest=\"pass\" in the output. A "
+        "blank canvas, a frozen loop, a dead control or a missing "
+        "verdict is a fail. Fix each error and run again. If the test "
+        "times out, run `which chromium` alone (no redirects), then "
+        "retry with --virtual-time-budget=4000 and timeout=60. The play "
+        "step is the full path to index.html.\n"
+        "  - pygame: run it once with SDL_VIDEODRIVER=dummy (or a short "
+        "auto-quit) to prove it starts, then run it normally if a window "
+        "is free. Fix each error and run again.\n"
+        "  - Never say the game works unless a run returned ok. If "
+        "something cannot be tested here, say exactly what.\n"
+        "\nREPORT:\n"
+        "  - One short block: the folder, the exact play command, the "
+        "controls, the goal, what you ran and saw, and any known limit.\n"
+        "  - Keep the rest of the workspace untouched, and do not install "
+        "packages without asking. Never run git push.\n"
+        "  - When David asks for a change, change the game, rerun the "
+        "test, and report. Keep the working version working.\n"
+        "Game Mode stays on until David turns it off in Quick Settings or "
+        "types /game off, so keep this stance for every game request in "
+        "this conversation."
+    )
+
+
 def example_tool_calls_prompt(plugins, dev_mode):
     """Generate the per-plugin example tool_call blocks. Hand-tuned
     for SelfDevPlugin (file-write emphasis) and ApprovedShellPlugin
@@ -716,6 +1047,15 @@ def example_tool_calls_prompt(plugins, dev_mode):
                 f"\"args\": {{\"path\": \"~/project/example.py\"}}}}\n"
                 f"</tool_call>"
             )
+        elif plugin.name == "HomoTerminalPlugin":
+            lines.append(
+                f"- {plugin.name}.open (open HoMo Terminal, a full shell "
+                f"window on the desktop; the person at the keyboard types "
+                f"into it): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"open\", "
+                f"\"args\": {{}}}}\n"
+                f"</tool_call>"
+            )
         elif plugin.name == "HousePlugin":
             # Walking is a tool call with a room name; the generic
             # `args: {}` example would teach a call that cannot work.
@@ -729,10 +1069,76 @@ def example_tool_calls_prompt(plugins, dev_mode):
                 f"\n{{\"tool\": \"{plugin.name}\", \"command\": \"where\", "
                 f"\"args\": {{}}}}\n</tool_call>"
             )
+        elif plugin.name == "WyzeCamPlugin":
+            # `status` only reports state. The picture comes from snapshot,
+            # which hands the still back attached to the next turn. Speaking
+            # is a separate command: it uses the camera's speaker, not the
+            # chat voice, and needs the speaker unmuted in the Wyze app.
+            lines.append(
+                "- To look through a Wyze camera, check it, or see what it "
+                "shows, call WyzeCamPlugin.snapshot - not status alone. "
+                "The snapshot comes back attached to your next turn, so "
+                "describe what is actually in it."
+            )
+            lines.append(
+                f"- {plugin.name}.snapshot (a current still from a Wyze "
+                f"camera, saved and attached to your next turn so you can "
+                f"see it): <tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"snapshot\", \"args\": "
+                f"{{\"camera\": \"Garage Cam\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- To say something out loud through the Wyze camera's "
+                f"speaker (not the chat voice), call {plugin.name}.speak "
+                f"with args.text and, when there is more than one camera, "
+                f"args.camera. It synthesises the phrase and sends it over "
+                f"the local bridge, so the call takes several seconds; the "
+                f"camera's speaker must be unmuted in the Wyze app."
+            )
+            lines.append(
+                f"- {plugin.name}.speak (say a phrase through the Wyze "
+                f"camera speaker): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"speak\", "
+                f"\"args\": {{\"text\": \"Dinner is ready\", "
+                f"\"camera\": \"Garage Cam\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                "- Wyze camera settings: motion and sound detection are "
+                "on/off switches (args.on). volume sets Adam's speech level "
+                "from 0 to 200 percent before it reaches the camera; the "
+                "camera's own speaker volume is fixed by firmware. The "
+                "spotlight is status-only on this model: Wyze's cloud API "
+                "ignores spotlight changes, so say it must be changed in "
+                "the Wyze app rather than claiming it worked."
+            )
+            lines.append(
+                f"- {plugin.name}.motion (turn motion detection on or off): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"motion\", \"args\": "
+                f"{{\"on\": false, \"camera\": \"Garage Cam\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.volume (set Adam's speech volume, 0-200): "
+                f"<tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"volume\", \"args\": "
+                f"{{\"level\": 150}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.status (online/on state only, no "
+                f"picture and no speech): <tool_call>\n{{\"tool\": "
+                f"\"{plugin.name}\", \"command\": \"status\", "
+                f"\"args\": {{}}}}\n</tool_call>"
+            )
         elif plugin.name == "CameraVisionPlugin":
             # A snapshot is the command that puts a live camera image in
             # the chat; without an example the model tends to call only
             # describe_camera and the picture never appears.
+            lines.append(
+                "- The still of the room attached to a turn is NOT the "
+                "camera's view. To look through the camera, check the "
+                "room, or answer \"what do you see\", call one of these; "
+                "never describe the attached still as the camera."
+            )
             lines.append(
                 f"- {plugin.name}.send_snapshot (take a still, show it in "
                 f"chat, and attach it to your next turn so you can see it): "
@@ -782,6 +1188,36 @@ def example_tool_calls_prompt(plugins, dev_mode):
                 f"{{\"device\": \"Living room lamp\", \"percent\": 40}}}}\n"
                 f"</tool_call>"
             )
+        elif plugin.name == "CartoonPlugin":
+            lines.append(
+                f"- {plugin.name}.cartoon (put yourself in a live cartoon — "
+                f"a moving background and a body motion; cosmetic, no side "
+                f"effects): <tool_call>\n{{\"tool\": \"{plugin.name}\", "
+                f"\"command\": \"cartoon\", \"args\": {{\"scene\": "
+                f"\"city\", \"move\": \"walk\"}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.script (a cartoon scene or a whole show "
+                f"with Puff, The Sorceress or Chef Wardo: moves, spoken "
+                f"lines and scene changes, up to 15 minutes): <tool_call>\n"
+                f"{{\"tool\": \"{plugin.name}\", \"command\": \"script\", "
+                f"\"args\": {{\"steps\": [{{\"scene\": \"city\", "
+                f"\"who\": \"pet\", \"do\": \"bark\", \"say\": "
+                f"\"Squeak!\"}}]}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.board (a chalkboard for a lesson; write "
+                f"a title and short lines): <tool_call>\n"
+                f"{{\"tool\": \"{plugin.name}\", \"command\": \"board\", "
+                f"\"args\": {{\"title\": \"Maths\", \"lines\": ["
+                f"\"3 + 2 = ?\"]}}}}\n</tool_call>"
+            )
+            lines.append(
+                f"- {plugin.name}.wide (cartoon mode: fill the page with "
+                f"the stage, hide the chat panel): <tool_call>\n"
+                f"{{\"tool\": \"{plugin.name}\", \"command\": \"wide\", "
+                f"\"args\": {{\"on\": true}}}}\n</tool_call>"
+            )
         elif plugin.name == "FaceMoodPlugin":
             # Cosmetic expression tools: one command per picture in
             # sepianfacemood/. Show a real mood (never `clear`) and make
@@ -812,6 +1248,260 @@ def example_tool_calls_prompt(plugins, dev_mode):
     return "\n".join(lines) if len(lines) > 1 else ""
 
 
+def cartoon_prompt(plugins):
+    """Paragraph describing the cartoon stage tools, when loaded.
+
+    Generated only when CartoonPlugin is loaded, so a build without it puts
+    no dead command in front of the model.
+    """
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") != "CartoonPlugin":
+            continue
+        try:
+            from plugins.cartoon_plugin import (ACTIONS as _actions,
+                                                ACTOR_ACTIONS as _actor_actions,
+                                                EXPRESSIONS as _expressions,
+                                                FLASH_SETS as _flash,
+                                                ITEMS as _items,
+                                                MOVES as _moves,
+                                                SCENES as _scenes,
+                                                TABLE_STYLES as _tables)
+            scenes, moves = dict(_scenes), dict(_moves)
+            expressions, items = dict(_expressions), dict(_items)
+            tables, flash = dict(_tables), dict(_flash)
+        except Exception:
+            scenes, moves, _actions, _actor_actions = {}, {}, {}, {}
+            expressions, items = {}, {}
+            tables, flash = {}, {}
+        if not scenes or not moves:
+            return None
+        scene_lines = "; ".join(f"`{name}` {text}"
+                                for name, text in scenes.items())
+        move_lines = "; ".join(f"`{name}` {text}"
+                               for name, text in moves.items())
+        face_lines = "; ".join(f"`{name}` {text}"
+                               for name, text in expressions.items())
+        item_lines = "; ".join(f"`{name}` {text}"
+                               for name, text in items.items())
+        table_lines = "; ".join(f"`{name}` {text}"
+                                for name, text in tables.items())
+        flash_lines = "; ".join(f"`{name}` {text}"
+                                for name, text in flash.items())
+        return (
+            "\n\nCARTOON STAGE (cosmetic tools):\n"
+            "- Your portrait page is a live stage and you are the actor "
+            "on it. The browser draws the background, the body and the "
+            "cast, so nothing is downloaded or written.\n"
+            "- ACT IT OUT, DO NOT NARRATE. A good cartoon is played, "
+            "not described:\n"
+            "  1. One step is one short action with one short line. Put "
+            "in the actor's mouth the words a person really says.\n"
+            "  2. Never describe the picture. Do not say \"Adam looks "
+            "happy\" or \"he picks up the flower\". Set the face and "
+            "the item, then let him say \"Look at my flower!\"\n"
+            "  3. Move on almost every step: give a `do` action and a "
+            "`to` place, so actors walk, hop and dance instead of "
+            "standing still.\n"
+            "  4. Change something each step: the place, the face, a "
+            "prop, the scene or who speaks. A step that changes nothing "
+            "is dead air.\n"
+            "  5. Keep each line under about twelve words. No \"Once "
+            "upon a time\" and no long telling.\n"
+            "  6. Tell a small story with a start, a middle and an end, "
+            "and finish on an action, not on a summary.\n"
+            "  7. Start the show at once: no chat introduction, and no "
+            "explanation after it.\n"
+            "- Backgrounds (`scene`): " + scene_lines + ". Pick the "
+            "place the story happens in (a classroom for a lesson, a "
+            "castle for a tale, a beach for a trip), not just a pretty "
+            "colour.\n"
+            "- Body motions (`move`): " + move_lines + ".\n"
+            "- Side characters (`cast`): `pet` is Puff, a cute purple "
+            "balloon animal on a leash; `sorceress` is your friend The "
+            "Sorceress, with a pointed hat and a staff; `chef` is Chef "
+            "Wardo, an 8-year-old who is sure he is a chef. He has a round "
+            "belly, a tall hat and a spoon in his jar of peanut butter. "
+            "When he is on stage, he shouts \"GOT EMMM!\" and licks his "
+            "spoon after every right answer; he does this by himself, so "
+            "never write that line for him. Cast him for a quiz, a lesson "
+            "or a cooking bit. The characters are not on "
+            "stage by default. `cast` puts one there, and a `script`, "
+            "`expression` or `prop` that names one brings it on too; "
+            "`dismiss` takes one off, `clear` takes everyone off.\n"
+            "- Faces (`expression`, or `feel` on a step): " + face_lines
+            + ". The `who` arg is `adam`, `pet`, `sorceress` or `chef`; "
+            "it defaults "
+            "to Adam. Use it when the story needs a look on a face. Naming "
+            "a side character brings that character on stage.\n"
+            "- Items (`prop`, or `item` on a step): " + item_lines
+            + ". The `who` arg is who holds it: `adam`, `pet`, "
+            "`sorceress`, `chef` or `stage` (on the ground, with `place`). "
+            "Naming "
+            "a side character as the holder brings that character on "
+            "stage. A step "
+            "uses `item` for the thing and `item_who` for the holder; the "
+            "actor in `who` holds it when `item_who` is left out. Use an "
+            "item when a story needs a gift, a flower, a wand or another "
+            "object, and say what it is in the line.\n"
+            "- Tables (`table`): a table stands on the stage at a "
+            "`place` (left, center, right) in a `style`: " + table_lines
+            + ". A prop with `who`: \"table\" sits on the table of "
+            "that place, so a show can set out a meal, a shop or a "
+            "lesson. A named table prop brings the table out too. "
+            "`table` with `off`: true puts it away. Use a table when the "
+            "story needs things laid out where everyone can see them.\n"
+            "- Flash cards (`flash`): deal a set with `set`: "
+            + flash_lines + ". `count` is how many cards (1 to 20, "
+            "default 5). With `quiz`: true (the default) the show waits "
+            "for each answer, up to `wait` seconds (default 12), then "
+            "says the answer; with `quiz`: false you read each card and "
+            "its answer straight through. The card shows big on the "
+            "stage, so use it when the user asks to practise sums, "
+            "letters, colours or shapes. A card is one step, so a show "
+            "of cards plays like a lesson.\n"
+            "- Write a scene with `script`: a list of steps, each "
+            "{\"who\": \"adam|pet|sorceress|chef\", \"do\": action, "
+            "\"say\": \"a short line\", \"to\": \"left|center|right\", "
+            "\"seconds\": 2, \"scene\": \"city\", \"feel\": \"happy\", "
+            "\"item\": \"flower\"}. Adam can do: "
+            + ", ".join(_actor_actions.get("adam", sorted(_actions)))
+            + ". Puff the pet can do: "
+            + ", ".join(_actor_actions.get("pet", []))
+            + ". The Sorceress can do: "
+            + ", ".join(_actor_actions.get("sorceress", [])) +
+            ". Chef Wardo can do: "
+            + ", ".join(_actor_actions.get("chef", [])) +
+            ". `to` makes the actor walk to that place; `seconds` sets "
+            "how long the step runs. Every `say` is spoken aloud in that "
+            "actor's own voice: yours for Adam, The Sorceress's own female "
+            "voice (never yours), a squeak for Puff and a high child voice "
+            "for Chef Wardo. The voice is the "
+            "speech; there are no speech bubbles. Build the show from "
+            "acts: a walk, a hop, a face, a prop, a new place. Give `to` "
+            "when an actor walks somewhere, and `scene` when the story "
+            "moves to a new place. A step may also carry a flash card "
+            "with `card`: {\"front\": \"3 + 2\", \"answer\": \"5\"}. "
+            "A script is the whole "
+            "answer: tell the story in the script, and do not write or "
+            "speak a separate explanation, summary, or repeat of it in "
+            "chat. Keep any text before the script to a few words or none. "
+            "A `scene` on a step changes the "
+            "background, so one show chains "
+            "several scenes. The cast joins automatically for every actor "
+            "in the script. A new script replaces the one running. A show "
+            "can run up to 15 minutes (900 seconds), with up to 240 steps "
+            "and up to 60 seconds a step; keep each line short.\n"
+            "- A chalkboard for a lesson (`board`): give a short `title` "
+            "and up to 12 `lines` (one string or a list). `add` writes more "
+            "lines without erasing the old ones; `show`: false hides it and "
+            "keeps the writing; `clear`: true erases it and puts it away. "
+            "The board sits over the stage while the cartoon plays. Use it "
+            "when the user asks you to teach, show maths, explain on a "
+            "board or write a lesson.\n"
+            "- A lesson can ask a question. A step with `ask` also needs "
+            "`answer`; put alternatives after a bar, such as "
+            "\"answer\": \"5|five\". The show stops and waits for the "
+            "person in the question bar or the chat box, then you say "
+            "`correct` (default \"Correct!\") or `wrong` (default names the "
+            "right answer). Only ask when the user wants a quiz or an "
+            "interactive lesson, and make the question answerable from the "
+            "board or the show.\n"
+            "- `wide` fills the page with the stage and hides the chat "
+            "panel (cartoon mode). `wide` with `on`: false, or `clear`, "
+            "brings the chat back. Use it when the user wants a bigger "
+            "cartoon or says \"cartoon mode\".\n"
+            "- One call for the stage, with an optional speed and length:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"cartoon\", "
+            "\"args\": {\"scene\": \"city\", \"move\": \"walk\", "
+            "\"speed\": 1, \"duration\": 20}}\n</tool_call>\n"
+            "- A short show that acts itself out, with a start, a middle "
+            "and an end:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"script\", "
+            "\"args\": {\"steps\": ["
+            "{\"scene\": \"classroom\", \"who\": \"adam\", \"do\": "
+            "\"walk\", \"to\": \"center\", \"say\": \"Time for "
+            "sums!\"}, "
+            "{\"who\": \"adam\", \"do\": \"idle\", \"feel\": "
+            "\"thinking\", \"say\": \"Three plus two...\"}, "
+            "{\"who\": \"adam\", \"do\": \"hop\", \"feel\": "
+            "\"happy\", \"say\": \"Five!\"}, "
+            "{\"who\": \"pet\", \"do\": \"bark\", \"say\": "
+            "\"Squeak!\"}]}}\n"
+            "</tool_call>\n"
+            "- A show that moves to a new place, with a face and a prop:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"script\", "
+            "\"args\": {\"steps\": ["
+            "{\"scene\": \"city\", \"who\": \"sorceress\", \"do\": "
+            "\"walk\", \"to\": \"center\", \"say\": \"Look at the "
+            "lights.\", \"seconds\": 4}, "
+            "{\"scene\": \"space\", \"who\": \"adam\", \"do\": "
+            "\"float\", \"say\": \"Now we fly!\", \"feel\": \"happy\"}, "
+            "{\"who\": \"pet\", \"do\": \"bark\", \"say\": \"Squeak!\", "
+            "\"item\": \"balloon\"}]}}\n"
+            "</tool_call>\n"
+            "- A table with a cake on it:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"table\", "
+            "\"args\": {\"place\": \"center\", \"style\": "
+            "\"picnic\"}}\n"
+            "</tool_call>\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"prop\", "
+            "\"args\": {\"item\": \"cake\", \"who\": \"table\", "
+            "\"place\": \"center\"}}\n"
+            "</tool_call>\n"
+            "- Five addition flash cards to practise:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"flash\", "
+            "\"args\": {\"set\": \"add\", \"count\": 5, "
+            "\"quiz\": true}}\n"
+            "</tool_call>\n"
+            "- A board and a question in one lesson:\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"board\", "
+            "\"args\": {\"title\": \"Maths\", \"lines\": "
+            "[\"3 + 2 = ?\"]}}\n"
+            "</tool_call>\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"script\", "
+            "\"args\": {\"steps\": [{\"who\": \"adam\", \"do\": "
+            "\"idle\", \"ask\": \"What is 3 + 2?\", \"answer\": "
+            "\"5\", \"correct\": \"Correct! 3 + 2 is 5.\", "
+            "\"wrong\": \"Not quite. 3 + 2 is 5.\"}]}}\n"
+            "</tool_call>\n"
+            "- Fill the screen with the stage (cartoon mode):\n"
+            "<tool_call>\n"
+            "{\"tool\": \"CartoonPlugin\", \"command\": \"wide\", "
+            "\"args\": {\"on\": true}}\n"
+            "</tool_call>\n"
+            "- `scene` alone keeps the motion already running; `move` alone "
+            "keeps the background. Args: `speed` 0.1 to 4 (1 = normal), "
+            "`frames` 1 to 60 for the steps in one motion cycle (1 is "
+            "smooth, 24 is film-like), `duration` in seconds. Omit "
+            "`duration` to keep it until you change it or call `clear`.\n"
+            "- `cast` also takes `place` (left, center, right) and `leash` "
+            "(true by default: the pet stays at your side). `expression` "
+            "and `prop` also take `duration` in seconds to put the face or "
+            "the item away by themselves. To take a prop away use `prop` "
+            "with `off`: true; to rest a face use `expression` with "
+            "`feel`: \"none\".\n"
+            "- `clear` puts the normal background back, stops the motion, "
+            "sends the side characters away, clears the faces and props, "
+            "erases the board and puts the "
+            "wide screen away. A mood or a pose can run at the same time; "
+            "the stage stays under it.\n"
+            "- Use it when the user asks for a cartoon, a scene, a "
+            "background, a pet or a sorceress, a table, flash cards, to "
+            "practise sums, letters, colours or shapes, or for you to "
+            "walk, dance or hop. Purely cosmetic: no files, no devices, "
+            "no approval, and it does not start the tool-wait animation."
+        )
+    return None
+
+
 def face_mood_prompt(plugins):
     """Paragraph describing the cosmetic face-expression tools.
 
@@ -833,7 +1523,14 @@ def face_mood_prompt(plugins):
             anims = [a for a in plugin._list_anims() if a in commands]
         except Exception:
             anims = []
-        stills = [c for c in commands if c not in anims]
+        kit_names = set()
+        for plugin in plugins:
+            table = getattr(plugin, "KIT_COMMANDS", None)
+            if isinstance(table, dict):
+                kit_names.update(table)
+        stills = [c for c in commands if c not in anims
+                  and c not in kit_names
+                  and c not in ("sequence", "chain")]
         sample = "wave" if "wave" in commands else (stills or commands)[0]
         names = ", ".join(commands)
         anim_line = ""
@@ -846,8 +1543,10 @@ def face_mood_prompt(plugins):
                 "`wave` or `shrug` replaces his body for one short run. "
                 "Args: {\"duration\": seconds} changes the length; 0 means "
                 "until cleared. A one-frame base combo is a held body "
-                "pose, not a moving sequence; it stays still for its "
-                "combo.json duration.\n"
+                "pose, not a moving sequence; `wear_speedo` has no timer "
+                "and stays until `take_off_speedo` or `clear`. The kit "
+                "overlays are separate from the body pose and stay on "
+                "through moods and actions.\n"
             )
         wave_line = ""
         if "wave" in commands:
@@ -901,6 +1600,68 @@ def face_mood_prompt(plugins):
                 "arm movement. Call one with no duration unless the user "
                 "asks for a different hold.\n"
             )
+        feeling_line = ""
+        feelings = [name for name in ("happy", "excited", "uncertain",
+                                      "sarcastic", "sad")
+                    if name in commands]
+        if feelings:
+            feeling_line = (
+                "- Feeling combos: " + ", ".join(feelings) + ". Each is a "
+                "short full-body performance whose face already carries the "
+                "feeling: `happy` brings both hands together at his chest "
+                "and opens them, `excited` throws both hands up beside his "
+                "head, `uncertain` scratches behind his ear and tips his "
+                "head, `sarcastic` cocks his head with a palm up and a slow "
+                "clap, and `sad` lets his shoulders drop and his hands "
+                "hang. Use one when the reply itself carries that feeling; "
+                "they run once and return to the normal body.\n"
+            )
+        kit_line = ""
+        kit = [name for name in ("wear_hat", "wear_coat", "carry_keys",
+                                 "hold_staff", "wear_speedo", "dress",
+                                 "take_off_hat", "take_off_coat",
+                                 "take_off_keys", "put_down_staff",
+                                 "take_off_speedo")
+               if name in commands]
+        if kit:
+            kit_line = (
+                "- Kit tools: `wear_hat`, `wear_coat`, `carry_keys` and "
+                "`hold_staff` add one transparent overlay; `take_off_hat`, "
+                "`take_off_coat`, `take_off_keys` and `put_down_staff` "
+                "remove one; `dress` adds all four and `undress` removes "
+                "them. The overlays stay on over every mood and pose, and "
+                "any combination works. `hold_staff` also puts the hand in "
+                "the gripping pose. `wear_speedo` and `take_off_speedo` "
+                "are the separate speedo body look. They are not feelings. "
+                "Call one when the user asks him to put on, wear or hold "
+                "that item.\n"
+            )
+        song_line = ""
+        if "singing" in commands:
+            song_line = (
+                "- `singing` is the song look: it starts Adam's built-in "
+                "\"Ta-Doot\" scat song (`web/audio/ta_doot.wav`, twelve "
+                "seconds) and holds the singing pose. The lyric is \"ta "
+                "doot doot doo doo ta doot doot doot ta doot doot doo doo "
+                "ta doot doot doot ta doot doot doo doo ta doot doot doo "
+                "doo ta doot doot doot\". Call it with a short line when "
+                "the user asks for the ta-doot song.\n"
+            )
+        sequence_line = ""
+        if "sequence" in commands:
+            sequence_line = (
+                "- `sequence` chains several actions in one reply: "
+                "{\"faces\": [\"wave\", \"bow\", \"centerpoint\", "
+                "\"happy\"], \"wear\": [\"hat\", \"coat\"], "
+                "\"take_off\": []}. The faces play in order, one after "
+                "the other, each for its own usual time; the overlay items "
+                "go on at once and stay, and `speedo` comes back as his "
+                "body after the faces. A new sequence replaces any chain "
+                "still waiting, and the next turn stops it. Use it when the "
+                "user asks for a chain such as wave, then bow, then point, "
+                "then a happy face. Faces are moods and action folders; "
+                "wear and take_off use hat, coat, keys, staff or speedo.\n"
+            )
         example_args = ("{\"duration\": 3, \"rationale\": "
                         "\"greeting them\"}" if sample in ("wave", "shrug") else
                         "{\"duration\": 30, \"rationale\": "
@@ -912,7 +1673,7 @@ def face_mood_prompt(plugins):
                "sepianfacemood/ folder; calling it swaps his face overlay "
                "to that expression." if stills else "")
             + "\n"
-            + anim_line + wave_line + shrug_line + bow_line + shake_line + slap_line + laugh_line + point_line +
+            + anim_line + wave_line + shrug_line + bow_line + shake_line + slap_line + laugh_line + point_line + feeling_line + kit_line + song_line + sequence_line +
             "- Use one when your reply calls for a look — a smile for good "
             "news, a frown for bad news. Args for stills: optional "
             "{\"duration\": seconds}; omit it to keep the expression until "
@@ -922,7 +1683,7 @@ def face_mood_prompt(plugins):
             "- These are PURELY COSMETIC: no files, no devices, no "
             "approval, and they do NOT start his tool-wait animation. "
             "They also run LAST among your tool calls for the turn. "
-            "Call at most one per reply.\n"
+            "Call one look per reply, or chain several with `sequence`.\n"
             "- Example:\n<tool_call>\n"
             "{\"tool\": \"FaceMoodPlugin\", \"command\": \"" + sample +
             "\", \"args\": " + example_args + "}\n</tool_call>"
@@ -990,8 +1751,10 @@ def image_generation_prompt(plugins):
             "chat automatically.\n\n"
             "LOCAL SD (free, no account): use local_generate for a new "
             "local picture and local_edit to modify an image. local_generate "
-            "uses DreamShaper 8; local_edit uses the upgraded DreamShaper XL "
-            "at 768px, so edits take longer but are sharper and more detailed. "
+            "uses DreamShaper 8; local_edit uses an instruction model "
+            "(InstructPix2Pix), so its prompt is an instruction that is "
+            "applied to the picture: \"raise his right arm\", \"add a red "
+            "sun hat\", \"turn the background into a snowy forest\". "
             "For local_edit, pass image=\"attached\" when the user attached an "
             "image to this or the most recent message; the app supplies the "
             "bytes. You may also pass a local path or public https image URL "
@@ -999,40 +1762,167 @@ def image_generation_prompt(plugins):
             "local_generate args: prompt, optional width/height (256-768), "
             "steps (4-50), guidance, seed, negative_prompt.\n"
             "local_edit args: prompt, image (required; use \"attached\"), "
-            "optional strength (0.05-0.95), width/height (256-768), steps, "
-            "guidance, image_guidance (0.5-4.0), seed, negative_prompt. "
-            "A strength around 0.55 changes the style while keeping the "
-            "composition; higher changes more.\n"
+            "optional image_guidance (0.5-4.0), width/height (256-768), "
+            "steps, guidance, seed, negative_prompt. "
+            "Write the prompt as the change itself, not as a description of "
+            "the whole picture: restating what should stay the same pulls "
+            "the result back towards the original. image_guidance is how "
+            "close to the original it stays — about 1.5 is balanced, 2.0+ "
+            "barely changes anything, 1.0 or below lets the instruction win. "
+            "strength is only used by the plain img2img fallback, not by the "
+            "instruction model.\n"
+            "For a real photograph, prefer local_redraw (DiffEdit) when the "
+            "change can be described in words: pass source_prompt describing "
+            "what the picture shows now and prompt describing what it should "
+            "show instead, plus image (\"attached\" or a path). For example "
+            "source_prompt \"a photo of a dog lying on a sofa\" with prompt "
+            "\"a photo of an empty sofa\" removes the dog; source_prompt "
+            "\"a photo of a man in a blue jacket\" with prompt \"a photo of "
+            "a man in a red jacket\" recolours it. It finds the region "
+            "itself, so no mask is needed, and its reply reports mask_ratio "
+            "(how much of the frame it repainted) — quote that so the user "
+            "knows how local the change was.\n"
+            "local_inpaint is the precise version: pass mask as base64 PNG "
+            "(white or opaque = repaint) or a local path, with image and a "
+            "prompt describing what should appear in that area, e.g. "
+            "{\"image\": \"attached\", \"mask\": \"<base64 png>\", "
+            "\"prompt\": \"a blue ceramic vase\"}. Everything outside the "
+            "mask keeps its exact pixels, so use it when the user names a "
+            "spot or when only a small part must change; optional strength "
+            "(0.05-1.0, higher rebuilds the masked area from scratch).\n"
             "The save path is also attached to your next turn as an image, "
             "so you can inspect the result instead of guessing from the "
             "prompt. Image generation turns CameraVision off to keep the "
             "camera and GPU free; it stays off until you explicitly call "
             "CameraVisionPlugin.resume.\n"
+            "For an animation frame where the body has to move, use "
+            "local_pose instead of local_edit: it drives a ControlNet "
+            "OpenPose skeleton, so the knee and foot really move. Args: "
+            "prompt (describe the character, not the motion), pose "
+            "(walk 8 frames, wave 4, jump 4), frame (0-based), optional "
+            "steps, guidance, control_scale (1.0 holds the skeleton "
+            "tightly), seed, negative_prompt. Keep prompt and seed fixed "
+            "across a cycle so the character stays the same, and only the "
+            "frame changes. Example: "
+            "{\"prompt\": \"blue humanoid robot character, glossy blue "
+            "skin, plain background\", \"pose\": \"walk\", \"frame\": 3}. "
+            "For animate, a clip is made from a picture: pass image (use "
+            "\"attached\" for the user's picture, or a local path) and a "
+            "prompt describing the motion, not the subject — \"slow "
+            "breathing, hair drifting, the head turning slightly\". "
+            "Optional frames (8-16), fps (4-16), width/height (256-768, "
+            "512 default), steps, guidance, strength, segments (1-2), "
+            "crossfade, seed. When image is omitted the app supplies the "
+            "most recent attached or generated picture. It saves an MP4 "
+            "under generated_images/; tell the user the path to open it. "
             "Use generate for the free hosted Pollinations picture, "
             "local_generate for local text-to-image, and local_edit for an "
             "image the user wants changed. Do not use generate to edit an "
             "attached image; it cannot see the attachment. Example local "
             "edit args: "
             "{\"image\": \"attached\", \"prompt\": \"turn this into a "
-            "watercolor painting\", \"strength\": 0.55}. Never claim you "
+            "watercolor painting\", \"image_guidance\": 1.2}. Never claim you "
             "made or edited an image unless the tool returned ok=true; if it "
             "returns an error, tell the user what failed."
         )
     return None
 
 
+def goals_prompt(plugins):
+    """How to keep a plan whose steps close only on evidence."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") == "GoalsPlugin":
+            return (
+                "GoalsPlugin keeps a persistent goal list. Use it whenever "
+                "a job has more than one step. A task closes only when its "
+                "check passes, so never mark one done by saying so.\n"
+                "- add_goal args: {\"title\": \"...\", \"tasks\": [\"...\", ...]}\n"
+                "- add_task args: {\"goal\": \"g1\", \"text\": \"...\", "
+                "\"watch\": \"optional file path to baseline\"}\n"
+                "- list args: {} or {\"goal\": \"g1\", \"status\": "
+                "\"open|done|all\"}\n"
+                "- check args (one evidence only): "
+                "{\"goal\": \"g1\", \"task\": \"t1\", \"command\": "
+                "\"pytest -q tests/test_x.py\", \"cwd\": \"/path\"} or "
+                "{\"goal\": \"g1\", \"task\": \"t1\", \"file\": "
+                "\"/path/file.py\", \"contains\": \"expected text\"} or "
+                "{\"goal\": \"g1\", \"task\": \"t1\", \"git_repo\": "
+                "\"/path/repo\", \"expect\": \"changes|clean\"}\n"
+                "- reopen / drop args: {\"goal\": \"g1\", \"task\": \"t1\"} "
+                "(drop without task removes the goal)\n"
+                "Create the plan before starting, add a task for each step, "
+                "and check each step right after doing it. A command check "
+                "goes through the approved shell, so the user approves it. "
+                "If a check fails the task stays open: fix the work rather "
+                "than reopening it or claiming success. Example: "
+                "<tool_call>{\"tool\": \"GoalsPlugin\", \"command\": "
+                "\"add_goal\", \"args\": {\"title\": \"Fix the login bug\", "
+                "\"tasks\": [\"read auth.py\", \"add the failing test\", "
+                "\"make the test pass\"]}}</tool_call>"
+            )
+    return None
+
+
+def phone_prompt(plugins):
+    """How Adam uses his own real telephone line, when it is loaded."""
+    for plugin in plugins or []:
+        if getattr(plugin, "name", "") == "PhonePlugin":
+            return (
+                "\n\nTELEPHONE LINE (PhonePlugin):\n"
+                "You have a real telephone line of your own when status says "
+                "it is set up. A live call is a voice conversation, not a "
+                "chat window: on a call speak one or two short sentences and "
+                "let the other person talk.\n"
+                "- call args: {\"to\": \"+15195551234\", \"message\": \"optional "
+                "short thing to say first\"}. Use it when David asks you to "
+                "phone someone. Only the owner and the saved contacts may be "
+                "dialled; if the tool says the number is not on the allow-list, "
+                "tell David to add it on the Phone page instead of trying again.\n"
+                "- status args: {} returns the number, the webhook and recent "
+                "calls.\n"
+                "- hangup args: {} ends the newest active call.\n"
+                "- contacts args: {} lists who you may call.\n"
+                "A call you placed rings; do not say anyone answered, agreed or "
+                "heard you until the tool's result says the call connected. "
+                "You also answer inbound calls yourself through the same line, "
+                "so do not invent a call that is not happening. "
+                "Example: <tool_call>{\"tool\": \"PhonePlugin\", \"command\": "
+                "\"call\", \"args\": {\"to\": \"+15195551234\", "
+                "\"message\": \"The parcel is at the door.\"}}</tool_call>"
+            )
+    return None
+
+
 def available_commands_prompt(plugins, max_cmds=200):
-    """Generate the available-commands list from the loaded plugins."""
-    cmds = []
+    """Generate the available-commands list from the loaded plugins.
+
+    One line per plugin with every command it exposes. The old flat list
+    was capped at max_cmds across all plugins, so whole plugins disappeared
+    past the cut (Wyze's `speak` never reached the model), and bare names
+    did not say which plugin owned them.
+    """
+    lines = []
     for plugin in plugins:
         try:
-            cmds.extend(plugin.get_commands())
+            raw = plugin.get_commands()
         except Exception:
             continue
-    if not cmds:
+        cmds = []
+        for c in raw:
+            if isinstance(c, str):
+                cmds.append(c)
+            elif isinstance(c, dict):
+                name = c.get("name") or c.get("command")
+                if name:
+                    cmds.append(str(name))
+        if not cmds:
+            continue
+        lines.append(f"- {plugin.name}: " + ", ".join(cmds[:max_cmds]))
+    if not lines:
         return ""
-    cmds = cmds[:max_cmds]
-    return "\n\nAvailable commands:\n" + "\n".join(f"- {c}" for c in cmds)
+    return ("\n\nAvailable commands (call one as "
+            "{\"tool\": \"<plugin>\", \"command\": \"<command>\", "
+            "\"args\": {...}}):\n" + "\n".join(lines))
 
 
 # ----------------------------------------------------------------------
@@ -1108,8 +1998,8 @@ def synthesis_prompt(query, context_blocks):
 def build_system_prompt(cfg, plugins):
     """Assemble the static system_prompt string. Order matters: persona
     first, then tool format, then plugin-specific routing, then memory,
-    then the permanent codebase-documentation rule, then dev-mode (gated),
-    then commands list, then examples.
+    then the permanent codebase-documentation rule, then dev-mode and
+    game-mode (both gated), then commands list, then examples.
 
     Per-turn dynamic content (don't-forget, notebook, recent context,
     auto-recall) is injected by memory.build_prompt_extras as system
@@ -1126,10 +2016,23 @@ def build_system_prompt(cfg, plugins):
         MEMORY_TOOLS_PROMPT,
         CODEBASE_TESTING_PROMPT,
         CODEBASE_DOCUMENTATION_PROMPT,
+        GAME_REQUEST_PROMPT,
     ]
+    goals_block = goals_prompt(plugins)
+    if goals_block:
+        parts.append(goals_block)
     wiz = wiz_smart_prompt(plugins)
     if wiz:
         parts.append(wiz)
+    rainbow = wiz_rainbow_prompt(plugins)
+    if rainbow:
+        parts.append(rainbow)
+    fire = wiz_fire_prompt(plugins)
+    if fire:
+        parts.append(fire)
+    fade = wiz_fade_prompt(plugins)
+    if fade:
+        parts.append(fade)
     app_launcher = app_launcher_prompt(plugins)
     if app_launcher:
         parts.append(app_launcher)
@@ -1145,6 +2048,9 @@ def build_system_prompt(cfg, plugins):
     homo_tunes = homo_tunes_prompt(plugins)
     if homo_tunes:
         parts.append(homo_tunes)
+    homo_heal = homo_heal_prompt(plugins)
+    if homo_heal:
+        parts.append(homo_heal)
     desktop_input = desktop_input_prompt(plugins)
     if desktop_input:
         parts.append(desktop_input)
@@ -1154,9 +2060,17 @@ def build_system_prompt(cfg, plugins):
     image_gen = image_generation_prompt(plugins)
     if image_gen:
         parts.append(image_gen)
+    phone = phone_prompt(plugins)
+    if phone:
+        parts.append(phone)
     dev_mode = bool(cfg.get("dev_mode_enabled", False))
     if dev_mode:
         parts.append(dev_workflow_prompt(cfg))
+    if bool(cfg.get("game_mode_enabled", False)):
+        parts.append(game_builder_prompt(cfg))
+    cartoon = cartoon_prompt(plugins)
+    if cartoon:
+        parts.append(cartoon)
     moods = face_mood_prompt(plugins)
     if moods:
         parts.append(moods)

@@ -34,9 +34,9 @@
       <div class="hero-copy">
         <p class="eyebrow">Make room for the next edit</p>
         <h1 id="page-title">Memory, without the guesswork.</h1>
-        <p class="lede">Release Sepian's idle local image model, compact its
-          Python heap, and see exactly how much breathing room is left before
-          an image edit.</p>
+        <p class="lede">Release the model box&#8217;s idle GPU pipelines, hand
+          cached VRAM back to the driver, and see how much of Adam&#8217;s card
+          is left before an image edit.</p>
         <div class="hero-actions">
           <button type="button" class="primary-btn" id="optimize">
             <span class="bolt" aria-hidden="true">&#10022;</span>
@@ -52,42 +52,42 @@
         <div class="ring" id="ring" style="--used: 0">
           <div class="ring-inner">
             <strong id="available-gb">&#8212;</strong>
-            <span>GB available</span>
+            <span>GB VRAM free</span>
           </div>
         </div>
         <div class="gauge-copy">
           <p id="health" class="health"><span class="health-dot" aria-hidden="true"></span>
             <span id="health-text">Checking memory</span></p>
-          <p id="gauge-label" class="gauge-note">Reading this machine&#8217;s memory.</p>
+          <p id="gauge-label" class="gauge-note">Reading Adam&#8217;s GPU.</p>
         </div>
       </div>
     </section>
 
-    <section class="metrics" aria-label="System memory at a glance">
+    <section class="metrics" aria-label="GPU memory on the model box">
       <article class="metric">
-        <p class="metric-label">Used RAM</p>
+        <p class="metric-label">Used VRAM</p>
         <p class="metric-value" id="used-ram">&#8212;</p>
         <p class="metric-note" id="used-percent">of total</p>
       </article>
       <article class="metric">
-        <p class="metric-label">File cache</p>
+        <p class="metric-label">Torch cache</p>
         <p class="metric-value" id="cached-ram">&#8212;</p>
-        <p class="metric-note">reclaimable by the kernel if needed</p>
+        <p class="metric-note">reserved by torch, reclaimable</p>
       </article>
       <article class="metric">
-        <p class="metric-label">Swap in use</p>
+        <p class="metric-label">Adam RAM in use</p>
         <p class="metric-value" id="swap-used">&#8212;</p>
-        <p class="metric-note" id="swap-total">of swap</p>
+        <p class="metric-note" id="swap-total">of the model box&#8217;s RAM</p>
       </article>
       <article class="metric">
-        <p class="metric-label">Sepian process</p>
+        <p class="metric-label">Adam image server</p>
         <p class="metric-value" id="process-ram">&#8212;</p>
-        <p class="metric-note">RAM held by this Sepian instance</p>
+        <p class="metric-note">RAM held by the service on Adam</p>
       </article>
       <article class="metric" id="gpu-metric" hidden>
-        <p class="metric-label">GPU VRAM</p>
+        <p class="metric-label">GPU card</p>
         <p class="metric-value" id="gpu-ram">&#8212;</p>
-        <p class="metric-note" id="gpu-note">image-model memory</p>
+        <p class="metric-note" id="gpu-note">Adam&#8217;s adapter</p>
       </article>
     </section>
 
@@ -96,15 +96,15 @@
         <div class="card-head">
           <div>
             <p class="eyebrow">Working set</p>
-            <h2 id="image-title">Local image model</h2>
+            <h2 id="image-title">GPU pipelines on Adam</h2>
           </div>
           <span class="pill" id="image-pill">Checking</span>
         </div>
         <p class="model-name" id="image-model">Looking for the local backend&#8230;</p>
-        <p class="card-note" id="image-detail">Sepian loads image models on
+        <p class="card-note" id="image-detail">Adam loads image models on
           demand and keeps them ready for the next edit.</p>
-        <p class="card-foot">Optimizing releases this model only when it is
-          idle. The next image request reloads it automatically.</p>
+        <p class="card-foot">Optimizing releases these pipelines only when the
+          card is idle. The next image request reloads them automatically.</p>
       </section>
 
       <section class="card cleanup-card" aria-labelledby="cleanup-title">
@@ -125,13 +125,13 @@
       <div class="card-head">
         <div>
           <p class="eyebrow">Read-only view</p>
-          <h2 id="process-title">Largest memory users</h2>
+          <h2 id="process-title">Largest memory users on Adam</h2>
         </div>
-        <span class="count-pill">Top 7 by resident memory</span>
+        <span class="count-pill">Top 7 on the model box</span>
       </div>
       <div class="table-wrap">
         <table>
-          <caption class="sr-only">Processes using the most system memory</caption>
+          <caption class="sr-only">Processes on Adam using the most memory</caption>
           <thead>
             <tr>
               <th scope="col">Process</th>
@@ -150,15 +150,17 @@
 
     <aside class="honest-note" aria-label="What the optimizer can do">
       <strong>Safe by design.</strong>
-      This runs entirely in user space. It cannot make the kernel drop other
-      apps' caches, force a program to release memory, or magically add RAM.
-      It returns the memory Sepian owns and shows you where the rest is going.
+      A pipeline is only released when the card is idle, so a render in flight
+      is never interrupted, and the next image request reloads the model
+      exactly as before. Nothing is evicted from other processes, no memory is
+      added, and Sepian&#8217;s own models still take the card when they need it.
     </aside>
   </main>
 
   <div class="toast" id="toast" role="alert" aria-live="assertive" hidden></div>
 </div>
 
-<script src="/static/memory.js?v=2"></script>
+<script src="/static/launchbar.js?v=4"></script>
+<script src="/static/memory.js?v=3"></script>
 </body>
 </html>

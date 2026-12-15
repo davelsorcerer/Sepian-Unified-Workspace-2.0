@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=HoMo X11 Session
+Comment=HoMo Window Manager with HoMo Sepian Manager
+Exec=/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/start_homo_x11.sh
+Type=Application
+DesktopNames=HoMo
+X-GDM-SessionRegisters=true

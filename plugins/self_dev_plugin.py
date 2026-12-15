@@ -58,6 +58,9 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
         # The main app sets this so we can hand UI requests back to the main
         # thread. If unset, every request returns an error instead of hanging.
         self._approval_callback = None
+        # Optional permission hook, set by the web server: fn() -> bool.
+        # While it says no, nothing in this plugin may run.
+        self.web_gate = None
 
         # Thread-safe queue of pending requests awaiting a decision. This
         # used to be initialised in set_bus(), which meant any use before
@@ -1459,6 +1462,11 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
     # ------------------------------------------------------------------ #
 
     def execute(self, command, args):
+        gate = getattr(self, "web_gate", None)
+        if gate is not None and not gate():
+            return {"ok": False, "needs_password": True,
+                    "error": "locked: this needs Sepian's password. "
+                             "Unlock the page, then ask again."}
         if not self.enabled:
             return {"ok": False,
                     "error": "SelfDevPlugin is disabled. Enable dev_mode in "

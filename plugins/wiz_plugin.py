@@ -148,7 +148,19 @@ SCENE_IDS = _scene_ids()
 
 
 class WizPlugin(SepianPlugin):
-    """Control WiZ lights and plugs locally over UDP."""
+    """Control WiZ lights and plugs locally over UDP.
+
+    Configured devices keep their friendly names. When a bulb has moved to a
+    new DHCP address, a failed command triggers one discovery pass and the
+    bulb is matched again by MAC address, so the saved IP self-heals.
+    """
+
+    COLOUR_EFFECTS = (
+        "WizRainbowPlugin",
+        "WizFirePlugin",
+        "WizFadePlugin",
+        "HomoBeatLightsPlugin",
+    )
 
     def __init__(self):
         super().__init__()
@@ -163,9 +175,11 @@ class WizPlugin(SepianPlugin):
         self._configured: List[dict] = []
         self._discovered: Dict[str, dict] = {}
         self._last_discovery_error = ""
+        self._last_discovery_at = 0.0
         self._warnings: List[str] = []
         self._min_temp = MIN_TEMP
         self._max_temp = MAX_TEMP
+        self._app = None
 
     # ------------------------------------------------------------------
     # Plugin metadata / config
@@ -173,6 +187,10 @@ class WizPlugin(SepianPlugin):
 
     def get_description(self) -> str:
         return "WiZ smart lights and plugs over local UDP (no Home Assistant)"
+
+    def set_app(self, app) -> None:
+        """Keep the app so a direct colour can stop running light effects."""
+        self._app = app
 
     def get_commands(self) -> List[str]:
         return [
@@ -432,6 +450,7 @@ class WizPlugin(SepianPlugin):
             }
 
         self._discovered = {}
+        self._last_discovery_at = time.monotonic()
         errors = []
         payloads = [
             ("getSystemConfig", {}),
@@ -583,38 +602,146 @@ class WizPlugin(SepianPlugin):
         })
         cached["online"] = True
         pilot = cached.setdefault("pilot", {})
-        for key, value in (params or {}).items():
+        params = params or {}
+        # Colour, white temperature and scene are mutually exclusive on WiZ
+        # bulbs. Drop the old mode so status does not report both.
+        if any(key in params for key in ("r", "g", "b")):
+            for key in ("temp", "sceneId"):
+                pilot.pop(key, None)
+        elif "temp" in params:
+            for key in ("r", "g", "b", "sceneId"):
+                pilot.pop(key, None)
+        elif "sceneId" in params:
+            for key in ("temp", "r", "g", "b"):
+                pilot.pop(key, None)
+        for key, value in params.items():
             pilot[key] = value
 
+    @staticmethod
+    def _ok_result(device: dict, params: dict, response: dict) -> dict:
+        return {
+            "ok": True,
+            "device": device.get("name"),
+            "ip": device["ip"],
+            "applied": dict(params),
+            "result": response.get("result", {}),
+        }
+
     def _send_to_targets(self, targets: List[dict], params: dict) -> dict:
-        results = []
+        results: List[dict] = []
+        pending: List[Tuple[dict, dict]] = []
         for device in targets:
             response = self._udp_call(device["ip"], "setPilot", params)
             if response.get("ok"):
                 self._cache_pilot(device, params)
-                results.append({
-                    "ok": True,
-                    "device": device.get("name"),
-                    "ip": device["ip"],
-                    "applied": dict(params),
-                    "result": response.get("result", {}),
-                })
+                results.append(self._ok_result(device, params, response))
             else:
-                results.append({
-                    "ok": False,
-                    "device": device.get("name"),
-                    "ip": device["ip"],
-                    "error": response.get("error", "WiZ request failed"),
-                })
+                pending.append((device, response))
+
+        # A bulb that changed IP after a router restart still keeps its MAC.
+        # Discover once, move the stale target to the new address and retry.
+        if pending and self.auto_discover and self._refresh_target_ips(
+                [device for device, _response in pending]):
+            still_pending: List[Tuple[dict, dict]] = []
+            for device, _old_response in pending:
+                response = self._udp_call(device["ip"], "setPilot", params)
+                if response.get("ok"):
+                    self._cache_pilot(device, params)
+                    results.append(self._ok_result(device, params, response))
+                else:
+                    still_pending.append((device, response))
+            pending = still_pending
+
+        for device, response in pending:
+            results.append({
+                "ok": False,
+                "device": device.get("name"),
+                "ip": device["ip"],
+                "error": response.get("error", "WiZ request failed"),
+            })
+
         if not results:
             return {"ok": False, "error": "No WiZ devices matched"}
         if len(results) == 1:
-            return results[0]
-        return {
+            single = results[0]
+            if not single.get("ok"):
+                single["hint"] = self._unreachable_hint()
+            return single
+        out = {
             "ok": all(item.get("ok") for item in results),
             "count": len(results),
             "results": results,
         }
+        if not any(item.get("ok") for item in results):
+            out["hint"] = self._unreachable_hint()
+        return out
+
+    def _unreachable_hint(self) -> str:
+        """Say where this computer is, so a network mismatch is obvious."""
+        local = self._local_ip()
+        where = f" This computer is at {local}." if local else ""
+        return (
+            f"No WiZ device answered.{where} The bulbs may have new IP "
+            "addresses or be on another network. Connect this computer to "
+            "the same Wi-Fi as the bulbs, then run WizPlugin.discover."
+        )
+
+    @staticmethod
+    def _device_suffix(device: dict) -> str:
+        """Last four characters of the MAC, or of the name as a fallback."""
+        mac = re.sub(r"[^0-9a-f]", "", str(device.get("mac") or "").lower())
+        if len(mac) >= 4:
+            return mac[-4:]
+        name = _norm_name(device.get("name")).replace(" ", "")
+        return name[-4:] if name else ""
+
+    @classmethod
+    def _same_device(cls, first: dict, second: dict) -> bool:
+        mac = re.sub(r"[^0-9a-f]", "", str(first.get("mac") or "").lower())
+        other_mac = re.sub(
+            r"[^0-9a-f]", "", str(second.get("mac") or "").lower())
+        if mac and other_mac:
+            return mac == other_mac
+        suffix = cls._device_suffix(first)
+        return bool(suffix) and suffix == cls._device_suffix(second)
+
+    def _match_discovered(self, device: dict) -> Optional[dict]:
+        for candidate in self._discovered.values():
+            if self._same_device(device, candidate):
+                return candidate
+        return None
+
+    def _refresh_target_ips(self, devices: List[dict]) -> bool:
+        """Discover once and move stale targets to their new address."""
+        if not self.auto_discover or not devices:
+            return False
+        if (not self._discovered
+                or time.monotonic() - self._last_discovery_at > 2.0):
+            self._discover()
+        changed = False
+        for device in devices:
+            match = self._match_discovered(device)
+            if not match or match.get("ip") == device.get("ip"):
+                continue
+            old_ip = device.get("ip")
+            device["ip"] = match["ip"]
+            device["online"] = True
+            for key in ("mac", "module", "type"):
+                if not device.get(key) and match.get(key):
+                    device[key] = match[key]
+            for configured in self._configured:
+                if configured is device:
+                    continue
+                if (configured.get("ip") == old_ip
+                        or self._same_device(configured, device)):
+                    configured["ip"] = match["ip"]
+            print(
+                f"[Wiz] {device.get('name') or 'device'} moved "
+                f"{old_ip} -> {match['ip']}",
+                flush=True,
+            )
+            changed = True
+        return changed
 
     # ------------------------------------------------------------------
     # Device lookup / target resolution
@@ -626,6 +753,11 @@ class WizPlugin(SepianPlugin):
         for configured in self._configured:
             device = dict(configured)
             discovered = self._discovered.get(device["ip"], {})
+            if not discovered:
+                moved = self._match_discovered(device)
+                if moved:
+                    device["ip"] = moved["ip"]
+                    discovered = moved
             for key in ("mac", "module", "type", "pilot", "last_seen"):
                 if not device.get(key) and discovered.get(key):
                     device[key] = discovered[key]
@@ -822,6 +954,8 @@ class WizPlugin(SepianPlugin):
         if bool(args.get("with_state", False)):
             for device in devices:
                 response = self._udp_call(device["ip"], "getPilot")
+                if not response.get("ok") and self._refresh_target_ips([device]):
+                    response = self._udp_call(device["ip"], "getPilot")
                 if response.get("ok"):
                     self._cache_pilot(device, response.get("result", {}))
         return {
@@ -838,6 +972,8 @@ class WizPlugin(SepianPlugin):
         results = []
         for device in targets:
             response = self._udp_call(device["ip"], "getPilot")
+            if not response.get("ok") and self._refresh_target_ips([device]):
+                response = self._udp_call(device["ip"], "getPilot")
             if not response.get("ok"):
                 results.append({
                     "ok": False,
@@ -906,8 +1042,13 @@ class WizPlugin(SepianPlugin):
             parsed = self._parse_color(color)
             if parsed is None:
                 return {"ok": False, "error": self._color_error()}
+            params.pop("temp", None)
             params.update({"r": parsed[0], "g": parsed[1], "b": parsed[2]})
-        return self._send_to_targets(targets, params)
+        stopped = self._stop_effects() if (temp is not None or color is not None) else []
+        result = self._send_to_targets(targets, params)
+        if stopped and isinstance(result, dict):
+            result["stopped_effects"] = stopped
+        return result
 
     def _cmd_turn_off(self, args: dict) -> dict:
         targets, error = self._resolve_targets(args)
@@ -922,6 +1063,8 @@ class WizPlugin(SepianPlugin):
         results = []
         for device in targets:
             current = self._udp_call(device["ip"], "getPilot")
+            if not current.get("ok") and self._refresh_target_ips([device]):
+                current = self._udp_call(device["ip"], "getPilot")
             if not current.get("ok"):
                 results.append({
                     "ok": False,
@@ -992,7 +1135,35 @@ class WizPlugin(SepianPlugin):
         pct = self._percent(args)
         if pct is not None:
             params["dimming"] = max(MIN_DIMMING, pct)
-        return self._send_to_targets(targets, params)
+        stopped = self._stop_effects()
+        result = self._send_to_targets(targets, params)
+        if stopped and isinstance(result, dict):
+            result["stopped_effects"] = stopped
+        return result
+
+    def _stop_effects(self) -> List[str]:
+        """Stop running colour effects so a direct colour stays put."""
+        manager = getattr(self._app, "plugin_manager", None)
+        if manager is None or not hasattr(manager, "get_plugin"):
+            return []
+        stopped: List[str] = []
+        for name in self.COLOUR_EFFECTS:
+            plugin = manager.get_plugin(name)
+            if plugin is None or plugin is self:
+                continue
+            try:
+                status = plugin.execute("status", {})
+                if not (isinstance(status, dict) and status.get("running")):
+                    continue
+                plugin.execute("stop", {})
+                stopped.append(name)
+                print(
+                    f"[Wiz] stopped {name} so the direct colour stays put",
+                    flush=True,
+                )
+            except Exception as exc:
+                print(f"[Wiz] could not stop {name}: {exc}", flush=True)
+        return stopped
 
     def _cmd_set_temp(self, args: dict) -> dict:
         targets, error = self._resolve_targets(args)
@@ -1006,7 +1177,11 @@ class WizPlugin(SepianPlugin):
         pct = self._percent(args)
         if pct is not None:
             params["dimming"] = max(MIN_DIMMING, pct)
-        return self._send_to_targets(targets, params)
+        stopped = self._stop_effects()
+        result = self._send_to_targets(targets, params)
+        if stopped and isinstance(result, dict):
+            result["stopped_effects"] = stopped
+        return result
 
     def _cmd_set_scene(self, args: dict) -> dict:
         targets, error = self._resolve_targets(args)
@@ -1037,7 +1212,11 @@ class WizPlugin(SepianPlugin):
         pct = self._percent(args)
         if pct is not None:
             params["dimming"] = max(MIN_DIMMING, pct)
-        return self._send_to_targets(targets, params)
+        stopped = self._stop_effects()
+        result = self._send_to_targets(targets, params)
+        if stopped and isinstance(result, dict):
+            result["stopped_effects"] = stopped
+        return result
 
     # ------------------------------------------------------------------
     # Small parsing helpers

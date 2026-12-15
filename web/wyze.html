@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#06080b">
+  <title>Wyze Cameras</title>
+  <link rel="icon" type="image/svg+xml" href="/static/wyze-mark.svg">
+  <link rel="stylesheet" href="/static/wyze.css?v=3">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the cameras</a>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Back to Sepian">
+      <img class="brand-mark" src="/static/wyze-mark.svg" alt="">
+      <span class="brand-name">Wyze</span>
+      <span class="brand-sub">Cameras</span>
+    </a>
+
+    <div class="top-state">
+      <span id="conn-pill" class="conn-pill"><span class="conn-dot" aria-hidden="true"></span>
+        <span id="conn-text">Connecting…</span></span>
+    </div>
+
+    <div class="top-actions">
+      <button type="button" class="chip-btn" id="btn-refresh" title="Refresh cameras">Refresh</button>
+      <a class="chip-btn" href="/" title="Return to Sepian">Sepian</a>
+    </div>
+  </header>
+
+  <main id="main" class="workspace">
+    <section id="setup" class="setup" aria-labelledby="setup-title" hidden>
+      <div class="setup-copy">
+        <p class="eyebrow">One-time sign-in</p>
+        <h1 id="setup-title">Connect your Wyze account</h1>
+        <p id="setup-lede">
+          Wyze has no open camera API, so this uses your own Wyze developer
+          key. Create one at
+          <a href="https://developer-api-console.wyze.com/" target="_blank" rel="noopener">developer-api-console.wyze.com</a>
+          (free, one key per account) and paste the key and key ID below.
+          Sepian keeps the access token, the key pair and — if you use two-factor
+          authentication — the authenticator secret; your password is never
+          written to disk.
+        </p>
+        <p class="setup-hint" id="setup-hint"></p>
+      </div>
+
+      <form id="connect-form" class="setup-form" autocomplete="off">
+        <label for="wyze-email">Wyze email</label>
+        <input id="wyze-email" type="email" inputmode="email" autocomplete="username"
+               autocapitalize="none" spellcheck="false" placeholder="you@example.com">
+
+        <label for="wyze-password">Password</label>
+        <input id="wyze-password" type="password" autocomplete="current-password"
+               placeholder="Wyze account password">
+
+        <div class="field-row">
+          <div>
+            <label for="wyze-api-key">API key <span class="optional">first value</span></label>
+            <input id="wyze-api-key" type="password" autocomplete="off"
+                   autocapitalize="none" spellcheck="false"
+                   placeholder="Long 64-character key">
+          </div>
+          <div>
+            <label for="wyze-key-id">API ID <span class="optional">second value</span></label>
+            <input id="wyze-key-id" type="text" autocomplete="off"
+                   autocapitalize="none" spellcheck="false"
+                   placeholder="744d93e4-2582-429d-…">
+          </div>
+        </div>
+        <p class="setup-note" id="keys-state"></p>
+
+        <label for="wyze-totp">Authenticator secret <span class="optional">(only with 2FA)</span></label>
+        <input id="wyze-totp" type="password" autocomplete="off"
+               placeholder="TOTP secret, e.g. JBSWY3DPEHPK3PXP">
+
+        <button type="submit" class="primary-btn" id="btn-connect">Connect Wyze</button>
+        <p id="connect-note" class="setup-note" role="status" aria-live="polite"></p>
+      </form>
+    </section>
+
+    <section id="notice" class="notice" role="status" aria-live="polite" hidden>
+      <p id="notice-text"></p>
+    </section>
+
+    <section id="voice-panel" class="voice-panel" hidden>
+      <div class="voice-copy">
+        <p class="eyebrow">Adam through the camera</p>
+        <h2>Speech volume</h2>
+        <p>Level of the audio Adam sends to the camera speaker. The camera's
+          own speaker volume is fixed by firmware, so this is the control that
+          makes Adam louder or quieter.</p>
+      </div>
+      <div class="volume-control">
+        <input id="speak-volume" type="range" min="0" max="200" step="5"
+               value="100" aria-label="Adam's speech volume">
+        <output id="speak-volume-value" for="speak-volume">100%</output>
+      </div>
+    </section>
+
+    <div class="workspace-head">
+      <h2 id="cameras-title">Cameras</h2>
+      <p id="cameras-note" class="workspace-note"></p>
+    </div>
+
+    <div id="cameras" class="camera-grid" aria-labelledby="cameras-title"></div>
+
+    <p id="empty" class="empty" hidden>
+      No cameras showed up on this account yet. Add a camera in the Wyze app,
+      then press Refresh.
+    </p>
+
+    <p class="api-note">
+      Wyze's cloud gives this sign-in no stills or video, so cards show state
+      and the latest event. <strong>Live</strong> pulls the camera's stream
+      from the local Wyze bridge (<code>./wyze_bridge.sh</code>); turn off / on
+      is the camera's own power switch in the Wyze app. Motion and sound
+      detection are changed on the camera; the spotlight is shown for status
+      only because Wyze's cloud API ignores remote spotlight changes on this
+      model.
+    </p>
+  </main>
+
+  <footer class="statusbar">
+    <span id="status-text" class="status-text" role="status" aria-live="polite">Ready</span>
+    <span id="status-right" class="status-right"></span>
+  </footer>
+</div>
+
+<dialog id="live-dialog" class="live-dialog" aria-labelledby="live-title">
+  <header class="live-head">
+    <h2 id="live-title">Live view</h2>
+    <button type="button" class="live-stop" id="live-stop">Stop</button>
+  </header>
+  <img id="live-img" class="live-frame" alt="Live view from the camera">
+  <p id="live-note" class="live-note" role="status" aria-live="polite"></p>
+</dialog>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
+
+<script src="/static/launchbar.js?v=4" data-fit="viewport"></script>
+  <script src="/static/wyze.js?v=5"></script>
+</body>
+</html>

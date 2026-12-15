@@ -57,7 +57,7 @@ config/memory files on disk.
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
 | `plugins/` | 31 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
 | `FireSepianHead/` | **Desktop Tk head assets** (1380×752 wide frames) — see §5.4. |
-| `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1024×1536 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
+| `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1536×2304 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
 | `AdamLegionApple/` | Legacy square head assets (1024×1024) — kept as automatic fallback. |
 | `sepianfacemood/` | Cosmetic stills and folder animations; `wave/` and `shrug/` are the portrait web body combos. See §5.4. |
 | `tests/` | Regression suites (see §4). |
@@ -67,7 +67,7 @@ config/memory files on disk.
 | `~/sepian_server_mount/config.json` | **APP config** (§6). Also audit logs + SelfDev snapshots. |
 | `~/sepian_server_mount/video_contacts.json` | Messenger contacts for the video-call picker. |
 | `~/sepian_server_mount/video_profile/` | Dedicated Chrome profile — Facebook login persists here. |
-| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions. A fresh trusted face (default `david`) can authorize `click`/`move`/`scroll`; `type` and `key` always use the approval callback. `dry_run` returns a plan; `find_target` is read-only; stale/unknown/low-confidence faces fall back to the dialog. |
+| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions, plus `open` (app, page or file) and `close` (named app by SIGTERM, else alt+F4). Wayland input uses the kernel virtual device in `uinput_input.py`, because XTEST never reaches native Wayland windows; the Wayland screenshot goes through the desktop's own screenshot tool. Approval is off by default (`approval_required: false`), so every action runs without a dialog; set it true to gate them, where a fresh trusted face (default `david`) can still authorize `click`/`move`/`scroll` and `type`/`key` ask. `dry_run` returns a plan; `find_target` is read-only. A click or move outside the screen is refused with the real size instead of clamped, and `close` returns `window_closed` (true/false for a named X11 window, "unknown" for a Wayland one). |
 | `plugins/plugin_config.json` | **PLUGIN config** (§6). The root-level `plugin_config.json` is a decoy nothing reads. |
 | `memory_vaults/` | `projects.md` / `people.md` / `system.md` — **orphaned**: no code reads or writes these (§8). |
 | `adamtoeva/`, `eva_sul_server.py` | Cross-node bridge (Eva side): SUL protocol, approval sender. |
@@ -167,6 +167,19 @@ A code change is not done until the relevant test returns `ok=true` and
 `exit_code=0`; add a focused test when none exists. The system prompt carries
 the same rule.
 
+**Game Mode (game builder).** Quick Settings -> Game Mode (or `/game on`)
+sets `cfg["game_mode_enabled"]` and gives Adam the same SelfDevPlugin and
+shell tools as Dev Mode, with a prompt that makes him plan, write, run, test
+and fix a complete game in `games/<name>/`. The browser test is a
+`#selftest=1` run that drives the game and asserts a score and restart, not
+a page load. Every write and command still waits for approval. Turning Dev
+Mode off keeps the tools on while Game Mode is on, and the reverse. Only the
+local app or an unlocked browser may change the mode; a chat-only account
+is refused. `prompts.game_builder_prompt` carries the workflow;
+`GAME_REQUEST_PROMPT` is always on, so a plain "make a game" request uses
+the same stance. `tests/test_game_mode.py` covers the prompt, the shared
+tool switch, the toggle and `/game`.
+
 ---
 
 ## 5. Core flows
@@ -176,7 +189,8 @@ the same rule.
 ```
 _send (4212)
   empty-guard → _turn_active guard (4219)
-  → T> terminal branch → slash commands (/approve, /sticky, /restart)
+  → T> terminal branch → slash commands (/approve, /sticky, /restart,
+    /game on|off)
   → emotion update → file block → display User → messages.append
   → _save_chat_history → _query_llm (4312)
 ```
@@ -399,12 +413,87 @@ _send (4212)
   last frame until `end_tool_wait`. `SepianApp._mood_only_calls` keeps
   face-mood-only tool rounds out of it — a real tool mixed in still
   triggers it.
-- **Web body: `AdamBody/` (portrait).** `FaceAssets`
+- **Web body: `AdamBody/` (portrait).** All seventy-four frames are drawn by
+  `make_adam_body.py` (`venv/bin/python make_adam_body.py`; `--only`
+  rebuilds named frames, `--out` writes elsewhere): one renderer owns the
+  body, the head, the eyes and every viseme, so an overlay is the base
+  face's own feature redrawn at the same anchor — that is what keeps them
+  registered. Do not retouch a frame by hand; change the renderer and
+  rebuild. The eye overlays paint the whole head with `eyes="none"` and set
+  the new eyes on it, so a blink has no pale socket patch round it. The
+  figure wears a plain black shirt: open down the front, with one flat
+  collar leaf over each side of the neckline, a placket down each front
+  with its buttons, and a hem over the hips, so the belt shows in the
+  gap. The cloth is cut away in a V at the throat: the two front edges
+  hang almost straight from the collar to the hem and narrow only a little
+  at the belt, so the skin shows in a V that runs down to the waist, and
+  the machine parts sit on him. The hat, the dress coat, the keychain and
+  the staff are not part of this body. They are tools he can call:
+  `wear_hat`, `wear_coat`, `carry_keys`, `hold_staff`, `wear_speedo` and
+  `dress` are one-frame held poses in `sepianfacemood/`, each with
+  `combo.json` (`{"mode": "base", "once": true, "hold": true}`; the
+  hat and dress also set `"still": true`, so the shared head art cannot
+  paint over the hat), so the pose has no timer and stays until a
+  take-off command or `clear`; a mood or one-shot picture sits over it for
+  its run and `WebHead` then puts the held pose back. `take_off_hat`,
+  `take_off_coat`, `take_off_keys`, `put_down_staff` and
+  `take_off_speedo` restore the plain body and forget the held pose.
+  `wear_coat` adds the wide peaked lapels, the deep red lining and the
+  two long tails; `wear_hat` adds the black top hat, drawn after the
+  crop and before the crest so the mohawk stands in front of it;
+  `carry_keys` adds the left-hip key ring with two keys, a folding tool
+  and a brass bell; `hold_staff` puts the wooden staff with the carved
+  snake in his right hand; `dress` wears all four at once; `wear_speedo`
+  leaves the chest and legs bare and puts on a green brief with white
+  dots on the side panels (the groin pouch is plain) and two rainbow
+  suspenders. `clear` takes all of them off. Four
+  processors are seated in the skin
+  (dark package, gold pins, lit die, a short copper trace), and a bolted fan
+  exhaust vents the chest under the circuit-board heart in its bolted chest
+  window. The placket runs down each front with its buttons, and the two fronts
+  hang apart to a hem over the hips, so the belt shows in the gap.
+  The red trousers, cut a little closer to the leg now, and the leather belt
+  stay. The forearms are exposed below the rolled sleeves, and each is a
+  circuit board: a dark laminate
+  etched with copper and lit-cyan tracks that jog
+  at 45°, gold pads, drilled vias and one seated chip, with two power
+  rails and cyan/magenta rim light down its length. The tracks are etched
+  before the limb is shaded, so the pattern curves around the arm instead
+  of lying on it. The limbs still meet at machined ball joints (dark
+  socket, titanium ball, collar ring, two pins). The shoulder is different:
+  a bolted steel socket plate lies on the slope of the deltoid over the
+  sleeve, and the arm's titanium head ball sits in it and turns with the
+  arm, so a raised arm still comes out of the socket. The hands are machine parts
+  too: a dark wrist column leaves the ball and ends under a bolted steel palm
+  plate with a lit power slot, and four ball-hinged, two-jointed titanium
+  fingers and a thumb grow from the palm's edge. The column starts under the
+  ball and ends under the palm, so the hand is attached in every pose; where
+  a hand is held in front of the face (`POSES_FRONT`) the column and the hand
+  are painted after the head, or the head would hide the join. Everything
+  else is lit as a volume from a blurred coverage normal, with a rim light
+  on the trousers and pelvis. The head is a human skull under a red mohawk:
+  one crest about a third of the skull wide, from the forehead hairline over
+  the crown, made of uneven spikes over a dark root fade, with a short black
+  crop at the sides that comes down to the top of each ear and runs on into
+  a sideburn in front of it. `teleport.png` / `teleportA.png`
+  are RGBA with a portal glow, so the room photo shows through the flash.
+  `happy.png`, `sad.png`, `angry.png`, `surprised.png`, `stressed.png`
+  are full resting frames wearing one expression (`shrug.png` raises the
+  shoulders too). `FaceAssets.EXPRESSION_FILES` folds them into
+  `manifest["moods"]`, the map `set_mood()` validates a name against, so
+  the portrait body has its own expression art instead of a base.png
+  fallback; a same-named picture in `sepianfacemood/` still wins when it
+  matches this board.
+  `FaceAssets`
   (`sepian_web_app.py`) uses `AdamBody/base.png` when present; if it is
   absent, the first `baseN.png` (`base1.png`/`base2.png`) is promoted to
   the primary body so overlays still load. Missing `AdamBody/` falls back
   to `FireSepianHead/` (then `AdamLegionApple/`). The primary is a
-  transparent 1024×1536 full-body RGBA frame; overlays whose aspect ratio
+  transparent full-body RGBA frame at **1536×2304** (the same 2:3 board the
+  set has always used, rendered larger so the served 880 px asset stays
+  crisp; `FaceAssets` reads the size from `base.png` and the browser sizes
+  the stack from it, so the number is not hard-coded anywhere); overlays
+  whose aspect ratio
   differs from it are deliberately skipped, so the old 1380×752
   mood/viseme frames cannot paint a second body over the portrait art.
   `base_variants` lists the primary plus every other same-aspect-ratio
@@ -413,7 +502,7 @@ _send (4212)
   random 30–60 s idle timer when the head is IDLE and not speaking. This
   guarantees at least one change per turn without rapid churn. The
   full-body `breathing.png` plate is intentionally ignored: it is drawn in
-  `base.png`'s arms-out pose and would paint a second set of arms over
+  the arms-out pose and would paint a second set of arms over
   `base1`/`base2`. `turn_left.png` / `turn_right.png` are the far-zone head
   frames. The browser stacks every frame at
   `(0, 0)` in `#face-stack` (`web/index.html`); `#face-base` is the bottom
@@ -470,8 +559,10 @@ _send (4212)
   index response is `Cache-Control: no-cache`, so a reload revalidates the
   shell instead of pinning an older set of asset URLs.
 - **Wave base combo.** `sepianfacemood/wave/` contains `1-body.png`
-  (the full-body `bodywave` base), `2-wave-a.png`, `3-wave-b.png` and
-  `combo.json` (`{"mode": "base", "base": "1-body.png", "frames": 2}`).
+  (the full-body `bodywave` base), four arm frames (`2-wave-a.png`,
+  `3-wave-mid.png`, `4-wave-b.png`, `5-wave-mid2.png`) and `combo.json`
+  (`{"mode": "base", "base": "1-body.png", "frames": 4,
+  "duration": 6}`).
   `FaceAssets` records the folder in `manifest.base_anims` and the named
   base in `manifest.combo_bases`; the browser paints that base once and
   layers the two arm frames over it, so the torso and legs stay intact.
@@ -480,20 +571,83 @@ _send (4212)
   body. The project copy of `3-wave-b.png` has its translucent white
   source matte removed; the original in `Pictures/binaryadampics/` is
   untouched.
+- **Feeling combos.** `sepianfacemood/happy/`, `excited/`, `uncertain/`,
+  `sarcastic/` and `sad/` are five short full-body performances rendered
+  by `make_adam_moods.py` from `make_adam_body.py` poses `happy_low` /
+  `happy_high`, `excited_in` / `excited_out`, `uncertain`, `sarcastic`
+  with `clap_open` / `clap_shut`, and `sad_slump`. Each frame names its own
+  expression: `happy`, `excited`, `uncertain` and `sarcastic` are new
+  entries in `EXPRESSIONS` (a `grin`, `wobble` and `smirk` in `MOUTHS`, a
+  `gaze_dx` iris shift, and `Figure(tilt=…)`, which rotates the head about
+  the neck). All five set `"once": true, "still": true`, so the browser
+  plays them once with their baked-in faces and returns to the normal
+  body. The expression mouths only render now that `_paint_head` no longer
+  lets its `"rest"` default shadow `cfg["mouth"]`, which is why the
+  expression stills and `laugh` / `slap` / `shocked` were rebuilt with
+  this set.
+- **Kit overlays.** The hat, coat, keychain and staff are four transparent
+  layers on the body board: `AdamBody/kit_hat.png`, `kit_coat.png`,
+  `kit_keys.png` and `kit_staff.png`, built by `make_adam_kit.py`. They
+  are not body frames and are not painted into the normal body.
+  `FaceMoodPlugin` exposes `wear_hat`, `wear_coat`, `carry_keys`,
+  `hold_staff` and `dress`, plus `take_off_hat`, `take_off_coat`,
+  `take_off_keys`, `put_down_staff` and `undress`; `WebHead.wear_kit`
+  keeps the worn set in `equipment` and publishes it. `web/app.js` paints
+  the set over any body, mood or animation, so a mood cannot undress him.
+  The hat layer is the hat alone, solid, with a mohawk-shaped hole cut
+  from the base crest; the page tips it with the head-tilt moods, so its
+  brim and crest hole stay on the head. The staff lies under the body;
+  `hold_staff` also plays
+  `staff_body`, the plain staff-pose body that closes the hand round the
+  shaft. The speedo is the one body look, not an overlay, because it
+  removes the trousers, belt and shirt.
+- **Sequences.** `sequence` (alias `chain`) takes `faces`, `wear` and
+  `take_off` in one call. `WebHead.play_sequence` queues the faces and
+  starts the next when the current one ends; a new sequence replaces any
+  chain still waiting. `THINKING` at the next turn stops the old chain.
+  The overlay items go on at once; `speedo` returns as the body after the
+  faces. A worn kit pose comes back after the sequence. `clear` empties
+  the queue too. The page only receives the current mood or animation, so
+  a chain needs no browser code.
+- **Song.** The `singing` look plays Adam's built-in "Ta-Doot" song: a
+  twelve-second scat WAV (`web/audio/ta_doot.wav`, built by
+  `make_song.py`) and the `singing` combo (`sepianfacemood/singing/`, one
+  twelve-second base still with the mouth open). `web/app.js` lists the
+  combo in `ANIM_SOUNDS`, so the page starts the WAV when the combo
+  starts. The lyric is the ta-doot line. Call it with a short line when
+  the user asks for the song; it is cosmetic.
+- **Speedo.** `wear_speedo` is rendered by `Figure(wear=("speedo",))`:
+  the trousers, belt and shirt are skipped, `bare_leg` paints the legs
+  and pelvis in skin, `speedo_brief` paints the green brief with a
+  masked white-dot field and a plain pouch, and `suspenders` paints two
+  rainbow tubes with brass clips at the waistband. `take_off_speedo`
+  puts the trousers, shirt and belt back.
+- **Hell Soul combo.** `sepianfacemood/hellsoul/` contains three full-body
+  frames and `combo.json` (`{"mode": "base", "frames": 3, "duration": 7,
+  "once": true, "still": true}`). It is the summon: `1-hellsoul.png`
+  drops his arms and raises a low red glow, `2-hellsoul.png` throws both
+  hands open and brings the full aura up, and `3-hellsoul.png` holds it.
+  Each frame is rendered by `make_adam_moods.py` with `Figure(soul=...)`:
+  a body-shaped red halo built from the figure's own alpha, red rim light,
+  two rings of light that cross the body, and tapered flame tongues and
+  embers at the legs. The face in all three is the `possessed` expression
+  (brows down, lids low, mouth pressed). The summon is the aura alone:
+  the hat, coat, keys, staff and speedo are separate kit tools and are not
+  part of it.
 - **Shrug base combo.** `sepianfacemood/shrug/` contains one full-body
   `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1}`). The
   browser swaps the whole body for three seconds and returns to the normal
   base. The earlier wide `shrug.png` stays as `shrug-desktop.png` for the
   Tk head; the portrait web manifest rejects that board.
 - **Bow base combo.** `sepianfacemood/bow/` contains the standing
-  `bowA.png` and kneeling `bowB.png` full-body frames and `combo.json`
+  `bowA.png` and the bent-over `bowB.png` full-body frames and `combo.json`
   (`{"mode": "base", "frames": 2, "duration": 1.5, "once": true,
   "still": true}`). The browser replaces the body with A then B once,
   holds B until the short run ends, and returns to the normal body.
   `combo_stills` hides the shared face layers during the bow; `combo_once`
   makes the browser hold the final frame instead of looping back to A.
 - **Shake-head overlay combo.** `sepianfacemood/shakehead/` contains a
-  full-body `base.png`, head-and-shoulder turn overlays
+  full-body `base.png`, turned-head overlays
   `1-turn_left.png`, `3-turn_right.png`, and `5-turn_left.png`, and
   transparent `2/4/6-neutral.png` gaps. `combo.json` names the base and
   sets `{"mode": "base", "base": "base.png", "frames": 6, "duration":
@@ -551,7 +705,7 @@ _send (4212)
   `AdamBody/<mood>.png` overrides the legacy wide mood for the browser
   while keeping the command name; `wink` uses this so the Tk head keeps
   `sepianfacemood/wink.png` (1380×752) and the web gets
-  `AdamBody/wink.png` (1024×1536).
+  `AdamBody/wink.png` (1536×2304).
 - **Folder animations**: any **subfolder** of `sepianfacemood/` is a
   frame-sequence tool — folder name = command, its pictures play one per
   `face_anim_frame_seconds` (0.75 s) in natural filename order
@@ -680,7 +834,8 @@ back to themselves). Commands: `virtual_cam_status`, `start_avatar_camera`,
 `wake_word`, `wake_sensitivity`, `mic_device`, `tts_backend`, `tts_voice`,
 `whisper_model`, `energy_threshold`, `terminal_chat`, `barge_mode`,
 `barge_in_enabled`, `inject_history_into_context`, `max_tool_calls_per_turn`,
-`attach_max_bytes`, `notebook_path`, `auto_recall_*`, `dev_mode_enabled`.
+`attach_max_bytes`, `notebook_path`, `auto_recall_*`, `dev_mode_enabled`,
+`game_mode_enabled`.
 
 **Notable plugin keys:** `AecVadPlugin.config` (AEC/barge tuning),
 `ApprovedShellPlugin`, `SelfDevPlugin`, `WebSearchPlugin`,
@@ -1262,7 +1417,7 @@ config/memory files on disk.
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
 | `plugins/` | 31 `*_plugin.py` files; the log's `[Plugin] Loaded:` lines are the authoritative list of what actually registered (duplicate class names are skipped). See §11 for the full index. |
 | `FireSepianHead/` | **Desktop Tk head assets** (1380×752 wide frames) — see §5.4. |
-| `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1024×1536 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
+| `AdamBody/` | **Web portrait body, gaze, wink, mouths, and blink** (`base.png`, `wink.png`, `eyes_left.png`, `eyes_right.png`, `turn_left.png`, `turn_right.png`, `mouth-*.png`, `eyes_closed.png`, 1536×2304 RGBA) — preferred by `FaceAssets`; the room photo sits behind it. |
 | `AdamLegionApple/` | Legacy square head assets (1024×1024) — kept as automatic fallback. |
 | `sepianfacemood/` | Cosmetic stills and folder animations; `wave/` and `shrug/` are the portrait web body combos. See §5.4. |
 | `tests/` | Regression suites (see §4). |
@@ -1272,7 +1427,7 @@ config/memory files on disk.
 | `~/sepian_server_mount/config.json` | **APP config** (§6). Also audit logs + SelfDev snapshots. |
 | `~/sepian_server_mount/video_contacts.json` | Messenger contacts for the video-call picker. |
 | `~/sepian_server_mount/video_profile/` | Dedicated Chrome profile — Facebook login persists here. |
-| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions. A fresh trusted face (default `david`) can authorize `click`/`move`/`scroll`; `type` and `key` always use the approval callback. `dry_run` returns a plan; `find_target` is read-only; stale/unknown/low-confidence faces fall back to the dialog. |
+| `plugins/desktop_input_plugin.py` | `DesktopInputPlugin` — screenshot capture, natural-language target grounding through the main app model when it is multimodal (`gemma4`) or an explicitly configured vision model, and XTEST (`python-xlib`) / ydotool mouse and keyboard actions, plus `open` (app, page or file) and `close` (named app by SIGTERM, else alt+F4). Wayland input uses the kernel virtual device in `uinput_input.py`, because XTEST never reaches native Wayland windows; the Wayland screenshot goes through the desktop's own screenshot tool. Approval is off by default (`approval_required: false`), so every action runs without a dialog; set it true to gate them, where a fresh trusted face (default `david`) can still authorize `click`/`move`/`scroll` and `type`/`key` ask. `dry_run` returns a plan; `find_target` is read-only. A click or move outside the screen is refused with the real size instead of clamped, and `close` returns `window_closed` (true/false for a named X11 window, "unknown" for a Wayland one). |
 | `plugins/plugin_config.json` | **PLUGIN config** (§6). The root-level `plugin_config.json` is a decoy nothing reads. |
 | `memory_vaults/` | `projects.md` / `people.md` / `system.md` — **orphaned**: no code reads or writes these (§8). |
 | `adamtoeva/`, `eva_sul_server.py` | Cross-node bridge (Eva side): SUL protocol, approval sender. |
@@ -1372,6 +1527,19 @@ A code change is not done until the relevant test returns `ok=true` and
 `exit_code=0`; add a focused test when none exists. The system prompt carries
 the same rule.
 
+**Game Mode (game builder).** Quick Settings -> Game Mode (or `/game on`)
+sets `cfg["game_mode_enabled"]` and gives Adam the same SelfDevPlugin and
+shell tools as Dev Mode, with a prompt that makes him plan, write, run, test
+and fix a complete game in `games/<name>/`. The browser test is a
+`#selftest=1` run that drives the game and asserts a score and restart, not
+a page load. Every write and command still waits for approval. Turning Dev
+Mode off keeps the tools on while Game Mode is on, and the reverse. Only the
+local app or an unlocked browser may change the mode; a chat-only account
+is refused. `prompts.game_builder_prompt` carries the workflow;
+`GAME_REQUEST_PROMPT` is always on, so a plain "make a game" request uses
+the same stance. `tests/test_game_mode.py` covers the prompt, the shared
+tool switch, the toggle and `/game`.
+
 ---
 
 ## 5. Core flows
@@ -1381,7 +1549,8 @@ the same rule.
 ```
 _send (4212)
   empty-guard → _turn_active guard (4219)
-  → T> terminal branch → slash commands (/approve, /sticky, /restart)
+  → T> terminal branch → slash commands (/approve, /sticky, /restart,
+    /game on|off)
   → emotion update → file block → display User → messages.append
   → _save_chat_history → _query_llm (4312)
 ```
@@ -1604,12 +1773,87 @@ _send (4212)
   last frame until `end_tool_wait`. `SepianApp._mood_only_calls` keeps
   face-mood-only tool rounds out of it — a real tool mixed in still
   triggers it.
-- **Web body: `AdamBody/` (portrait).** `FaceAssets`
+- **Web body: `AdamBody/` (portrait).** All seventy-four frames are drawn by
+  `make_adam_body.py` (`venv/bin/python make_adam_body.py`; `--only`
+  rebuilds named frames, `--out` writes elsewhere): one renderer owns the
+  body, the head, the eyes and every viseme, so an overlay is the base
+  face's own feature redrawn at the same anchor — that is what keeps them
+  registered. Do not retouch a frame by hand; change the renderer and
+  rebuild. The eye overlays paint the whole head with `eyes="none"` and set
+  the new eyes on it, so a blink has no pale socket patch round it. The
+  figure wears a plain black shirt: open down the front, with one flat
+  collar leaf over each side of the neckline, a placket down each front
+  with its buttons, and a hem over the hips, so the belt shows in the
+  gap. The cloth is cut away in a V at the throat: the two front edges
+  hang almost straight from the collar to the hem and narrow only a little
+  at the belt, so the skin shows in a V that runs down to the waist, and
+  the machine parts sit on him. The hat, the dress coat, the keychain and
+  the staff are not part of this body. They are tools he can call:
+  `wear_hat`, `wear_coat`, `carry_keys`, `hold_staff`, `wear_speedo` and
+  `dress` are one-frame held poses in `sepianfacemood/`, each with
+  `combo.json` (`{"mode": "base", "once": true, "hold": true}`; the
+  hat and dress also set `"still": true`, so the shared head art cannot
+  paint over the hat), so the pose has no timer and stays until a
+  take-off command or `clear`; a mood or one-shot picture sits over it for
+  its run and `WebHead` then puts the held pose back. `take_off_hat`,
+  `take_off_coat`, `take_off_keys`, `put_down_staff` and
+  `take_off_speedo` restore the plain body and forget the held pose.
+  `wear_coat` adds the wide peaked lapels, the deep red lining and the
+  two long tails; `wear_hat` adds the black top hat, drawn after the
+  crop and before the crest so the mohawk stands in front of it;
+  `carry_keys` adds the left-hip key ring with two keys, a folding tool
+  and a brass bell; `hold_staff` puts the wooden staff with the carved
+  snake in his right hand; `dress` wears all four at once; `wear_speedo`
+  leaves the chest and legs bare and puts on a green brief with white
+  dots on the side panels (the groin pouch is plain) and two rainbow
+  suspenders. `clear` takes all of them off. Four
+  processors are seated in the skin
+  (dark package, gold pins, lit die, a short copper trace), and a bolted fan
+  exhaust vents the chest under the circuit-board heart in its bolted chest
+  window. The placket runs down each front with its buttons, and the two fronts
+  hang apart to a hem over the hips, so the belt shows in the gap.
+  The red trousers, cut a little closer to the leg now, and the leather belt
+  stay. The forearms are exposed below the rolled sleeves, and each is a
+  circuit board: a dark laminate
+  etched with copper and lit-cyan tracks that jog
+  at 45°, gold pads, drilled vias and one seated chip, with two power
+  rails and cyan/magenta rim light down its length. The tracks are etched
+  before the limb is shaded, so the pattern curves around the arm instead
+  of lying on it. The limbs still meet at machined ball joints (dark
+  socket, titanium ball, collar ring, two pins). The shoulder is different:
+  a bolted steel socket plate lies on the slope of the deltoid over the
+  sleeve, and the arm's titanium head ball sits in it and turns with the
+  arm, so a raised arm still comes out of the socket. The hands are machine parts
+  too: a dark wrist column leaves the ball and ends under a bolted steel palm
+  plate with a lit power slot, and four ball-hinged, two-jointed titanium
+  fingers and a thumb grow from the palm's edge. The column starts under the
+  ball and ends under the palm, so the hand is attached in every pose; where
+  a hand is held in front of the face (`POSES_FRONT`) the column and the hand
+  are painted after the head, or the head would hide the join. Everything
+  else is lit as a volume from a blurred coverage normal, with a rim light
+  on the trousers and pelvis. The head is a human skull under a red mohawk:
+  one crest about a third of the skull wide, from the forehead hairline over
+  the crown, made of uneven spikes over a dark root fade, with a short black
+  crop at the sides that comes down to the top of each ear and runs on into
+  a sideburn in front of it. `teleport.png` / `teleportA.png`
+  are RGBA with a portal glow, so the room photo shows through the flash.
+  `happy.png`, `sad.png`, `angry.png`, `surprised.png`, `stressed.png`
+  are full resting frames wearing one expression (`shrug.png` raises the
+  shoulders too). `FaceAssets.EXPRESSION_FILES` folds them into
+  `manifest["moods"]`, the map `set_mood()` validates a name against, so
+  the portrait body has its own expression art instead of a base.png
+  fallback; a same-named picture in `sepianfacemood/` still wins when it
+  matches this board.
+  `FaceAssets`
   (`sepian_web_app.py`) uses `AdamBody/base.png` when present; if it is
   absent, the first `baseN.png` (`base1.png`/`base2.png`) is promoted to
   the primary body so overlays still load. Missing `AdamBody/` falls back
   to `FireSepianHead/` (then `AdamLegionApple/`). The primary is a
-  transparent 1024×1536 full-body RGBA frame; overlays whose aspect ratio
+  transparent full-body RGBA frame at **1536×2304** (the same 2:3 board the
+  set has always used, rendered larger so the served 880 px asset stays
+  crisp; `FaceAssets` reads the size from `base.png` and the browser sizes
+  the stack from it, so the number is not hard-coded anywhere); overlays
+  whose aspect ratio
   differs from it are deliberately skipped, so the old 1380×752
   mood/viseme frames cannot paint a second body over the portrait art.
   `base_variants` lists the primary plus every other same-aspect-ratio
@@ -1618,7 +1862,7 @@ _send (4212)
   random 30–60 s idle timer when the head is IDLE and not speaking. This
   guarantees at least one change per turn without rapid churn. The
   full-body `breathing.png` plate is intentionally ignored: it is drawn in
-  `base.png`'s arms-out pose and would paint a second set of arms over
+  the arms-out pose and would paint a second set of arms over
   `base1`/`base2`. `turn_left.png` / `turn_right.png` are the far-zone head
   frames. The browser stacks every frame at
   `(0, 0)` in `#face-stack` (`web/index.html`); `#face-base` is the bottom
@@ -1675,8 +1919,10 @@ _send (4212)
   index response is `Cache-Control: no-cache`, so a reload revalidates the
   shell instead of pinning an older set of asset URLs.
 - **Wave base combo.** `sepianfacemood/wave/` contains `1-body.png`
-  (the full-body `bodywave` base), `2-wave-a.png`, `3-wave-b.png` and
-  `combo.json` (`{"mode": "base", "base": "1-body.png", "frames": 2}`).
+  (the full-body `bodywave` base), four arm frames (`2-wave-a.png`,
+  `3-wave-mid.png`, `4-wave-b.png`, `5-wave-mid2.png`) and `combo.json`
+  (`{"mode": "base", "base": "1-body.png", "frames": 4,
+  "duration": 6}`).
   `FaceAssets` records the folder in `manifest.base_anims` and the named
   base in `manifest.combo_bases`; the browser paints that base once and
   layers the two arm frames over it, so the torso and legs stay intact.
@@ -1685,20 +1931,83 @@ _send (4212)
   body. The project copy of `3-wave-b.png` has its translucent white
   source matte removed; the original in `Pictures/binaryadampics/` is
   untouched.
+- **Feeling combos.** `sepianfacemood/happy/`, `excited/`, `uncertain/`,
+  `sarcastic/` and `sad/` are five short full-body performances rendered
+  by `make_adam_moods.py` from `make_adam_body.py` poses `happy_low` /
+  `happy_high`, `excited_in` / `excited_out`, `uncertain`, `sarcastic`
+  with `clap_open` / `clap_shut`, and `sad_slump`. Each frame names its own
+  expression: `happy`, `excited`, `uncertain` and `sarcastic` are new
+  entries in `EXPRESSIONS` (a `grin`, `wobble` and `smirk` in `MOUTHS`, a
+  `gaze_dx` iris shift, and `Figure(tilt=…)`, which rotates the head about
+  the neck). All five set `"once": true, "still": true`, so the browser
+  plays them once with their baked-in faces and returns to the normal
+  body. The expression mouths only render now that `_paint_head` no longer
+  lets its `"rest"` default shadow `cfg["mouth"]`, which is why the
+  expression stills and `laugh` / `slap` / `shocked` were rebuilt with
+  this set.
+- **Kit overlays.** The hat, coat, keychain and staff are four transparent
+  layers on the body board: `AdamBody/kit_hat.png`, `kit_coat.png`,
+  `kit_keys.png` and `kit_staff.png`, built by `make_adam_kit.py`. They
+  are not body frames and are not painted into the normal body.
+  `FaceMoodPlugin` exposes `wear_hat`, `wear_coat`, `carry_keys`,
+  `hold_staff` and `dress`, plus `take_off_hat`, `take_off_coat`,
+  `take_off_keys`, `put_down_staff` and `undress`; `WebHead.wear_kit`
+  keeps the worn set in `equipment` and publishes it. `web/app.js` paints
+  the set over any body, mood or animation, so a mood cannot undress him.
+  The hat layer is the hat alone, solid, with a mohawk-shaped hole cut
+  from the base crest; the page tips it with the head-tilt moods, so its
+  brim and crest hole stay on the head. The staff lies under the body;
+  `hold_staff` also plays
+  `staff_body`, the plain staff-pose body that closes the hand round the
+  shaft. The speedo is the one body look, not an overlay, because it
+  removes the trousers, belt and shirt.
+- **Sequences.** `sequence` (alias `chain`) takes `faces`, `wear` and
+  `take_off` in one call. `WebHead.play_sequence` queues the faces and
+  starts the next when the current one ends; a new sequence replaces any
+  chain still waiting. `THINKING` at the next turn stops the old chain.
+  The overlay items go on at once; `speedo` returns as the body after the
+  faces. A worn kit pose comes back after the sequence. `clear` empties
+  the queue too. The page only receives the current mood or animation, so
+  a chain needs no browser code.
+- **Song.** The `singing` look plays Adam's built-in "Ta-Doot" song: a
+  twelve-second scat WAV (`web/audio/ta_doot.wav`, built by
+  `make_song.py`) and the `singing` combo (`sepianfacemood/singing/`, one
+  twelve-second base still with the mouth open). `web/app.js` lists the
+  combo in `ANIM_SOUNDS`, so the page starts the WAV when the combo
+  starts. The lyric is the ta-doot line. Call it with a short line when
+  the user asks for the song; it is cosmetic.
+- **Speedo.** `wear_speedo` is rendered by `Figure(wear=("speedo",))`:
+  the trousers, belt and shirt are skipped, `bare_leg` paints the legs
+  and pelvis in skin, `speedo_brief` paints the green brief with a
+  masked white-dot field and a plain pouch, and `suspenders` paints two
+  rainbow tubes with brass clips at the waistband. `take_off_speedo`
+  puts the trousers, shirt and belt back.
+- **Hell Soul combo.** `sepianfacemood/hellsoul/` contains three full-body
+  frames and `combo.json` (`{"mode": "base", "frames": 3, "duration": 7,
+  "once": true, "still": true}`). It is the summon: `1-hellsoul.png`
+  drops his arms and raises a low red glow, `2-hellsoul.png` throws both
+  hands open and brings the full aura up, and `3-hellsoul.png` holds it.
+  Each frame is rendered by `make_adam_moods.py` with `Figure(soul=...)`:
+  a body-shaped red halo built from the figure's own alpha, red rim light,
+  two rings of light that cross the body, and tapered flame tongues and
+  embers at the legs. The face in all three is the `possessed` expression
+  (brows down, lids low, mouth pressed). The summon is the aura alone:
+  the hat, coat, keys, staff and speedo are separate kit tools and are not
+  part of it.
 - **Shrug base combo.** `sepianfacemood/shrug/` contains one full-body
   `1-body.png` and `combo.json` (`{"mode": "base", "frames": 1}`). The
   browser swaps the whole body for three seconds and returns to the normal
   base. The earlier wide `shrug.png` stays as `shrug-desktop.png` for the
   Tk head; the portrait web manifest rejects that board.
 - **Bow base combo.** `sepianfacemood/bow/` contains the standing
-  `bowA.png` and kneeling `bowB.png` full-body frames and `combo.json`
+  `bowA.png` and the bent-over `bowB.png` full-body frames and `combo.json`
   (`{"mode": "base", "frames": 2, "duration": 1.5, "once": true,
   "still": true}`). The browser replaces the body with A then B once,
   holds B until the short run ends, and returns to the normal body.
   `combo_stills` hides the shared face layers during the bow; `combo_once`
   makes the browser hold the final frame instead of looping back to A.
 - **Shake-head overlay combo.** `sepianfacemood/shakehead/` contains a
-  full-body `base.png`, head-and-shoulder turn overlays
+  full-body `base.png`, turned-head overlays
   `1-turn_left.png`, `3-turn_right.png`, and `5-turn_left.png`, and
   transparent `2/4/6-neutral.png` gaps. `combo.json` names the base and
   sets `{"mode": "base", "base": "base.png", "frames": 6, "duration":
@@ -1756,7 +2065,7 @@ _send (4212)
   `AdamBody/<mood>.png` overrides the legacy wide mood for the browser
   while keeping the command name; `wink` uses this so the Tk head keeps
   `sepianfacemood/wink.png` (1380×752) and the web gets
-  `AdamBody/wink.png` (1024×1536).
+  `AdamBody/wink.png` (1536×2304).
 - **Folder animations**: any **subfolder** of `sepianfacemood/` is a
   frame-sequence tool — folder name = command, its pictures play one per
   `face_anim_frame_seconds` (0.75 s) in natural filename order
@@ -1885,7 +2194,8 @@ back to themselves). Commands: `virtual_cam_status`, `start_avatar_camera`,
 `wake_word`, `wake_sensitivity`, `mic_device`, `tts_backend`, `tts_voice`,
 `whisper_model`, `energy_threshold`, `terminal_chat`, `barge_mode`,
 `barge_in_enabled`, `inject_history_into_context`, `max_tool_calls_per_turn`,
-`attach_max_bytes`, `notebook_path`, `auto_recall_*`, `dev_mode_enabled`.
+`attach_max_bytes`, `notebook_path`, `auto_recall_*`, `dev_mode_enabled`,
+`game_mode_enabled`.
 
 **Notable plugin keys:** `AecVadPlugin.config` (AEC/barge tuning),
 `ApprovedShellPlugin`, `SelfDevPlugin`, `WebSearchPlugin`,

@@ -1,8 +1,10 @@
-/* HoMo Browser — the browser shell.
-   Sepian already owns the hard part: /api/webbrowse fetches a public page,
-   strips things that break sandboxed rendering, and injects a link router.
-   This file supplies the browser around that view: tabs, history, bookmarks,
-   search, keyboard shortcuts and a friendly start page. */
+/* HoMo Browser — the start page of a real, full-screen browser.
+   An address typed here opens in the browser engine itself (the whole window
+   navigates), so sign-in, video, scripts and cookie-bound sites work as they
+   do in any browser. Sepian's sandboxed view — /api/webbrowse fetched pages
+   drawn in a frame — is still here as an option in the menu. This file
+   supplies the HoMo start page: search, quick links, bookmarks, history,
+   downloads and keyboard shortcuts. */
 "use strict";
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -10,6 +12,7 @@ const SEARCH_BASE = "https://lite.duckduckgo.com/lite/?q=";
 const BOOKMARK_KEY = "homo-browser-bookmarks-v1";
 const HISTORY_KEY = "homo-browser-history-v1";
 const DOWNLOAD_KEY = "homo-browser-downloads-v1";
+const REAL_KEY = "homo-browser-real-pages-v1";
 const MAX_HISTORY = 300;
 const MAX_DOWNLOADS = 40;
 const MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
@@ -44,6 +47,8 @@ const els = {
   menuButton: $("#btn-menu"),
   menu: $("#homo-menu"),
   menuSystem: $("#menu-system"),
+  menuMode: $("#menu-mode"),
+  viewPill: $("#view-pill"),
   menuDownloadPage: $("#menu-download-page"),
   menuDownloadCount: $("#menu-download-count"),
   about: $("#about-dialog"),
@@ -58,6 +63,7 @@ const state = {
   history: readStore(HISTORY_KEY),
   downloads: readStore(DOWNLOAD_KEY),
   panel: "",
+  real: true,
 };
 
 state.bookmarks = state.bookmarks
@@ -118,6 +124,49 @@ function writeStore(key, value) {
     localStorage.setItem(key, JSON.stringify(value));
   } catch (error) {
     /* Private windows can refuse storage; the browser still works. */
+  }
+}
+
+function readFlag(key, fallback) {
+  try {
+    const value = localStorage.getItem(key);
+    if (value === "1") return true;
+    if (value === "0") return false;
+  } catch (error) {
+    /* No storage: keep the default. */
+  }
+  return fallback;
+}
+
+/* Real-browser mode is the default: the address bar, search box, quick links,
+   bookmarks and history hand the address to the browser engine by navigating
+   the whole window. The sandboxed Sepian view keeps its own tabs and frames. */
+function applyMode() {
+  document.body.classList.toggle("real-mode", state.real);
+  if (els.menuMode) {
+    els.menuMode.textContent = state.real
+      ? "Use the sandboxed Sepian view"
+      : "Use real browser pages";
+  }
+  if (els.viewPill) {
+    els.viewPill.textContent = state.real ? "Real browser" : "Sandboxed view";
+  }
+}
+
+function toggleMode() {
+  state.real = !state.real;
+  try {
+    localStorage.setItem(REAL_KEY, state.real ? "1" : "0");
+  } catch (error) {
+    /* The choice lasts for this window when storage is unavailable. */
+  }
+  applyMode();
+  if (!state.real) {
+    const tab = activeTab();
+    if (tab) showStart(tab);
+    toast("Pages now open in Sepian's sandboxed view.");
+  } else {
+    toast("Pages now open in the real browser.");
   }
 }
 
@@ -891,6 +940,14 @@ function navigate(raw, options = {}) {
     return false;
   }
 
+  if (state.real && !options.sandbox) {
+    /* The browser engine renders the page: sign-in, video, scripts and every
+       other address work, and the window's own Back returns to this page. */
+    addHistory(target, hostFor(target));
+    window.location.assign(target);
+    return true;
+  }
+
   if (options.push !== false) {
     tab.history = tab.history.slice(0, tab.index + 1);
     tab.history.push(target);
@@ -1205,6 +1262,7 @@ function handleMenu(action) {
   else if (action === "bookmarks") openPanel("bookmarks");
   else if (action === "history") openPanel("history");
   else if (action === "system") openInNormalTab();
+  else if (action === "mode") toggleMode();
   else if (action === "clear") clearBrowsingData();
   else if (action === "about") els.about.showModal();
 }
@@ -1379,6 +1437,9 @@ document.addEventListener("keydown", (event) => {
 /* ------------------------------------------------------------------ */
 /* Boot                                                                */
 /* ------------------------------------------------------------------ */
+
+state.real = readFlag(REAL_KEY, true);
+applyMode();
 
 const firstTab = createTab();
 activateTab(firstTab);

@@ -90,6 +90,9 @@ class ResponsibilitiesPlugin(SepianPlugin):
         self._reminder_status = None
         self._reminder_job = None
         self._next_due: Optional[float] = None
+        # Parked while the model box renders; cleared by resume_reminders().
+        self._paused = False
+        self._pause_reason = ""
         self.on_config_update()
 
     # ------------------------------------------------------------------
@@ -265,7 +268,9 @@ class ResponsibilitiesPlugin(SepianPlugin):
                        for index, text in active],
             "count": len(active),
             "next_reminder_s": seconds,
-            "due": bool(active and seconds is not None and seconds <= 0),
+            "paused": bool(self._paused),
+            "due": bool(active and not self._paused
+                        and seconds is not None and seconds <= 0),
             "interval_s": self.reminder_interval_s,
         }
 
@@ -445,6 +450,8 @@ class ResponsibilitiesPlugin(SepianPlugin):
         return max(0, int(round(self._next_due - time.monotonic())))
 
     def _start_timer(self) -> None:
+        if self._paused:
+            return
         if self._app is not None and self._reminder_job is None:
             self._schedule_next()
 
@@ -456,9 +463,37 @@ class ResponsibilitiesPlugin(SepianPlugin):
             except Exception:
                 pass
 
+    def pause_reminders(self, reason: str = "") -> bool:
+        """Park the hourly timer while the model box is generating.
+
+        Leaves ``enabled`` and the saved interval untouched, so
+        resume_reminders() restarts the same clock afterwards instead of
+        changing the user's settings. Tk scheduling happens on the app's
+        own thread; the flag itself is safe from a worker thread.
+        """
+        self._paused = True
+        self._pause_reason = str(reason or "")
+        self._schedule_ui(self._park_timer)
+        return True
+
+    def resume_reminders(self) -> bool:
+        """Undo pause_reminders() and schedule the next reminder."""
+        self._paused = False
+        self._pause_reason = ""
+        if self._is_web():
+            self._schedule_next()
+        else:
+            self._schedule_ui(self._schedule_next)
+        return True
+
+    def _park_timer(self) -> None:
+        """Cancel a pending Tk callback and stop reporting a due time."""
+        self._cancel_timer()
+        self._next_due = None
+
     def _schedule_next(self) -> None:
         self._cancel_timer()
-        if self._app is None:
+        if self._app is None or self._paused:
             return
         delay = max(1.0, float(self.reminder_interval_s))
         self._next_due = time.monotonic() + delay
@@ -476,12 +511,14 @@ class ResponsibilitiesPlugin(SepianPlugin):
     def _tick(self) -> None:
         self._reminder_job = None
         try:
-            if self.enabled and active_tasks(self.tasks):
+            if (not self._paused and self.enabled
+                    and active_tasks(self.tasks)):
                 self._show_reminder(manual=False)
         except Exception as exc:
             print(f"[Responsibilities] reminder failed: {exc}", flush=True)
         finally:
-            self._schedule_next()
+            if not self._paused:
+                self._schedule_next()
 
     # ------------------------------------------------------------------
     # UI helpers

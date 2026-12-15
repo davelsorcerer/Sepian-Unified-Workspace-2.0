@@ -106,6 +106,32 @@ class PluginManager:
                 commands.append(f"{plugin.name}.{cmd}")
         return commands
 
+    # ------------------------------------------------------------ routing
+    @staticmethod
+    def _knows(plugin, command: str) -> bool:
+        """Does this plugin expose `command`? Handles dict command specs."""
+        try:
+            specs = plugin.get_commands()
+        except Exception:
+            return False
+        for spec in specs:
+            if isinstance(spec, dict):
+                if spec.get("name") == command:
+                    return True
+            elif isinstance(spec, str) and spec.lower() == command.lower():
+                return True
+        return False
+
+    def _provider_of(self, command: str):
+        """The plugin that actually owns `command`, or None."""
+        owners = [p for p in self.plugins.values() if self._knows(p, command)]
+        if not owners:
+            return None
+        if len(owners) == 1:
+            return owners[0]
+        owners.sort(key=lambda p: p.name)
+        return owners[0]
+
     def execute_command(self, plugin_name: str, command: str,
                         args: Dict) -> Dict:
         """Execute a command on a specific plugin.
@@ -176,6 +202,17 @@ class PluginManager:
                     "error": (f"Plugin '{plugin_name}' not found "
                               f"(or no plugin exposes command "
                               f"'{command}'). Available: {available}")}
+
+        if plugin is not None and not self._knows(plugin, command):
+            # The model sometimes names the nearest plugin instead of the one
+            # that owns the command (hand_mouse_on sent to DesktopInputPlugin,
+            # which also deals with the pointer). Route it to the owner rather
+            # than failing on a naming mistake.
+            owner = self._provider_of(command)
+            if owner is not None:
+                print(f"[Plugin] {plugin.name} has no '{command}'; "
+                      f"routing to {owner.name}", flush=True)
+                plugin = owner
 
         if not plugin.enabled:
             return {"ok": False, "error": f"Plugin '{plugin.name}' is disabled"}

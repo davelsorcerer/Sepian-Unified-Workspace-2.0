@@ -1,0 +1,26 @@
+Give the Wyze KVS client a speaker backchannel
+==============================================
+
+The camera accepts viewer audio on its existing session, but only as a single
+sendrecv audio m-line: a second audio m-line (go2rtc's usual recvonly +
+sendonly pair) is dropped from the answer.  Offering the line as sendrecv lets
+UnmarshalMedias split the answer into a recvonly track (camera mic) and a
+sendonly track (camera speaker), so Stream.Play can drive the backchannel
+without opening a second, silent KVS session.
+
+--- a/internal/webrtc/kinesis.go
++++ b/internal/webrtc/kinesis.go
+@@ -118,6 +118,13 @@
+ 			{Kind: core.KindVideo, Direction: core.DirectionRecvonly},
+ 			{Kind: core.KindAudio, Direction: core.DirectionRecvonly},
+ 		}
++		// Wyze cameras accept viewer audio on the same KVS session, but only
++		// one audio m-line. Offer it as sendrecv: UnmarshalMedias splits the
++		// answer into a recvonly track (camera mic) and a sendonly track
++		// (camera speaker), so Stream.Play can drive the backchannel.
++		if format == "webrtc/wyze" {
++			medias[1].Direction = core.DirectionSendRecv
++		}
+ 
+ 		// 4. Create offer
+ 		var offer string

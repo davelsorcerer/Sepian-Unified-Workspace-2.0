@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=HoMo 4 Sepian
+Comment=HoMo desktop on labwc: Sepian's web UI full screen, no Tk app
+Exec=/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_session.sh
+DesktopNames=HoMo4Sepian
+Keywords=homo;sepian;labwc;wayland;desktop;

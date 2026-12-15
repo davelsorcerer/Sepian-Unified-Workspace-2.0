@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shelburne Falls — level map (viewer only)</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #0d0d12; overflow: hidden;
+    font-family: "DejaVu Sans", system-ui, sans-serif; color: #d8d8e4; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+  #legend {
+    position: fixed; left: 14px; top: 14px; padding: 12px 14px; max-width: 300px;
+    background: rgba(14, 14, 22, .92); border: 1px solid #33334a; border-radius: 10px;
+    font-size: 12px; line-height: 1.5;
+  }
+  #legend h1 { margin: 0 0 6px; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: #b9b4ff; }
+  #legend p { margin: 0 0 8px; color: #9a9ab0; font-size: 11px; }
+  #legend .row { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+  #legend .sw { width: 14px; height: 10px; border-radius: 2px; display: inline-block; }
+  #legend label { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11px; color: #c9c4ff; cursor: pointer; }
+  #readout {
+    position: fixed; left: 14px; bottom: 14px; padding: 8px 12px;
+    background: rgba(14, 14, 22, .92); border: 1px solid #33334a; border-radius: 8px;
+    font: 12px/1.4 "DejaVu Sans Mono", monospace; color: #9fe8ff;
+  }
+</style>
+</head>
+<body>
+<canvas id="map"></canvas>
+<div id="legend">
+  <h1>Shelburne Falls · level map</h1>
+  <p>Top-down view of the game world, drawn from the level's own data. Not part of the game. Drag to pan, scroll to zoom in until the address boards appear, double-click to fit. Read the coordinates in the corner to say what needs moving.</p>
+  <div class="row"><span class="sw" style="background:#23232c;border:1px solid #3a3a4a"></span> walkable ground</div>
+  <div class="row"><span class="sw" style="background:#8f93b8"></span> buildings</div>
+  <div class="row"><span class="sw" style="background:#e8c86a"></span> street centre lines</div>
+  <div class="row"><span class="sw" style="background:#ff6b8a"></span> 4 State St · car rental</div>
+  <label><input type="checkbox" id="labels" checked> show address boards</label>
+</div>
+<div id="readout">x — · z —</div>
+
+<script>
+const DATA = {"solids":[[0,33,18,54,0,1],[-9.6,33,1.8,54,5.7,6.6],[9.6,33,1.8,54,5.7,6.6],[0,-6.65,18,10.7,0,1],[-9.6,-6.65,1.8,10.7,5.7,6.6],[9.6,-6.65,1.8,10.7,5.7,6.6],[0,-101,18,18,0,1],[-9.6,-101,1.8,18,5.7,6.6],[9.6,-101,1.8,18,5.7,6.6],[0,-119,18,18,0,1],[9.6,-119,1.8,18,5.7,6.6],[0,-137,18,18,0,1],[-9.6,-137,1.8,18,5.7,6.6],[0,-155,18,18,0,1],[9.6,-155,1.8,18,5.7,6.6],[0,-172,18,16,0,1],[-9.6,-172,1.8,16,5.7,6.6],[-8.6,-136.55,0.55,0.8,0.6,0.6],[-8.6,-133.45,0.55,0.8,0.6,0.6],[-10.7,-135,3.6,7,3.7,3.7],[-10.6,-127.3,3.4,6.6,10.15,10.15],[10.6,-114.1,3.4,6.2,10.15,10.15],[10.6,-120.6,3.4,6.8,6.95,6.95],[10.6,-127.3,3.4,6.6,10.15,10.15],[-10.6,-130.25,3.4,2.5,10.15,10.15],[-10.6,-140.25,3.4,3.5,6.95,6.95],[-10.6,-145.3,3.4,6.6,10.15,10.15],[10.6,-145.3,3.4,6.6,10.15,10.15],[-10.6,-163.3,3.4,6.6,10.15,10.15],[10.6,-150.1,3.4,6.2,10.15,10.15],[10.6,-156.6,3.4,6.8,6.95,6.95],[10.6,-163.3,3.4,6.6,10.15,10.15],[-10.6,-168.1,3.4,6.2,10.15,10.15],[-10.6,-174.6,3.4,6.8,6.95,6.95],[-10.6,-181.3,3.4,6.6,10.15,10.15],[10.6,-181.3,3.4,6.6,10.15,10.15],[-15.3,-117,16.6,16.62,0,1],[-14,-114.2,2.9,2.4,3.6,3.6],[-21.2,-114.2,2.9,2.4,3.6,3.6],[15.3,-135,16.6,16.62,0,1],[14,-132.2,2.9,2.4,3.6,3.6],[21.2,-132.2,2.9,2.4,3.6,3.6],[-15.3,-153,16.6,16.62,0,1],[-14,-150.2,2.9,2.4,3.6,3.6],[-17.6,-155.8,2.9,2.4,3.6,3.6],[-21.2,-150.2,2.9,2.4,3.6,3.6],[15.3,-172,16.6,16.62,0,1],[14,-169.2,2.9,2.4,3.6,3.6],[17.6,-174.8,2.9,2.4,3.6,3.6],[21.2,-169.2,2.9,2.4,3.6,3.6],[-43.5,2,106.2,23.52,0,1],[-50.01,10.26,2.79,2.5,3.6,3.4],[-31.27,10.49,2.87,2.66,3.94,3.7],[-28.19,10.24,2.69,2.16,3.94,3.7],[-25.15,10.19,2.78,2.06,3.94,3.7],[-21.92,10.25,3.07,2.18,3.94,3.7],[-18.79,10.17,2.59,2.03,3.09,2.85],[-15.73,10.26,2.93,2.5,3.7,3.6],[-12.58,10.26,2.78,2.5,3.7,3.6],[52.9,2,86.6,23.5,0,1],[-40,88,23.52,173.2,0,1],[-31.8,12.88,2.07,1.76,3.09,2.85],[-31.68,24.75,2.32,1.79,3.94,3.7],[-31.76,36.66,2.15,1.81,3.09,2.85],[-31.88,48.65,1.92,1.96,3.09,2.85],[-31.77,60.81,2.13,2.15,3.94,3.7],[-31.81,72.95,2.06,1.93,3.94,3.7],[-31.76,84.97,2.15,1.91,3.94,3.7],[-31.79,97.03,2.1,1.99,3.94,3.7],[-31.87,109.13,1.94,2.02,3.94,3.7],[-31.83,121.15,2.01,1.81,3.09,2.85],[-31.76,133.08,2.16,1.84,3.94,3.7],[-31.8,145.12,2.08,2.04,3.94,3.7],[-31.83,157.12,2.02,1.75,3.09,2.85],[-31.83,169.1,2.02,2,3.94,3.7],[-48.4,18.94,2.47,1.89,3.94,3.7],[-48.13,30.93,1.94,1.88,3.09,2.85],[-48.21,42.87,2.09,1.79,3.09,2.85],[-48.15,54.92,1.98,2.11,3.94,3.7],[-48.17,67.1,2.01,2.04,3.94,3.7],[-48.22,79.14,2.12,1.83,3.09,2.85],[-48.41,91.14,2.5,2.9,3.44,3.2],[-48.81,93.04,1.95,1.35,2.3,1.9],[-48.86,87.74,1.9,2.3,2.25,2.1],[-49.26,94.74,1.7,1.5,2,1.8],[-48.3,103.19,2.29,1.92,3.94,3.7],[-40,172.5,15,1.2,1.22,1.2],[17.6,-140.2,6.4,3.4,3.8,3.8],[0,207.15,13.8,0.3,2.6,2.6],[0,190.85,13.8,0.3,2.6,2.6],[-6.75,199,0.3,16.6,2.6,2.6],[6.75,199,0.3,16.6,2.6,2.6],[-0.3,194.8,0.25,7.6,2.6,2.6],[-0.3,203.7,0.25,6.6,2.6,2.6],[-5.55,200.6,0.62,6.6,1.1,1.1],[3.3,205.9,0.7,1.4,1.1,1.1],[0,199,14.6,17.4,0,1],[-17.6,-121.4,5.2,2.4,3.8,3.8],[0,225.15,13.8,0.3,3,3],[0,210.85,13.8,0.3,3,3],[-6.75,218,0.3,14.6,3,3],[6.75,218,0.3,14.6,3,3],[-3.2,212.5,1.15,0.62,1.96,1.95],[0,212.5,1.15,0.62,1.96,1.95],[3.2,212.5,1.15,0.62,1.96,1.95],[-2.1,224.45,0.9,0.55,1.7,1.7],[6.05,219.6,0.95,3.2,0.96,0.96],[2.4,217.6,2.5,1.4,0.94,0.94],[0,218,14.6,15.4,0,1],[0,251.15,13.8,0.3,3.2,3.2],[0,234.85,13.8,0.3,3.2,3.2],[-6.75,243,0.3,16.6,3.2,3.2],[6.75,243,0.3,16.6,3.2,3.2],[-3.2,239.8,0.9,6,1.56,1.56],[0.2,239.8,0.9,6,1.56,1.56],[3.6,239.8,0.9,6,1.56,1.56],[-3.4,246.6,2.2,1.2,0.92,0.92],[2.4,246.6,2.2,1.2,0.92,0.92],[-6.05,246.4,0.95,3,0.96,0.96],[6.1,239.5,0.8,4,2.1,2.1],[6.1,245.1,0.85,2.8,0.92,0.92],[3.4,249.55,4,0.9,1.04,1.04],[0,243,14.6,17.4,0,1],[-4.6,-11.2,0.3,0.3,4,4],[4.6,-11.2,0.3,0.3,4,4],[-2.6,-178.6,0.24,0.24,3,3],[2.6,-178.6,0.24,0.24,3,3],[-11,-115.6,2.8,1,1.1,1.1],[6.3,-5,3.3,2.5,0.5,0.5],[0,-52,9,80,0,1],[-3.32,-52,2.15,80,0.8,0.8],[3.33,-52,2.15,80,0.8,0.8],[-4.33,-52,0.3,80,1.1,1.1],[4.33,-52,0.3,80,1.1,1.1],[-1.75,-74,0.86,2.72,0.5,0.5],[1.75,-52,0.86,2.72,0.5,0.5],[-1.75,-30,0.86,2.72,0.5,0.5],[3.45,-94.2,2.35,0.5,2.3,2.2],[-5.5,-5,3,0.5,2.6,2.6],[-7,-2.7,0.7,2.7,0.9,0.9],[-6.9,-10.3,2.47,1.81,1.1,1.1],[-6.9,-8.45,2.34,1.71,1.1,1.1],[-6.3,-5.8,4.55,3.33,1.1,1.1]],"signs":[["55 STATE ST  ·  WASH 'N WIRE",-50.01,8.66],["52 STATE ST",-31.27,8.66],["47 STATE ST",-28.19,8.66],["37 STATE ST",-25.15,8.66],["27 STATE ST",-21.92,8.66],["16–20 STATE ST",-18.79,8.66],["17 STATE ST  ·  TOWN HALL 1877",-15.73,8.66],["6 STATE ST  ·  ENGINE HOUSE 1869",-12.58,8.66],["STATE ST  ·  4 TO 55",7.5,2],["9 NORTH ST",-33.34,12.88],["19 & 21 NORTH ST",-33.34,24.75],["25 NORTH ST",-33.34,36.66],["37 NORTH ST",-33.34,48.65],["41 NORTH ST",-33.34,60.81],["45 NORTH ST",-33.34,72.95],["49 NORTH ST",-33.34,84.97],["53 NORTH ST",-33.34,97.03],["55 NORTH ST",-33.34,109.13],["61 NORTH ST",-33.34,121.15],["65 NORTH ST",-33.34,133.08],["67 NORTH ST",-33.34,145.12],["73 NORTH ST",-33.34,157.12],["75 NORTH ST",-33.34,169.1],["46 NORTH ST",-46.66,18.94],["52 NORTH ST",-46.66,30.93],["58 NORTH ST",-46.66,42.87],["62 NORTH ST",-46.66,54.92],["64 NORTH ST",-46.66,67.1],["74 NORTH ST",-46.66,79.14],["76 NORTH ST",-46.66,91.14],["78 NORTH ST",-46.66,103.19],["NORTH ST  ·  9 TO 78",-40,3.2],["4 STATE ST  ·  CAR RENTAL",-7.2,-2.7]],"lanes":[[-1,-117,23,false],[1,-135,23,false],[-1,-153,23,false],[1,-172,23,false]],"state":[-96,2,9],"north":[-40,2,172.5],"rent":[-7,-2.7],"arcade":[-17.6,-121.4],"bowl":[17.6,-140.2],"ew":true};
+
+const cv = document.getElementById("map");
+let ctx = cv.getContext("2d");
+// The drawing size, so an export can render the same map at poster size.
+let VW = innerWidth, VH = innerHeight;
+const readout = document.getElementById("readout");
+let view = { cx: -12, cz: -60, s: 3 };
+let showLabels = true;
+let drag = null;
+let fitted = false;
+
+// Frame the level itself: the town run from the green down to the last lane.
+function fitView(w = VW, h = VH) {
+  let minX = 1e9, maxX = -1e9, minZ = 70, maxZ = -200;
+  for (const [x, z, w, d] of DATA.solids) {
+    if (z > 70 || z < -200) continue;
+    minX = Math.min(minX, x - w / 2); maxX = Math.max(maxX, x + w / 2);
+    minZ = Math.min(minZ, z - d / 2); maxZ = Math.max(maxZ, z + d / 2);
+  }
+  minX -= 8; maxX += 8; minZ -= 6; maxZ += 6;
+  view.s = Math.min(w / (maxX - minX), h / (maxZ - minZ)) * 0.94;
+  view.cx = (minX + maxX) / 2;
+  view.cz = (minZ + maxZ) / 2;
+}
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  VW = innerWidth; VH = innerHeight;
+  cv.width = Math.floor(VW * dpr);
+  cv.height = Math.floor(VH * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  if (!fitted) { fitView(); fitted = true; }
+  draw();
+}
+addEventListener("resize", resize);
+
+const SX = (x) => VW / 2 + (x - view.cx) * view.s;
+const SY = (z) => VH / 2 + (z - view.cz) * view.s;
+const WX = (px) => view.cx + (px - VW / 2) / view.s;
+const WZ = (py) => view.cz + (py - VH / 2) / view.s;
+
+function rect(x, z, w, d, fill, stroke) {
+  const px = SX(x - w / 2), py = SY(z - d / 2);
+  const pw = w * view.s, ph = d * view.s;
+  if (pw < 0.6 || ph < 0.6) return;
+  ctx.fillStyle = fill;
+  ctx.fillRect(px, py, pw, ph);
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.strokeRect(px, py, pw, ph); }
+}
+
+function drawGrid() {
+  let step = 10;
+  while (step * view.s < 34) step *= 2;
+  ctx.font = "10px 'DejaVu Sans Mono', monospace";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  const x0 = Math.floor(WX(0) / step) * step;
+  const x1 = WX(VW);
+  for (let x = x0; x <= x1; x += step) {
+    ctx.strokeStyle = x === 0 ? "rgba(120,140,200,.4)" : "rgba(90,90,120,.16)";
+    ctx.beginPath();     ctx.moveTo(SX(x), 0); ctx.lineTo(SX(x), VH); ctx.stroke();
+    ctx.fillStyle = "rgba(150,150,180,.55)";
+    ctx.fillText(String(Math.round(x)), SX(x) + 2, 2);
+  }
+  const z0 = Math.floor(WZ(0) / step) * step;
+  const z1 = WZ(VH);
+  for (let z = z0; z <= z1; z += step) {
+    ctx.strokeStyle = "rgba(90,90,120,.16)";
+    ctx.beginPath();     ctx.moveTo(0, SY(z)); ctx.lineTo(VW, SY(z)); ctx.stroke();
+    ctx.fillStyle = "rgba(150,150,180,.55)";
+    ctx.fillText(String(Math.round(z)), 2, SY(z) + 2);
+  }
+}
+
+function centreLine(x0, z0, x1, z1, colour) {
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = Math.max(1.5, view.s * 0.35);
+  ctx.setLineDash([view.s * 1.2, view.s * 0.9]);
+  ctx.beginPath(); ctx.moveTo(SX(x0), SY(z0)); ctx.lineTo(SX(x1), SY(z1)); ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function tag(text, x, z, colour) {
+  ctx.font = "11px 'DejaVu Sans', sans-serif";
+  const w = ctx.measureText(text).width;
+  const px = SX(x), py = SY(z);
+  ctx.fillStyle = "rgba(12,12,20,.85)";
+  ctx.fillRect(px - w / 2 - 4, py - 8, w + 8, 15);
+  ctx.fillStyle = colour;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, px, py);
+}
+
+function draw() {
+  ctx.fillStyle = "#0d0d12";
+  ctx.fillRect(0, 0, VW, VH);
+  drawGrid();
+
+  // grounds first, buildings on top
+  const ground = DATA.solids.filter((b) => b[5] <= 1.2);
+  const built = DATA.solids.filter((b) => b[5] > 1.2);
+  for (const [x, z, w, d] of ground) rect(x, z, w, d, "#23232c", "#3a3a4a");
+  for (const [x, z, w, d, top, h] of built) {
+    const shade = h >= 3.3 ? "#9aa0c8" : h >= 2.5 ? "#8b90b4" : "#7b7fa0";
+    rect(x, z, w, d, shade, "#5a5e80");
+  }
+
+  // the carriageways and their pavements, drawn to their real widths
+  const sa = DATA.state, no = DATA.north;
+  function pavementAcross(cx, z0, z1, roadW, walkW) {
+    const mid = (z0 + z1) / 2, len = z1 - z0;
+    const kerb = roadW / 2 + 0.16;
+    rect(cx, mid, roadW, len, "#3c3c48", "#4a4a5c");
+    [-1, 1].forEach((d) => {
+      rect(cx + d * (kerb + walkW / 2), mid, walkW, len, "#5a5a72", null);
+    });
+  }
+  function pavementAlong(cz, x0, x1, roadW, walkW) {
+    const mid = (x0 + x1) / 2, len = x1 - x0;
+    const kerb = roadW / 2 + 0.16;
+    rect(mid, cz, len, roadW, "#3c3c48", "#4a4a5c");
+    [-1, 1].forEach((d) => {
+      rect(mid, cz + d * (kerb + walkW / 2), len, walkW, "#5a5a72", null);
+    });
+  }
+  if (DATA.ew) pavementAlong(sa[1], sa[0], sa[2], 6.6, 1.8);
+  else pavementAcross(sa[0], sa[1], sa[2], 6.6, 1.8);
+  pavementAcross(no[0], no[1], no[2], 6.6, 1.8);
+  for (const [side, z, far] of DATA.lanes) {
+    const x0 = side * 7.6, x1 = side * far;
+    const mid = (x0 + x1) / 2, len = Math.abs(x1 - x0);
+    rect(mid, z, len, 4.6, "#33333d", null);
+    [-1, 1].forEach((d) => rect(mid, z + d * (2.46 + 0.45), len, 0.9, "#4e4e62", null));
+  }
+  if (DATA.ew) centreLine(sa[0], sa[1], sa[2], sa[1], "rgba(232,200,106,.85)");
+  else centreLine(sa[0], sa[1], sa[0], sa[2], "rgba(232,200,106,.85)");   // State St
+  centreLine(no[0], no[1], no[0], no[2], "rgba(232,200,106,.85)");        // North St
+  for (const [side, z, far] of DATA.lanes) {
+    centreLine(side * 7.6, z, side * far, z, "rgba(232,200,106,.45)");
+  }
+
+  if (showLabels && view.s >= 3.2) {
+    // Boards hang on the far side of the street they face, so their text runs
+    // outwards; then nudge each one down until it clears the last in its column.
+    const used = { left: [], right: [] };
+    for (const [text, x, z] of DATA.signs) {
+      const px = SX(x), py = SY(z);
+      if (px < -80 || px > VW + 80 || py < -20 || py > VH + 20) continue;
+      const side = x < DATA.north[0] ? "left" : "right";
+      let ty = py;
+      while (used[side].some((v) => Math.abs(v - ty) < 11)) ty += 11;
+      used[side].push(ty);
+      ctx.fillStyle = "#c8c3ff";
+      ctx.beginPath(); ctx.arc(px, py, 2, 0, Math.PI * 2); ctx.fill();
+      if (Math.abs(ty - py) > 0.5) {
+        ctx.strokeStyle = "rgba(200,195,255,.28)";
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + (side === "left" ? -5 : 5), ty); ctx.stroke();
+      }
+      ctx.font = "10px 'DejaVu Sans', sans-serif";
+      ctx.textAlign = side === "left" ? "right" : "left";
+      ctx.textBaseline = "middle";
+      // A dark edge behind the text, so a board that runs out over the pale
+      // street band is still readable there.
+      ctx.strokeStyle = "rgba(8,8,16,.88)";
+      ctx.lineWidth = 2.6;
+      ctx.strokeText(text, px + (side === "left" ? -5 : 5), ty);
+      ctx.fillText(text, px + (side === "left" ? -5 : 5), ty);
+    }
+  }
+
+  // landmarks
+  const rp = DATA.rent;
+  ctx.fillStyle = "#ff6b8a";
+  ctx.beginPath(); ctx.arc(SX(rp[0]), SY(rp[1]), 5, 0, Math.PI * 2); ctx.fill();
+  tag("4 State St · rental", rp[0], rp[1] - 4, "#ffd0dc");
+
+  const arc = DATA.arcade;
+  ctx.fillStyle = "#b07bff";
+  ctx.beginPath(); ctx.arc(SX(arc[0]), SY(arc[1]), 4, 0, Math.PI * 2); ctx.fill();
+  tag("arcade", arc[0], arc[1] - 3.4, "#e2ccff");
+
+  const bw = DATA.bowl;
+  ctx.fillStyle = "#4fd18b";
+  ctx.beginPath(); ctx.arc(SX(bw[0]), SY(bw[1]), 4, 0, Math.PI * 2); ctx.fill();
+  tag("bowling", bw[0], bw[1] - 3.4, "#c9ffe0");
+
+  // street names
+  if (DATA.ew) tag("STATE STREET", (sa[0] + sa[2]) / 2 - 28, sa[1] - 9, "#ffe9a8");
+  else tag("STATE STREET", sa[0], (sa[1] + sa[2]) / 2, "#ffe9a8");
+  tag("NORTH STREET", no[0], (no[1] + no[2]) / 2, "#ffe9a8");
+  tag("BRIDGE ST", 0, -92, "#cfe3ff");
+  tag("the bridge", 0, -52, "#9fc6ff");
+  tag("spawn", 0, -2, "#9fe8ff");
+}
+
+cv.addEventListener("dblclick", () => { fitView(); draw(); });
+cv.addEventListener("mousedown", (e) => { drag = { x: e.clientX, y: e.clientY, cx: view.cx, cz: view.cz }; });
+addEventListener("mouseup", () => { drag = null; });
+addEventListener("mousemove", (e) => {
+  if (drag) {
+    view.cx = drag.cx - (e.clientX - drag.x) / view.s;
+    view.cz = drag.cz - (e.clientY - drag.y) / view.s;
+    draw();
+  }
+  const x = WX(e.clientX), z = WZ(e.clientY);
+  readout.textContent = `x ${x.toFixed(1)} · z ${z.toFixed(1)}`;
+});
+cv.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const before = { x: WX(e.clientX), z: WZ(e.clientY) };
+  view.s = Math.min(24, Math.max(0.8, view.s * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+  view.cx += before.x - WX(e.clientX);
+  view.cz += before.z - WZ(e.clientY);
+  draw();
+}, { passive: false });
+document.getElementById("labels").addEventListener("change", (e) => {
+  showLabels = e.target.checked;
+  draw();
+});
+
+/* Render the whole level at poster size and hand the browser a PNG to save,
+   so the map can be pasted into a message or a document. */
+function exportMap(w = 1600, h = 2200, opts = {}) {
+  const out = document.createElement("canvas");
+  out.width = w;
+  out.height = h;
+  const savedCtx = ctx, savedW = VW, savedH = VH, savedView = { ...view };
+  const savedLabels = showLabels;
+  ctx = out.getContext("2d");
+  VW = w; VH = h;
+  if (opts.labels !== undefined) showLabels = opts.labels;
+  if (opts.s) {
+    view.s = opts.s;
+    view.cx = opts.cx !== undefined ? opts.cx : view.cx;
+    view.cz = opts.cz !== undefined ? opts.cz : view.cz;
+  } else {
+    fitView(w, h);
+  }
+  draw();
+  const png = out.toDataURL("image/png");
+  ctx = savedCtx; VW = savedW; VH = savedH; showLabels = savedLabels;
+  view = savedView;
+  draw();
+  const a = document.createElement("a");
+  a.href = png;
+  a.download = opts.name || "shelburne-level-map.png";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  return { w, h, bytes: Math.round(png.length * 0.75) };
+}
+
+resize();
+</script>
+</body>
+</html>

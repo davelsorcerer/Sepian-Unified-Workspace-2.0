@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  labwc configuration for the HoMo 4 Sepian session.
+
+  Its own directory, so these shortcuts are the session's and not whatever
+  ~/.config/labwc happens to hold: the session script passes
+  `labwc -C <this directory>`.
+
+  Super+Return        a terminal
+  Super+N             the network manager (Wi-Fi and connections)
+  Super+Shift+R, F5   relaunch Sepian's view
+  Super+Shift+Q       end the session (back to the login screen)
+-->
+<labwc_config>
+  <core>
+    <gap>0</gap>
+  </core>
+
+  <keyboard>
+    <keybind key="W-Return">
+      <action name="Execute">
+        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_terminal.sh'</command>
+      </action>
+    </keybind>
+    <keybind key="W-N">
+      <action name="Execute">
+        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_network.sh'</command>
+      </action>
+    </keybind>
+    <keybind key="W-S-R">
+      <action name="Execute">
+        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh relaunch'</command>
+      </action>
+    </keybind>
+    <keybind key="F5">
+      <action name="Execute">
+        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh relaunch'</command>
+      </action>
+    </keybind>
+    <keybind key="W-S-Q">
+      <action name="Execute">
+        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh exit'</command>
+      </action>
+    </keybind>
+  </keyboard>
+</labwc_config>

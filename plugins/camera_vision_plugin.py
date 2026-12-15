@@ -43,8 +43,11 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_CONFIG = {
     "moonbeam_url": "http://10.0.0.63:11434",
     "vision_model": "moondream:latest",  # local Ollama vision model
-    "camera_index": 1,  # 1 = Logitech USB UVC camera (/dev/video1)
-    "camera_fallbacks": [1, 2, 0],  # USB stream node first
+    # The QuickCam (nodes 0/1). The person detector owns the C920 (2/3), and
+    # the cameras refuse a second reader, so this list stays inside its own
+    # camera's nodes.
+    "camera_index": 0,
+    "camera_fallbacks": [1],
     "frame_width": 640,
     "frame_height": 480,
     "jpeg_quality": 85,
@@ -158,9 +161,15 @@ class CameraVisionPlugin(SepianPlugin if SepianPlugin is not object else object)
             if self._cap is not None:
                 return True  # Already initialized
 
-            indices_to_try = ([self.config["camera_index"]] 
-                            if self.config["camera_index"] is not None 
-                            else self.config["camera_fallbacks"])
+            # Primary camera first, then its own fallbacks; never another
+            # camera the person detector is holding.
+            indices_to_try = []
+            primary = self.config.get("camera_index")
+            if primary is not None:
+                indices_to_try.append(primary)
+            for index in self.config.get("camera_fallbacks") or []:
+                if index not in indices_to_try:
+                    indices_to_try.append(index)
 
             for idx in indices_to_try:
                 # Safely get V4L2 constant to avoid AttributeError if not present in cv2

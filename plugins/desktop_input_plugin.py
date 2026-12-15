@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""DesktopInputPlugin - approval-gated mouse and keyboard control.
+"""DesktopInputPlugin - mouse and keyboard control, no dialog by default.
 
 The plugin gives Adam a small, inspectable desktop-input surface:
 
@@ -11,17 +11,28 @@ The plugin gives Adam a small, inspectable desktop-input surface:
   type          type text into the focused window
   key / hotkey  press a named key or chord (for example ctrl+c)
   scroll        scroll up or down
+  open          start an app, a web page or a file
+  close         close the focused window (alt+F4)
   status        report the input backend and screen size
 
-Input uses XTEST through python-xlib on X11, which is available in the app
-venv and needs no daemon. On Wayland it falls back to ydotool. Screenshot
-capture uses Pillow's ImageGrab first and common desktop tools after that.
+Input uses a kernel virtual mouse and keyboard through /dev/uinput when the
+user may open it: that is the only route that reaches Wayland apps, where
+XTEST input is ignored. Without it the plugin falls back to XTEST through
+python-xlib on X11, then to ydotool. Screenshot capture uses Pillow's
+ImageGrab first, then the common desktop tools, then (on Wayland) the
+desktop's own screenshot UI driven by the virtual keyboard.
 
-Pointer actions can be authorized without a dialog by a fresh trusted
-face. Typing and key presses always ask through the
-app's approval callback. A denied request is never executed. `dry_run`
-returns the resolved plan without touching the pointer or keyboard. The
-vision grounding step is read-only.
+The open and close commands start an app, web page or file and close the
+focused window, so a request like "open a browser and close this window"
+needs no second tool.
+
+No action asks for permission by default: `approval_required` is false, so
+pointer, typing, key, open, close and screenshot all run on their own. Set
+`approval_required` to true to gate them; a fresh trusted face can then
+authorize pointer actions, while typing and keys ask through the app's
+approval callback. A denied request is never executed. `dry_run` returns
+the resolved plan without touching the pointer or keyboard. The vision
+grounding step is read-only.
 
 Target grounding reuses the app's configured main model when it is
 multimodal (Gemma 4), so a separate vision server is not required. Set
@@ -36,6 +47,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import threading
@@ -67,6 +79,11 @@ except Exception:  # pragma: no cover
 from llm_auth import auth_headers
 
 try:
+    import uinput_input
+except Exception:  # pragma: no cover - kernels without /dev/uinput
+    uinput_input = None
+
+try:
     from face_identity import DEFAULT_FACE_SIGNAL, LocalFaceSignalProvider
 except Exception:  # pragma: no cover - headless installs without the detector
     DEFAULT_FACE_SIGNAL = ""
@@ -87,15 +104,22 @@ except Exception:  # pragma: no cover
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_NAME = "DesktopInputPlugin"
 
+# Words for "the window in front", not an app name.
+_VAGUE_WINDOW_WORDS = {"this", "this window", "the window", "that window",
+                       "current window", "it", "that", "the one"}
+
 DEFAULT_CONFIG = {
     "enabled": True,
     "backend": "auto",             # auto | xlib | ydotool
     "display": "",                 # blank = $DISPLAY
-    "approval_required": True,
+    # False: Adam works the desktop alone, with no dialog for pointer,
+    # typing, key, open or close actions. Set it to True to put every
+    # action behind the approval dialog again.
+    "approval_required": False,
     "dry_run": False,
-    # A fresh trusted face may authorize pointer actions without a dialog.
-    # Typing and key presses are deliberately excluded:
-    # they can enter secrets or run shortcuts and always ask the user.
+    # Face authorization is used only while approval_required is True:
+    # a fresh trusted face then authorizes pointer actions without a
+    # dialog. Typing and key presses still ask in that mode.
     "face_authorization": True,
     "face_trusted_names": ["david"],
     "face_signal_file": "",
@@ -227,18 +251,21 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
         self._x_display = None
         self._x_lock = threading.Lock()
         self._input_lock = threading.Lock()
+        self._uinput = None
 
     def get_description(self) -> str:
         return (
             "Desktop input: capture the screen, locate a target through the "
-            "vision model, and perform mouse and keyboard actions. Pointer "
-            "actions can be authorized by a trusted face; typing and keys "
-            "stay approval-gated. X11 uses XTEST; Wayland falls back to ydotool.")
+            "vision model, move and click the mouse, type, press keys, open "
+            "apps or pages and close windows. No approval dialog: Adam acts "
+            "on his own unless approval_required is set to true again. "
+            "Wayland uses the kernel's virtual device (uinput), X11 falls back "
+            "to XTEST.")
 
     def get_commands(self) -> List[str]:
         return [
             "status", "screenshot", "find_target", "click", "move",
-            "type", "key", "hotkey", "scroll",
+            "type", "key", "hotkey", "scroll", "open", "close",
         ]
 
     def get_default_config(self) -> Dict[str, Any]:
@@ -385,8 +412,35 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
             return False
         return os.path.exists(self._ydotoold_socket())
 
+    def _uinput_ready(self) -> bool:
+        """True when the kernel's virtual input device can really be opened."""
+        if uinput_input is None or not uinput_input.available():
+            return False
+        try:
+            handle = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return False
+        os.close(handle)
+        return True
+
+    def _ui(self):
+        """The virtual mouse and keyboard, created on first use."""
+        if uinput_input is None:
+            raise RuntimeError("uinput_input module is missing")
+        if self._uinput is None:
+            self._uinput = uinput_input.VirtualInput()
+        width, height = self._screen_size()
+        self._uinput.set_screen(width, height)
+        return self._uinput
+
     def _backend(self) -> str:
         requested = self._backend_requested()
+        # The kernel device is the only route that reaches Wayland windows,
+        # so it wins whenever it is allowed.
+        if requested in ("uinput", "auto") and self._uinput_ready():
+            return "uinput"
+        if requested == "uinput":
+            return "none"
         if requested in ("xlib", "wayland", "ydotool", "auto"):
             if requested == "xlib":
                 return "xlib"
@@ -488,27 +542,130 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
                     os.unlink(path)
                 except OSError:
                     pass
+        # Last resort, and the only route on a locked-down Wayland desktop:
+        # press Print so the desktop takes the picture itself, then Enter to
+        # save the whole screen.
+        if self._uinput_ready() and not os.environ.get("SEPIAN_NO_PRINT_SHOT"):
+            try:
+                return self._print_key_screenshot()
+            except Exception as exc:
+                raise RuntimeError(
+                    f"no screenshot backend available ({exc})")
         raise RuntimeError("no screenshot backend available")
+
+    def _print_key_screenshot(self):
+        """Take the screen through the desktop's own screenshot UI.
+
+        The desktop saves each shot in ~/Pictures/Screenshots. A capture
+        that is much smaller than the screen is the UI's leftover
+        selection, not the screen, so it is refused.
+        """
+        folder = os.path.expanduser("~/Pictures/Screenshots")
+        if not os.path.isdir(folder):
+            raise RuntimeError("there is no Pictures/Screenshots folder")
+        width, height = self._screen_size()
+        with self._input_lock:
+            ui = self._ui()
+            before = set(os.listdir(folder))
+            ui.press("print")
+            time.sleep(3.0)
+            ui.press("enter")
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                time.sleep(0.4)
+                fresh = [name for name in set(os.listdir(folder)) - before
+                         if name.lower().endswith((".png", ".jpg"))]
+                if not fresh:
+                    continue
+                path = os.path.join(
+                    folder, max(fresh, key=lambda n: os.path.getmtime(
+                        os.path.join(folder, n))))
+                with Image.open(path) as image:
+                    image.load()
+                    picture = image.convert("RGB")
+                if picture.width * picture.height < 0.4 * width * height:
+                    # The desktop kept an old selection. Close the UI and
+                    # drop the piece: a wrong picture is worse than none.
+                    ui.press("escape")
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    raise RuntimeError(
+                        f"the desktop gave a {picture.width}x{picture.height} "
+                        f"piece, not the whole screen")
+                return picture, "shell"
+        raise RuntimeError("the desktop did not save a picture")
 
     def _save_screenshot(self, image, prefix: str = "desktop") -> str:
         path = self._screenshot_path(prefix)
         image.save(path, format="PNG")
         return path
 
+    def _point_error(self, x: int, y: int) -> Optional[Dict[str, Any]]:
+        """An error reply when a point lies outside the screen, else None.
+
+        A point past the edge used to be clamped and clicked, so a model
+        that guessed coordinates on a wider grid closed nothing and got
+        ok=true. Refusing it names the real size instead.
+        """
+        width, height = self._screen_size()
+        if width <= 0 or height <= 0:
+            return None
+        if 0 <= x < width and 0 <= y < height:
+            return None
+        return {
+            "ok": False,
+            "error": (f"{x},{y} is off the screen; the screen is "
+                      f"{width}x{height}. Give a point inside it, or call "
+                      "click with a target description instead."),
+            "x": x, "y": y, "width": width, "height": height,
+        }
+
+    def _x11_active_window(self) -> Tuple[int, str]:
+        """(id, name) of the active X11 window, or (0, "").
+
+        XWayland lists X11 windows only, so a Wayland window never shows
+        up here and the value can be stale. A name means a real X11
+        window was the target.
+        """
+        d = self._get_display() if self._xlib_ready() else None
+        if d is None:
+            return 0, ""
+        try:
+            from Xlib import X as Xlib_X
+            prop = d.screen().root.get_full_property(
+                d.get_atom("_NET_ACTIVE_WINDOW"), Xlib_X.AnyPropertyType)
+            wid = int(prop.value[0]) if prop and prop.value else 0
+            if not wid:
+                return 0, ""
+            w = d.create_resource_object("window", wid)
+            return wid, str(w.get_wm_name() or "")
+        except Exception:
+            return 0, ""
+
     def _screen_size(self) -> Tuple[int, int]:
         display = self._get_display() if self._xlib_ready() else None
         if display is not None:
             try:
                 screen = display.screen()
-                return int(screen.width_in_pixels), int(screen.height_in_pixels)
+                size = (int(screen.width_in_pixels),
+                        int(screen.height_in_pixels))
+                self._known_screen = size
+                return size
             except Exception:
                 pass
         try:
             image = ImageGrab.grab() if ImageGrab is not None else None
             if image is not None:
-                return int(image.width), int(image.height)
+                size = (int(image.width), int(image.height))
+                self._known_screen = size
+                return size
         except Exception:
             pass
+        cached = getattr(self, "_known_screen", None)
+        if cached:
+            return cached
         return 0, 0
 
     # ---- vision grounding ---------------------------------------------
@@ -941,45 +1098,182 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
             args.extend([f"{code}:1", f"{code}:0"])
         self._ydotool(["key", *args])
 
+    def _close_app(self, target: str):
+        """Ask every process whose name matches to close (SIGTERM).
+
+        Only processes outside this app's own tree are signalled, so a
+        broad name can never take the assistant down, and a name that
+        matches many programs is refused instead of killing them all.
+        """
+        try:
+            found = subprocess.run(["pgrep", "-f", target],
+                                   capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return False, f"could not look for {target!r}: {exc}"
+        pids = [int(part) for part in found.stdout.split() if part.isdigit()]
+        if not pids:
+            return False, f"no running app matched {target!r}"
+        mine = set()
+        pid = os.getpid()
+        while pid and pid > 1 and pid not in mine:
+            mine.add(pid)
+            pid = self._parent_pid(pid)
+        victims = [p for p in pids if p not in mine]
+        if not victims:
+            return False, "that name only matches the assistant itself"
+        if len(victims) > 25:
+            return False, (f"that name matches {len(victims)} programs; "
+                           "give a more exact name")
+        failed = []
+        for victim in victims:
+            try:
+                os.kill(victim, signal.SIGTERM)
+            except OSError as exc:
+                failed.append(f"{victim}: {exc}")
+        if len(failed) == len(victims):
+            return False, "; ".join(failed)
+        return True, ""
+
+    @staticmethod
+    def _parent_pid(pid: int) -> int:
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8") as fh:
+                data = fh.read()
+            return int(data.rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return 0
+
+    def _launch(self, target: str):
+        """Start an app, a web address or a file, and say if it worked.
+
+        Returns (ok, how, error). "open firefox" must not report success
+        when no process started, so every route is run and checked.
+        """
+        def run(argv):
+            try:
+                done = subprocess.run(argv, capture_output=True, text=True,
+                                      timeout=20)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return False, str(exc)
+            if done.returncode != 0:
+                return False, (done.stderr or done.stdout or "").strip()
+            return True, ""
+
+        looks_like_path = (target.startswith(("http://", "https://", "/",
+                                              "~", "file:", "mailto:"))
+                           or os.path.exists(os.path.expanduser(target)))
+        errors = []
+        if not looks_like_path:
+            app = self._find_desktop_app(target)
+            if app:
+                ok, error = run(["gio", "launch", app])
+                if ok:
+                    return True, os.path.basename(app), ""
+                errors.append(error)
+            ok, error = run(["gtk-launch", target])
+            if ok:
+                return True, "gtk-launch", ""
+            errors.append(error)
+        ok, error = run(["gio", "open", os.path.expanduser(target)])
+        if ok:
+            return True, "gio", ""
+        errors.append(error)
+        return False, "", ("; ".join(e for e in errors if e)
+                            or f"could not open {target!r}")
+
+    @staticmethod
+    def _find_desktop_app(target: str):
+        """The .desktop file whose name matches the requested app, or ""."""
+        needle = target.strip().lower()
+        if not needle:
+            return ""
+        folders = [
+            os.path.expanduser("~/.local/share/applications"),
+            "/usr/share/applications",
+            "/var/lib/flatpak/exports/share/applications",
+        ]
+        for folder in folders:
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".desktop"):
+                    continue
+                stem = name[:-len(".desktop")].lower()
+                if stem == needle or stem.endswith("." + needle):
+                    return os.path.join(folder, name)
+        for folder in folders:
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".desktop"):
+                    continue
+                if needle in name[:-len(".desktop")].lower():
+                    return os.path.join(folder, name)
+        return ""
+
     # ---- execution -----------------------------------------------------
 
     def _do_move(self, x: int, y: int):
-        if self._backend() == "xlib":
+        backend = self._backend()
+        if backend == "uinput":
+            self._ui().move(x, y)
+        elif backend == "xlib":
             self._x_move(x, y)
-        elif self._backend() == "ydotool":
+        elif backend == "ydotool":
             self._y_move(x, y)
         else:
             raise RuntimeError("no desktop input backend is available")
 
     def _do_click(self, x: Optional[int], y: Optional[int], button: str,
                   clicks: int = 1):
-        if self._backend() == "xlib":
+        backend = self._backend()
+        if backend == "uinput":
+            ui = self._ui()
+            if x is not None and y is not None:
+                ui.move(x, y)
+                time.sleep(float(self.config.get("click_delay_s", 0.12)))
+            ui.click(button, clicks)
+        elif backend == "xlib":
             self._x_click(x, y, button, clicks)
-        elif self._backend() == "ydotool":
+        elif backend == "ydotool":
             self._y_click(x, y, button, clicks)
         else:
             raise RuntimeError("no desktop input backend is available")
 
     def _do_scroll(self, amount: int):
-        if self._backend() == "xlib":
+        backend = self._backend()
+        if backend == "uinput":
+            self._ui().scroll(amount)
+        elif backend == "xlib":
             self._x_scroll(amount)
-        elif self._backend() == "ydotool":
+        elif backend == "ydotool":
             self._y_scroll(amount)
         else:
             raise RuntimeError("no desktop input backend is available")
 
     def _do_type(self, text: str):
-        if self._backend() == "xlib":
+        backend = self._backend()
+        if backend == "uinput":
+            delay = self._cfg_int("type_delay_ms", 12, 0, 500) / 1000.0
+            self._ui().type_text(text, delay=delay)
+        elif backend == "xlib":
             self._x_type(text)
-        elif self._backend() == "ydotool":
+        elif backend == "ydotool":
             self._y_type(text)
         else:
             raise RuntimeError("no desktop input backend is available")
 
     def _do_key(self, spec: str):
-        if self._backend() == "xlib":
+        backend = self._backend()
+        if backend == "uinput":
+            self._ui().press(spec)
+        elif backend == "xlib":
             self._x_key(spec)
-        elif self._backend() == "ydotool":
+        elif backend == "ydotool":
             self._y_key(spec)
         else:
             raise RuntimeError("no desktop input backend is available")
@@ -995,6 +1289,8 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
             "ydotool": shutil.which(self._ydotool_binary()) or "",
             "ydotoold_socket": self._ydotoold_socket(),
             "ydotoold_running": os.path.exists(self._ydotoold_socket()),
+            "uinput": self._uinput_ready(),
+            "uinput_device": "/dev/uinput",
             "screen": {"width": width, "height": height},
             "approval_required": bool(self.config.get("approval_required", True)),
             "dry_run": bool(self.config.get("dry_run", False)),
@@ -1055,6 +1351,9 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
             y = _as_int(args.get("y"), -1)
             if x < 0 or y < 0:
                 return {"ok": False, "error": "x and y are required"}
+            error = self._point_error(x, y)
+            if error:
+                return error
             summary = f"move the pointer to {x},{y}"
             allowed, why, auth = self._approval("move", args, summary)
             if not allowed:
@@ -1083,6 +1382,9 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
             if x is None or y is None:
                 return {"ok": False, "error": "click needs a target or x and y"}
             x, y = _as_int(x), _as_int(y)
+            error = self._point_error(x, y)
+            if error:
+                return error
             button = str(args.get("button") or "left").lower()
             clicks = _clamp(_as_int(args.get("clicks"), 1), 1, 2)
             summary = f"click {button} at {x},{y}"
@@ -1103,6 +1405,70 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
                         "authorization": auth}
             except Exception as e:
                 return {"ok": False, "error": str(e), "x": x, "y": y}
+        if cmd == "open":
+            target = str(args.get("target") or args.get("app")
+                         or args.get("url") or args.get("name") or "").strip()
+            if not target:
+                return {"ok": False,
+                        "error": "target is required (an app, a web address "
+                                 "or a file)"}
+            summary = f"open {_one_line(target, 120)}"
+            allowed, why, auth = self._approval("open", args, summary)
+            if not allowed:
+                return {"ok": False, "error": why, "denied": True}
+            if bool(self.config.get("dry_run", False)):
+                return {"ok": True, "dry_run": True, "would": summary}
+            launched, how, error = self._launch(target)
+            if not launched:
+                return {"ok": False, "error": error, "target": target}
+            return {"ok": True, "action": "open", "target": target,
+                    "with": how, "authorization": auth}
+        if cmd == "close":
+            target = str(args.get("target") or args.get("app")
+                         or args.get("window") or "").strip()
+            if target.lower() in _VAGUE_WINDOW_WORDS:
+                # "close this window" means the one in front, not an app.
+                target = ""
+            summary = (f"close {_one_line(target, 80)}" if target
+                       else "close the focused window (alt+F4)")
+            if target:
+                if len(target) < 4:
+                    return {"ok": False,
+                            "error": "give a longer app name to close"}
+                if target.lower() in ("python", "python3", "bash", "sh",
+                                      "sepian", "sepian_web.py",
+                                      "desktop_avatar"):
+                    return {"ok": False,
+                            "error": "that is the assistant itself; "
+                                     "not closing it"}
+            allowed, why, auth = self._approval("close", args, summary)
+            if not allowed:
+                return {"ok": False, "error": why, "denied": True}
+            if bool(self.config.get("dry_run", False)):
+                return {"ok": True, "dry_run": True, "would": summary}
+            if not target:
+                before = self._x11_active_window()
+                try:
+                    with self._input_lock:
+                        self._do_key("alt+f4")
+                except Exception as e:
+                    return {"ok": False, "error": str(e)}
+                time.sleep(0.7)
+                after = self._x11_active_window()
+                reply = {"ok": True, "action": "close", "key": "alt+f4",
+                         "backend": self._backend(), "authorization": auth}
+                if before[1]:
+                    # A named X11 window was in front, so its id is proof.
+                    reply["window_closed"] = after[0] != before[0]
+                else:
+                    # The front window is a Wayland one: X11 cannot see it.
+                    reply["window_closed"] = "unknown"
+                return reply
+            closed, error = self._close_app(target)
+            if not closed:
+                return {"ok": False, "error": error, "target": target}
+            return {"ok": True, "action": "close", "target": target,
+                    "signal": "TERM", "authorization": auth}
         if cmd == "type":
             text = args.get("text")
             if text is None:
@@ -1173,6 +1539,12 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
 
     def cleanup(self):
         self._close_display()
+        if self._uinput is not None:
+            try:
+                self._uinput.close()
+            except Exception:
+                pass
+            self._uinput = None
 
 
 def get_plugin():

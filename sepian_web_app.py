@@ -33,7 +33,9 @@ from sepian_app_core import AppCore
 from sepian_app_llm import AppLLM
 from sepian_app_ui import AppUI
 from sepian_app_voice import AppVoice
-from sepian_audio import _safe_enumerate_microphones
+from sepian_turn_session import NO_ORIGIN
+import sepian_web_accounts as web_accounts
+from sepian_audio import _safe_enumerate_microphones, get_audio_duration
 from sepian_defaults import DEFAULT_CONFIG
 from sepian_env import (BASE_DIR, PIL_AVAILABLE, WHISPER_AVAILABLE, XENON_URL,
                         Image, load_whisper_model, resolve_whisper_device,
@@ -468,6 +470,12 @@ class FaceAssets:
         "left": "turn_left.png",
         "right": "turn_right.png",
     }
+    # Expression frames drawn for this portrait board. The pictures in
+    # sepianfacemood/ are head-only art on the wide Tk canvas, so the moods
+    # they name were dropped here; these are full frames of the body's own
+    # board and are what set_mood() validates a name against.
+    EXPRESSION_FILES = ("happy", "sad", "angry", "surprised", "stressed",
+                        "shrug")
 
     def __init__(self, base_dir, cfg=None, generation=0):
         self.cfg = cfg or {}
@@ -549,10 +557,12 @@ class FaceAssets:
 
     def _build(self):
         manifest = {"base": {}, "base_variants": [], "gaze": {}, "head": {},
-                    "visemes": {}, "turn": {}, "moods": {}, "anims": {},
+                    "visemes": {}, "mood_visemes": {}, "turn": {},
+                    "moods": {}, "anims": {},
                     "base_anims": [], "combo_bases": {},
                     "combo_durations": {}, "combo_viseme_offsets": {},
-                    "combo_stills": [], "combo_once": [], "blink": "",
+                    "combo_stills": [], "combo_once": [],
+                    "combo_holds": [], "kit": {}, "blink": "",
                     "teleport": [],
                     "size": [1380, 752], "dir": os.path.basename(self.dir)}
         # base.png is the preferred resting body, but it is optional. If it
@@ -611,6 +621,23 @@ class FaceAssets:
                 if path:
                     manifest["visemes"][viseme] = self._url(path)
                     break
+        # Per-mood mouths: the mood's own head with each viseme. A mood
+        # picture carries a whole face, so the shared mouth frame cannot go
+        # over it. With these the mood stays on screen while the lips move.
+        mouth_shapes = {}
+        for viseme, names in self.VISEME_ASSETS.items():
+            for name in names:
+                if name.startswith("mouth-") and name.endswith(".png"):
+                    mouth_shapes[viseme] = name[len("mouth-"):-len(".png")]
+                    break
+        for mood in self.EXPRESSION_FILES:
+            found = {}
+            for viseme, shape in mouth_shapes.items():
+                path = self._here(f"mouth-{shape}-{mood}.png")
+                if path and self._compatible(path):
+                    found[viseme] = self._url(path)
+            if found:
+                manifest["mood_visemes"][mood] = found
         blink = self._here("eyes_closed.png")
         if blink:
             manifest["blink"] = self._url(blink)
@@ -630,6 +657,13 @@ class FaceAssets:
             elif not self._compatible(path):
                 continue
             manifest["moods"][stem] = self._url(path)
+        # Expression frames shipped in the body folder. A sepianfacemood
+        # picture of the same name already won above, so these fill the gaps
+        # (happy/sad never had a file at all).
+        for name in self.EXPRESSION_FILES:
+            path = self._here(f"{name}.png")
+            if path and self._compatible(path):
+                manifest["moods"].setdefault(name, self._url(path))
         try:
             for entry in sorted(os.listdir(self.mood_dir)):
                 sub = os.path.join(self.mood_dir, entry)
@@ -695,8 +729,20 @@ class FaceAssets:
                         manifest["combo_stills"].append(key)
                     if combo.get("once"):
                         manifest["combo_once"].append(key)
+                    # A worn kit pose stays until a take-off command, not
+                    # until a timer runs out.
+                    if combo.get("hold"):
+                        manifest["combo_holds"].append(key)
         except OSError:
             pass
+        # The kit is four transparent layers on the same board: one picture
+        # per item, laid over any body or mood by the page.
+        for key, name in (("hat", "kit_hat.png"), ("coat", "kit_coat.png"),
+                          ("keys", "kit_keys.png"),
+                          ("staff", "kit_staff.png")):
+            path = self._here(name)
+            if path:
+                manifest["kit"][key] = self._url(path)
         return manifest
 
     def asset_path(self, key):
@@ -755,6 +801,10 @@ class WebHead:
     LISTENING), gaze zone, mood overlay and lip-sync windows.
     """
 
+    # A one-picture expression (a mood with no frames) holds this long.
+    # Ten seconds shows the face and then lets it fall back to rest.
+    MOOD_HOLD_S = 10.0
+
     GAZE_OFFSETS = {
         "center": (0, 0),
         "middleleft": (-4, 1),
@@ -773,6 +823,48 @@ class WebHead:
         self._mood_until = None
         self._anim = None
         self._anim_until = None
+        # The last held kit pose. A mood or one-shot animation replaces it
+        # for its run; this is put back afterwards unless a take-off or
+        # clear ends the kit.
+        self._worn_anim = None
+        # Cartoon stage: a moving background behind the body and a looping
+        # body motion. These are stage settings, not expressions, so a new
+        # turn or a mood does not clear them; the tools set and stop them.
+        self._scene = None
+        self._scene_speed = 1.0
+        self._scene_until = None
+        self._motion = None
+        self._motion_speed = 1.0
+        self._motion_frames = 24
+        self._motion_until = None
+        # The cartoon cast: three side characters that are NOT on stage by
+        # default. Only a tool call puts them there, moves them and gives
+        # them lines. The page draws them on their own canvas and plays the
+        # script; the head holds the state so a reload keeps the same show.
+        self._cast = []
+        self._cast_place = {}
+        self._leash = True
+        self._script = []
+        self._script_id = 0
+        self._script_until = None
+        # Stage faces and props set by the standalone tools. A script
+        # carries its own `feel` and `item` per step; these hold the rest,
+        # so a reload keeps the face and the prop where they were.
+        self._feel = {}
+        self._feel_until = {}
+        self._items = []
+        # Tables that hold props: one per place, with a style name. A prop
+        # with the holder "table" sits on the table of that place.
+        self._tables = {}
+        # A chalkboard for lessons. It is its own DOM panel over the stage,
+        # so the writing stays sharp and readable. The page also shows the
+        # current question and answer there while a script waits.
+        self._board = {"title": "", "lines": [], "visible": False}
+        # Cartoon mode: the stage fills the page width and the chat panel
+        # steps aside. Kept here so every open page agrees.
+        self._wide = False
+        self.equipment = set()
+        self._queue = []
         self.face_assets = None
         self._tts_text = ""
         self._lip_until = 0.0
@@ -787,6 +879,24 @@ class WebHead:
     def set_state(self, state):
         with self._lock:
             self.state = state or "IDLE"
+            thinking = self.state == "THINKING"
+        if thinking:
+            # A new turn starts: stop the last turn's chain, keep the kit.
+            self.reset_face_actions()
+        else:
+            self.publish(force=True)
+
+    def reset_face_actions(self):
+        """Stop the current face action and drop the waiting chain.
+
+        The clothes stay on: this only ends expressions and actions.
+        """
+        with self._lock:
+            self._queue.clear()
+            self._mood = None
+            self._mood_until = None
+            self._anim = None
+            self._anim_until = None
         self.publish(force=True)
 
     def set_gaze(self, gaze):
@@ -807,9 +917,11 @@ class WebHead:
             dur = float(duration) if duration not in (None, "") else 0.0
         except (TypeError, ValueError):
             dur = 0.0
+        if dur <= 0:
+            dur = self.MOOD_HOLD_S
         with self._lock:
             self._mood = key
-            self._mood_until = (time.time() + dur) if dur > 0 else None
+            self._mood_until = time.time() + dur
             self._anim = None
             self._anim_until = None
         print(f"[HEAD] Mood: {key}", flush=True)
@@ -844,17 +956,28 @@ class WebHead:
         base_anims = (assets.manifest.get("base_anims") or []) if assets else []
         combo_durations = ((assets.manifest.get("combo_durations") or {})
                            if assets else {})
+        combo_holds = ((assets.manifest.get("combo_holds") or [])
+                       if assets else [])
         if dur <= 0:
             default = combo_durations.get(key)
             if default in (None, ""):
                 default = 3.0 if key in base_anims else 30.0
             dur = float(default)
+        hold = key in combo_holds
+        take_off = key.startswith("take_off_") or key == "put_down_staff"
         with self._lock:
             self._anim = key
-            self._anim_until = time.time() + dur
+            # A hold combo has no end time: the browser keeps the worn kit
+            # on until a take-off tool or clear replaces it.
+            self._anim_until = None if hold else time.time() + dur
+            if hold:
+                self._worn_anim = key
+            elif take_off:
+                self._worn_anim = None
             self._mood = None
             self._mood_until = None
-        print(f"[HEAD] Animation: {key} ({dur:.1f}s)", flush=True)
+        print(f"[HEAD] Animation: {key} ({'held' if hold else '%.1fs' % dur})",
+              flush=True)
         self.publish(force=True)
         return True
 
@@ -862,6 +985,602 @@ class WebHead:
         with self._lock:
             self._anim = None
             self._anim_until = None
+        self.publish(force=True)
+
+    # -- cartoon stage (moving background and body motion) -------------------
+    @staticmethod
+    def _rate(value, default=1.0):
+        """A speed multiplier the page can use: 0.1 to 4.0."""
+        try:
+            rate = float(value) if value not in (None, "") else default
+        except (TypeError, ValueError):
+            rate = default
+        return min(4.0, max(0.1, rate))
+
+    @staticmethod
+    def _until(duration):
+        """End time for a stage setting, or None to keep it until cleared."""
+        try:
+            seconds = float(duration) if duration not in (None, "") else 0.0
+        except (TypeError, ValueError):
+            seconds = 0.0
+        return time.time() + seconds if seconds > 0 else None
+
+    def set_scene(self, name, speed=None, duration=None):
+        """Draw a moving background behind the body.
+
+        The browser paints it on a canvas, so a scene ships no picture:
+        `name` is one of the stage scenes, `speed` scales the movement
+        (1.0 = normal) and `duration` stops it after that many seconds
+        (omit it to keep the scene until clear_scene or another scene).
+        """
+        key = str(name or "").strip().lower().replace(" ", "_")
+        if not key:
+            return False
+        if key in ("none", "off", "clear", "plain"):
+            self.clear_scene()
+            return True
+        with self._lock:
+            self._scene = key
+            self._scene_speed = self._rate(speed)
+            self._scene_until = self._until(duration)
+        print(f"[HEAD] Scene: {key} x{self._scene_speed:g}", flush=True)
+        self.publish(force=True)
+        return True
+
+    def clear_scene(self):
+        with self._lock:
+            self._scene = None
+            self._scene_until = None
+        self.publish(force=True)
+
+    def set_motion(self, name, speed=None, frames=None, duration=None):
+        """Loop a body motion: breathing, walking, hopping, dancing...
+
+        `frames` is how many drawn steps the loop uses: 1 is smooth motion
+        and 24 is a film-like frame rate. `duration` stops the motion after
+        that many seconds (omit it to keep it until clear_motion).
+        """
+        key = str(name or "").strip().lower().replace(" ", "_")
+        if not key:
+            return False
+        if key in ("none", "off", "clear", "stop"):
+            self.clear_motion()
+            return True
+        try:
+            steps = int(round(float(frames))) if frames not in (None, "") else 24
+        except (TypeError, ValueError):
+            steps = 24
+        steps = min(60, max(1, steps))
+        with self._lock:
+            self._motion = key
+            self._motion_speed = self._rate(speed)
+            self._motion_frames = steps
+            self._motion_until = self._until(duration)
+        print(f"[HEAD] Motion: {key} x{self._motion_speed:g} "
+              f"({steps} frames)", flush=True)
+        self.publish(force=True)
+        return True
+
+    def clear_motion(self):
+        with self._lock:
+            self._motion = None
+            self._motion_until = None
+        self.publish(force=True)
+
+    # -- cartoon cast (Puff, The Sorceress and Chef Wardo) ------------------
+    CAST_NAMES = ("pet", "sorceress", "chef")
+    CAST_HOMES = {"pet": "left", "sorceress": "right", "chef": "left"}
+
+    @classmethod
+    def _cast_names(cls, names):
+        """Clean a cast list: known names only, no duplicates, in order."""
+        if isinstance(names, str):
+            names = names.replace(",", " ").replace(";", " ").split()
+        out = []
+        for raw in names or []:
+            key = str(raw).strip().lower()
+            if key.startswith("the "):
+                key = key[4:]
+            if key in cls.CAST_NAMES and key not in out:
+                out.append(key)
+        return out
+
+    def set_cast(self, names, place=None, leash=None, replace=False):
+        """Put side characters on stage. Nothing shows until this is called.
+
+        A call adds to the cast; `replace` clears the others first, which
+        is how a one-character scene starts fresh.
+        """
+        wanted = self._cast_names(names)
+        with self._lock:
+            if replace:
+                self._cast = list(wanted)
+            else:
+                self._cast = list(self._cast) + [n for n in wanted
+                                                 if n not in self._cast]
+            places = {k: v for k, v in self._cast_place.items()
+                      if k in self._cast}
+            for name in wanted:
+                if name in self._cast:
+                    places.setdefault(name, self.CAST_HOMES[name])
+            if place and len(wanted) == 1:
+                key = str(place).strip().lower()
+                if key in ("left", "center", "right", "middle"):
+                    places[wanted[0]] = ("center" if key == "middle"
+                                         else key)
+            self._cast_place = places
+            if leash is not None:
+                self._leash = bool(leash)
+            wanted = list(self._cast)
+        print(f"[HEAD] Cast: {', '.join(wanted) or 'empty'}", flush=True)
+        self.publish(force=True)
+        return list(self._cast)
+
+    def dismiss(self, name=None):
+        """Take one side character off stage, or all of them.
+
+        An unknown name changes nothing: a typo must not clear the stage.
+        """
+        key = None if name is None else str(name).strip().lower()
+        with self._lock:
+            if key is not None and key not in self.CAST_NAMES:
+                return list(self._cast)
+            if key is not None:
+                self._cast = [c for c in self._cast if c != key]
+                self._cast_place.pop(key, None)
+            else:
+                self._cast = []
+                self._cast_place = {}
+            # A face or a prop belongs to the actor holding it.
+            for name in (self.CAST_NAMES if key is None else (key,)):
+                self._feel.pop(name, None)
+                self._feel_until.pop(name, None)
+            if key is None:
+                self._items = []
+                self._tables = {}
+            else:
+                self._items = [it for it in self._items
+                               if it["who"] != key]
+                if key == "table":
+                    self._tables = {}
+            # A script with a missing actor is over: stop it in the page.
+            self._script = []
+            self._script_until = None
+            self._script_id += 1
+        self.publish(force=True)
+        return list(self._cast)
+
+    STEP_DURATIONS = {
+        "idle": 1.5, "walk": 1.9, "run": 1.3, "float": 5.0, "hop": 1.3,
+        "wave": 1.6, "dance": 2.4, "sit": 2.6, "cast": 2.4, "bow": 1.6,
+        "bark": 1.3, "spin": 1.7,
+    }
+    SCRIPT_MAX_SECONDS = 900.0     # 15 minutes of cartoon
+    STEP_MAX_SECONDS = 60.0        # one scene can hold for a minute
+
+    @classmethod
+    def _step_seconds(cls, step):
+        """How long one script step runs, matching the page's estimate."""
+        try:
+            seconds = float(step.get("seconds") or 0)
+        except (TypeError, ValueError):
+            seconds = 0.0
+        if seconds > 0:
+            return min(cls.STEP_MAX_SECONDS, max(0.4, seconds))
+        base = cls.STEP_DURATIONS.get(str(step.get("do") or "idle"), 1.5)
+        # A spoken line needs about 17 characters a second. The old
+        # 20-a-second guess cut long lines off before the voice finished.
+        return min(cls.STEP_MAX_SECONDS,
+                   max(base, 1.2 + len(str(step.get("say") or "")) * 0.07))
+
+    @staticmethod
+    def _step_wait(step):
+        """How long a quiz step waits for an answer, in seconds."""
+        try:
+            wait = float(step.get("wait") or 0)
+        except (TypeError, ValueError):
+            wait = 0.0
+        return min(120.0, max(5.0, wait)) if wait > 0 else 90.0
+
+    def play_script(self, steps):
+        """Run an ordered list of moves and lines on the cast.
+
+        Each step is a plain dict: who (adam/pet/sorceress), do (an
+        action), say (a line), to (left/center/right) and seconds. The
+        browser plays it; a new script replaces the one running. The
+        script expires after its own run time, so a page that connects
+        later does not replay a finished show.
+        """
+        clean = [dict(step) for step in steps or []
+                 if isinstance(step, dict)]
+        if not clean:
+            return False
+        actors = []
+        for step in clean:
+            who = str(step.get("who") or "adam").strip().lower()
+            step["who"] = who
+            if who in self.CAST_NAMES and who not in actors:
+                actors.append(who)
+            # A prop can be in another actor's hand; that actor must join
+            # the stage even when every step is Adam's.
+            holder = str(step.get("item_who") or "").strip().lower()
+            if holder in self.CAST_NAMES and holder not in actors:
+                actors.append(holder)
+        total = sum(self._step_seconds(step) for step in clean)
+        if total > self.SCRIPT_MAX_SECONDS:
+            print(f"[HEAD] Script refused: {total:.0f}s is over the limit",
+                  flush=True)
+            return False
+        # A quiz step waits for a person, so the planned run time is not
+        # the wall-clock time. Keep the script alive through the answers.
+        quizzes = sum(max(20.0, self._step_wait(step) + 20.0)
+                      for step in clean
+                      if str(step.get("ask") or "").strip())
+        hold = total + quizzes
+        with self._lock:
+            for name in actors:
+                if name not in self._cast:
+                    self._cast.append(name)
+                self._cast_place.setdefault(name, self.CAST_HOMES[name])
+            self._script = clean
+            # The page can stretch a step when a voice line runs longer
+            # than the estimate, so keep the show alive a little longer
+            # than its planned time.
+            self._script_until = time.time() + hold + 20.0
+            self._script_id += 1
+        print(f"[HEAD] Script: {len(clean)} steps ({total:.0f}s), "
+              f"cast {', '.join(self._cast) or 'none'}", flush=True)
+        self.publish(force=True)
+        return True
+
+    # -- stage faces and props ----------------------------------------------
+    STAGE_FEEL_ACTORS = ("adam", "pet", "sorceress", "chef")
+
+    def set_expression(self, who, feel, duration=None):
+        """Give one actor a face, or clear it with an empty name."""
+        key = str(who or "adam").strip().lower()
+        if key not in self.STAGE_FEEL_ACTORS:
+            return dict(self._feel)
+        name = str(feel or "").strip().lower()
+        with self._lock:
+            if name and key in self.CAST_NAMES and key not in self._cast:
+                # A face on a side character needs that character on stage.
+                self._cast.append(key)
+                self._cast_place.setdefault(key, self.CAST_HOMES[key])
+            if not name:
+                self._feel.pop(key, None)
+                self._feel_until.pop(key, None)
+            else:
+                self._feel[key] = name
+                self._feel_until[key] = self._until(duration)
+        print(f"[HEAD] Face: {key} {name or 'rest'}", flush=True)
+        self.publish(force=True)
+        return dict(self._feel)
+
+    def clear_expression(self, who=None):
+        with self._lock:
+            if who is None:
+                self._feel.clear()
+                self._feel_until.clear()
+            else:
+                key = str(who).strip().lower()
+                self._feel.pop(key, None)
+                self._feel_until.pop(key, None)
+        self.publish(force=True)
+
+    def clear_expressions(self):
+        self.clear_expression(None)
+
+    # Tables a show can bring out: a plain one, a school desk or a picnic
+    # table. One table per place, so a prop can name the table it sits on.
+    TABLE_STYLES = ("wood", "school", "picnic")
+    TABLE_PLACES = ("left", "center", "right")
+    TABLE_SLOTS = 5          # how many props one table holds side by side
+
+    @classmethod
+    def _table_place(cls, place):
+        key = str(place or "center").strip().lower()
+        return key if key in cls.TABLE_PLACES else "center"
+
+    def set_table(self, place="center", style=None):
+        """Bring a table out at one place; returns every table showing."""
+        where = self._table_place(place)
+        key = str(style or "wood").strip().lower()
+        if key not in self.TABLE_STYLES:
+            key = "wood"
+        with self._lock:
+            self._tables[where] = key
+            tables = dict(self._tables)
+        print(f"[HEAD] Table: {key} ({where})", flush=True)
+        self.publish(force=True)
+        return tables
+
+    def clear_table(self, place=None):
+        """Put one table away, or every table, and its props with it."""
+        with self._lock:
+            if place is None:
+                self._tables = {}
+                self._items = [it for it in self._items
+                               if it["who"] != "table"]
+            else:
+                where = self._table_place(place)
+                self._tables.pop(where, None)
+                self._items = [it for it in self._items
+                               if not (it["who"] == "table"
+                                       and it.get("place") == where)]
+            tables = dict(self._tables)
+        self.publish(force=True)
+        return tables
+
+    def _public_items(self):
+        return [{"item": it["item"], "who": it["who"],
+                 "place": it.get("place", "center"),
+                 "slot": int(it.get("slot", 0))}
+                for it in self._items]
+
+    def set_item(self, item, who="stage", place="center", duration=None):
+        """Put one item in an actor's hand, or on the stage."""
+        name = str(item or "").strip().lower()
+        holder = str(who or "stage").strip().lower()
+        if holder in ("desk", "bench"):
+            holder = "table"
+        if holder not in ("adam", "pet", "sorceress", "chef", "stage",
+                          "table"):
+            holder = "stage"
+        where = self._table_place(place)
+        with self._lock:
+            if name and holder in self.CAST_NAMES and holder not in self._cast:
+                # An item in a hand needs its actor on stage to hold it.
+                self._cast.append(holder)
+                self._cast_place.setdefault(holder, self.CAST_HOMES[holder])
+            if holder == "table":
+                # A table holds several props side by side. A named item
+                # also brings its table out, so the prop is never lost.
+                self._tables.setdefault(where, "wood")
+                taken = [it.get("slot", 0) for it in self._items
+                         if it["who"] == "table"
+                         and it.get("place") == where]
+                if name:
+                    self._items.append({"item": name, "who": "table",
+                                        "place": where,
+                                        "slot": min(len(taken),
+                                                    self.TABLE_SLOTS - 1),
+                                        "_until": self._until(duration)})
+                else:
+                    self._items = [it for it in self._items
+                                   if not (it["who"] == "table"
+                                           and it.get("place") == where)]
+            else:
+                # One item per holder: a new prop replaces the old one.
+                self._items = [it for it in self._items
+                               if it["who"] != holder]
+                if name:
+                    self._items.append({"item": name, "who": holder,
+                                        "place": where,
+                                        "_until": self._until(duration)})
+        print(f"[HEAD] Item: {name or 'none'} ({holder})", flush=True)
+        self.publish(force=True)
+        return self._public_items()
+
+    def clear_item(self, who=None):
+        with self._lock:
+            if who is None:
+                self._items = []
+            else:
+                key = str(who).strip().lower()
+                self._items = [it for it in self._items if it["who"] != key]
+        self.publish(force=True)
+
+    def clear_items(self):
+        self.clear_item(None)
+
+    def clear_cast(self):
+        with self._lock:
+            self._cast = []
+            self._cast_place = {}
+            self._script = []
+            self._script_until = None
+            self._script_id += 1
+            self._feel.clear()
+            self._feel_until.clear()
+            self._items = []
+            self._tables = {}
+        self.publish(force=True)
+
+    BOARD_MAX_LINES = 12
+    BOARD_LINE_CHARS = 90
+
+    def set_board(self, title=None, lines=None, add=False, show=True):
+        """Write on the chalkboard. `lines=None` keeps the old writing."""
+        with self._lock:
+            if title is not None:
+                self._board["title"] = " ".join(str(title).split())[:60]
+            clean = []
+            for line in (lines or []):
+                text = " ".join(str(line).split())[:self.BOARD_LINE_CHARS]
+                if text:
+                    clean.append(text)
+            clean = clean[:self.BOARD_MAX_LINES]
+            if add:
+                merged = list(self._board["lines"]) + clean
+                self._board["lines"] = merged[-self.BOARD_MAX_LINES:]
+            elif lines is not None:
+                self._board["lines"] = clean
+            self._board["visible"] = bool(show)
+            board = {"title": self._board["title"],
+                     "lines": list(self._board["lines"]),
+                     "visible": self._board["visible"]}
+        self.publish(force=True)
+        return board
+
+    def clear_board(self):
+        with self._lock:
+            self._board = {"title": "", "lines": [], "visible": False}
+        self.publish(force=True)
+
+    def set_wide(self, on=True):
+        """Cartoon mode: make the stage fill the page width."""
+        with self._lock:
+            self._wide = bool(on)
+        self.publish(force=True)
+        return self._wide
+
+    def _cartoon_now(self, now):
+        """The scene and motion that are still running at `now`."""
+        scene = self._scene
+        if scene is not None and self._scene_until is not None \
+                and now >= self._scene_until:
+            self._scene = None
+            self._scene_until = None
+            scene = None
+        motion = self._motion
+        if motion is not None and self._motion_until is not None \
+                and now >= self._motion_until:
+            self._motion = None
+            self._motion_until = None
+            motion = None
+        return scene, motion
+
+    def clear_worn(self):
+        """Forget the held kit pose as well as the picture on screen."""
+        with self._lock:
+            self._worn_anim = None
+        self.publish(force=True)
+
+    KIT_ITEMS = ("hat", "coat", "keys", "staff")
+
+    def wear_kit(self, item=None, on=True):
+        """Add or remove a kit overlay and return the worn set.
+
+        The four overlays are independent, so any combination works. The
+        staff is the one item that needs a body pose: its plain staff-pose
+        frame puts the hand round the shaft the overlay draws.
+        """
+        with self._lock:
+            if item in (None, "undress"):
+                self.equipment.clear()
+            elif item in ("all", "dress"):
+                self.equipment.update(self.KIT_ITEMS)
+            else:
+                key = str(item).strip().lower()
+                if key not in self.KIT_ITEMS:
+                    return sorted(self.equipment)
+                if on:
+                    self.equipment.add(key)
+                else:
+                    self.equipment.discard(key)
+            staff_on = "staff" in self.equipment
+            if not staff_on:
+                if self._worn_anim == "staff_body":
+                    self._worn_anim = None
+                if self._anim == "staff_body":
+                    self._anim = None
+                    self._anim_until = None
+            grip = staff_on and item in ("staff", "all", "dress")
+        self.publish(force=True)
+        if grip:
+            with self._lock:
+                busy = (self._mood is not None or
+                        (self._anim is not None and
+                         self._anim not in ("staff_body", "wear_speedo")))
+                if busy:
+                    self._worn_anim = "staff_body"
+            if not busy:
+                self.set_anim("staff_body")
+        return sorted(self.equipment)
+
+    def wear_speedo(self, on=True):
+        """Put the speedo body look on or off without breaking a chain."""
+        with self._lock:
+            if on:
+                self._worn_anim = "wear_speedo"
+                idle = self._mood is None and self._anim is None
+            else:
+                idle = False
+                if self._worn_anim == "wear_speedo":
+                    self._worn_anim = None
+                if self._anim == "wear_speedo":
+                    self._anim = None
+                    self._anim_until = None
+        self.publish(force=True)
+        if on and idle:
+            self.set_anim("wear_speedo")
+        return on
+
+    def play_sequence(self, faces):
+        """Queue several face/body actions and play them in order.
+
+        The actions run one after another, each for its own usual time. A
+        new sequence replaces any chain still waiting; the current action
+        finishes first. A worn kit pose has no end, so the sequence
+        replaces it and the pose comes back when the last action ends.
+        """
+        if isinstance(faces, str):
+            faces = [faces]
+        assets = getattr(self, "face_assets", None)
+        anims = (assets.manifest.get("anims") or {}) if assets else {}
+        moods = (assets.manifest.get("moods") or {}) if assets else {}
+        steps = []
+        for raw in faces or []:
+            name = str(raw).strip().lower()
+            if not name:
+                continue
+            # An action folder wins over a still of the same name: `happy`
+            # is the four-second performance, not the resting face. The two
+            # holds are body looks, not steps, so they are skipped.
+            if name in anims and name not in ("staff_body", "wear_speedo"):
+                steps.append(("anim", name))
+            elif name in moods:
+                steps.append(("mood", name))
+        with self._lock:
+            self._queue = steps[:24]
+            if self._anim in ("staff_body", "wear_speedo"):
+                self._worn_anim = self._anim
+                self._anim = None
+                self._anim_until = None
+            if self._mood is None and self._anim is None:
+                self._start_next_locked()
+        self.publish(force=True)
+        return [f"{kind}:{name}" for kind, name in steps]
+
+    def _start_next_locked(self):
+        """Start the first queued action when nothing is playing."""
+        if self._mood is not None or self._anim is not None or not self._queue:
+            return
+        kind, name = self._queue.pop(0)
+        if kind == "mood":
+            self.set_mood(name)
+        else:
+            self.set_anim(name)
+
+    def _advance(self, now=None):
+        """End an expired action, then start the next queued one."""
+        now = time.time() if now is None else now
+        with self._lock:
+            if (self._mood is not None and self._mood_until is not None
+                    and now >= self._mood_until):
+                self._mood = None
+                self._mood_until = None
+            if (self._anim is not None and self._anim_until is not None
+                    and now >= self._anim_until):
+                self._anim = None
+                self._anim_until = None
+            for key, until in list(self._feel_until.items()):
+                if until is not None and now >= until:
+                    self._feel.pop(key, None)
+                    self._feel_until.pop(key, None)
+            if self._items:
+                self._items = [it for it in self._items
+                               if it.get("_until") is None
+                               or now < it["_until"]]
+            if self._mood is None and self._anim is None and self._queue:
+                self._start_next_locked()
+
+    def clear_queue(self):
+        """Drop the actions waiting behind the current one."""
+        with self._lock:
+            self._queue.clear()
         self.publish(force=True)
 
     def anim_key_now(self, now=None):
@@ -978,12 +1697,29 @@ class WebHead:
     def snapshot(self):
         now = time.time()
         with self._lock:
+            self._advance(now)
             speaking = self.state == "SPEAKING" or now < self._lip_until
             mood = self.mood_key_now(now)
             anim = self.anim_key_now(now)
+            # A mood or one-shot picture sits over the worn kit for its run.
+            # When it ends, put the kit back instead of silently undressing
+            # him. A take-off or clear has already emptied _worn_anim.
+            if mood is None and anim is None and self._worn_anim:
+                self._anim = self._worn_anim
+                self._anim_until = None
+                anim = self._worn_anim
             viseme = self._current_viseme(now)
             tool_wait = self._tool_wait
+            if self._script and self._script_until is not None \
+                    and now >= self._script_until:
+                self._script = []
+                self._script_until = None
+            scene, motion = self._cartoon_now(now)
             snap = {
+                "board": {"title": self._board["title"],
+                          "lines": list(self._board["lines"]),
+                          "visible": bool(self._board["visible"])},
+                "wide": bool(self._wide),
                 "state": self.state,
                 "gaze": self.gaze,
                 "mood": mood,
@@ -991,8 +1727,22 @@ class WebHead:
                 "speaking": bool(speaking),
                 "viseme": viseme,
                 "tool_wait": bool(tool_wait),
+                "equipment": sorted(self.equipment),
                 "offset": self.GAZE_OFFSETS.get(self.gaze, (0, 0)),
                 "tts_chars": len(self._tts_text),
+                "scene": scene,
+                "scene_speed": self._scene_speed,
+                "motion": motion,
+                "motion_speed": self._motion_speed,
+                "motion_frames": self._motion_frames,
+                "cast": list(self._cast),
+                "cast_place": dict(self._cast_place),
+                "leash": bool(self._leash),
+                "script": [dict(step) for step in self._script],
+                "script_id": self._script_id,
+                "feel": dict(self._feel),
+                "items": self._public_items(),
+                "tables": dict(self._tables),
             }
         return snap
 
@@ -1034,6 +1784,7 @@ SETTINGS_GROUPS = [
                  "mic_device", "mic_gain", "energy_threshold",
                  "pause_threshold", "phrase_time_limit_cmd", "sample_rate",
                  "channels", "whisper_model", "whisper_device",
+                 "stt_url", "stt_timeout_s",
                  "barge_mode", "barge_in_enabled", "echo_suppression",
                  "echo_buffer_seconds"],
         "help": "Wake word, microphone and speech-to-text. 'Listen' in the "
@@ -1075,10 +1826,11 @@ SETTINGS_GROUPS = [
     },
     {
         "title": "Self-development mode",
-        "keys": ["dev_mode_enabled", "dev_allowed_paths",
-                 "dev_chat_fallback_enabled"],
-        "help": "Lets Sepian propose file edits. Every edit, test run and "
-                "restore still waits for your approval in this browser.",
+        "keys": ["dev_mode_enabled", "game_mode_enabled",
+                 "dev_allowed_paths", "dev_chat_fallback_enabled"],
+        "help": "Lets Sepian propose file edits; Game Mode tunes him for "
+                "building complete games. Every edit, test run and restore "
+                "still waits for your approval in this browser.",
     },
     {
         "title": "Person detector",
@@ -1105,6 +1857,11 @@ SETTINGS_SELECTS = {
 }
 
 LIST_KEYS = {"dev_allowed_paths"}
+
+try:
+    import remote_stt
+except Exception:            # module absent in an older layout
+    remote_stt = None
 
 
 # ---------------------------------------------------------------------------
@@ -1199,18 +1956,25 @@ def transcribe_audio_bytes(data, cfg, voice_manager=None, timeout=45):
         except Exception:
             mean_db = None
 
-        model = getattr(voice_manager, "whisper_model", None)
-        if model is None:
-            model = _shared_whisper_model(cfg)
-        if model is None:
-            return {"ok": False, "error": "speech recognition is not loaded"}
+        # The GPU node answers in a fraction of the time this CPU needs.
+        # None means "use the local model"; "" is a real empty transcript.
+        text = None
+        if remote_stt is not None and remote_stt.enabled(cfg):
+            text = remote_stt.transcribe(wav, cfg)
+        if text is None:
+            model = getattr(voice_manager, "whisper_model", None)
+            if model is None:
+                model = _shared_whisper_model(cfg)
+            if model is None:
+                return {"ok": False,
+                        "error": "speech recognition is not loaded"}
 
-        try:
-            result = model.transcribe(wav, fp16=whisper_fp16(model),
-                                      language="en")
-        except Exception as e:
-            return {"ok": False, "error": f"transcription failed: {e}"}
-        text = str(result.get("text", "") or "").strip()
+            try:
+                result = model.transcribe(wav, fp16=whisper_fp16(model),
+                                          language="en")
+            except Exception as e:
+                return {"ok": False, "error": f"transcription failed: {e}"}
+            text = str(result.get("text", "") or "").strip()
         try:
             text = stt_utils.clean_stt_text(text)
         except Exception:
@@ -1277,10 +2041,16 @@ class WebBridge:
     def _web_init(self, hub):
         self.hub = hub
         self._web_lock = threading.RLock()
-        self._transcript = []
-        self._transcript_id = 0
-        self._stream_item = None
-        self._stream_tag = None
+        # One conversation per connection. A chat owns its browser
+        # transcript and its model message list, so a phone and a laptop do
+        # not answer into each other's conversation. "main" is the shared
+        # chat for clients that send no id (old pages, polling fallback).
+        self._chats = {}
+        self._default_chat = "main"
+        self._turn_chat = None        # chat owned by the turn running now
+        self._turn_user = ""          # signed-in account that asked for it
+        self._last_chat = ""          # chat that most recently spoke
+        self._cartoon_silent = False  # a performed script is the answer
         self._status_text = "Ready"
         self._pending_approvals = {}
         self._pending_choices = {}
@@ -1288,6 +2058,167 @@ class WebBridge:
         self._term_proc = None
         self._term_cmd = ""
         self._term_busy = False
+
+    # ---- chats -----------------------------------------------------------
+    MAX_IDLE_CHATS = 8
+
+    def _normalize_chat(self, chat_id):
+        text = str(chat_id or "").strip()
+        return text if text and len(text) <= 64 else self._default_chat
+
+    def _target_chat(self):
+        """Chat the current output belongs to, or None for room speech.
+
+        A turn owns the chat it was sent from. With no turn running the
+        output comes from voice, the Supervisor or a plugin -- the room
+        talking -- and is shared with every connection.
+        """
+        return self._turn_chat or None
+
+    def _chat_state(self, chat_id=None):
+        """The session dict for one chat, created on first use."""
+        # With no turn asking, the conversation is the room's own (voice,
+        # the Supervisor, plugins). It must never borrow a web visitor's
+        # history just because that visitor spoke last.
+        key = self._normalize_chat(
+            chat_id or self._turn_chat or self._default_chat)
+        with self._web_lock:
+            state = self._chats.get(key)
+            if state is None:
+                state = self._new_chat_state(key)
+                self._chats[key] = state
+                self._prune_chats(keep=key)
+            state["seen"] = time.time()
+        return key, state
+
+    def _new_chat_state(self, key):
+        """A fresh conversation, or the one an account saved earlier.
+
+        An anonymous connection's chat lives in memory by design; an
+        account's chat is on disk (`sepian_web_accounts`) so it is the same
+        conversation on the next device, and after a restart.
+        """
+        state = {"transcript": [], "next_id": 0,
+                 "stream_item": None, "stream_tag": None,
+                 "messages": [], "logged_index": 0,
+                 "seen": time.time()}
+        saved = web_accounts.load_chat(key) if key.startswith("u-") else None
+        if saved:
+            transcript = [item for item in saved.get("transcript") or []
+                          if isinstance(item, dict)]
+            messages = saved.get("messages") or []
+            state["transcript"] = transcript[-500:]
+            state["messages"] = messages
+            state["next_id"] = max(
+                (int(item.get("id") or 0) for item in transcript), default=0)
+            # The saved messages already went to docs/chat_log in the run
+            # that produced them; start the tail past them.
+            state["logged_index"] = len(messages)
+        return state
+
+    def _prune_chats(self, keep=""):
+        """Drop the oldest idle conversations once there are too many.
+
+        A connection kept open for a week is fine; a page reloaded a
+        hundred times should not pin one model history per load forever.
+        """
+        if len(self._chats) <= self.MAX_IDLE_CHATS:
+            return
+        protected = {keep, self._turn_chat or "", self._last_chat or "",
+                     self._default_chat}
+        ordered = sorted(self._chats.items(),
+                         key=lambda kv: kv[1].get("seen", 0.0))
+        for key, _state in ordered:
+            if len(self._chats) <= self.MAX_IDLE_CHATS:
+                break
+            if key in protected:
+                continue
+            self._chats.pop(key, None)
+
+    @property
+    def messages(self):
+        """The model history of the chat being spoken into.
+
+        The shared turn path reads and replaces this attribute all over,
+        so it is a property here: every read and write lands in the
+        conversation that owns the current turn, or the room's own chat
+        when voice or the Supervisor is speaking.
+        """
+        _key, state = self._chat_state()
+        return state["messages"]
+
+    @messages.setter
+    def messages(self, value):
+        _key, state = self._chat_state()
+        state["messages"] = value if value is not None else []
+
+    def _save_chat_history(self):
+        # The tail index that keeps docs/chat_log free of duplicates is per
+        # conversation now; without swapping it, one chat's save would log
+        # the other chat's messages again.
+        key, state = self._chat_state()
+        self._last_logged_index = state.get("logged_index", 0)
+        super()._save_chat_history()
+        state["logged_index"] = getattr(self, "_last_logged_index", 0)
+        if key.startswith("u-"):
+            # An account's conversation is its own file; the guard above
+            # keeps it out of chat_history.json, which stays Eva2's.
+            with self._web_lock:
+                web_accounts.save_chat(key, list(state["messages"]),
+                                       list(state["transcript"]))
+
+    def _write_chat_history_file(self, messages):
+        """Only the local/main chat owns chat_history.json.
+
+        A remote connection's chat lives in memory by design. It still
+        appends to docs/chat_log (that happens before this call, for every
+        chat), but it must never overwrite the conversation Eva2 keeps in
+        chat_history.json -- otherwise a phone turn would wipe the saved
+        local history.
+        """
+        key, _state = self._chat_state()
+        if key != self._default_chat:
+            return
+        super()._write_chat_history_file(messages)
+
+    def _on_turn_finished(self):
+        """The model path says a turn is over (see AppLLM._query_llm).
+
+        Chunks queued before the finish still have to land in the chat the
+        turn belonged to, so the target is released a moment later.
+        """
+        try:
+            self.root.after(250, self._release_turn_chat)
+        except Exception:
+            self._turn_chat = None
+
+    def _release_turn_chat(self):
+        if not getattr(self, "_turn_active", False):
+            self._turn_chat = None
+            self._turn_user = ""
+
+    def mark_cartoon_performance(self):
+        """A script is the whole answer: drop its separate explanation.
+
+        The page hides the chat rows and keeps their voice off. Mark the
+        rows already in the transcript so a reload keeps them hidden, and
+        drop the model's later text and speech for this turn at the source.
+        """
+        self._cartoon_silent = True
+        key = self._target_chat()
+        if not key:
+            return
+        _key, state = self._chat_state(key)
+        with self._web_lock:
+            items = state.get("transcript") or []
+            cut = 0
+            for index, item in enumerate(items):
+                if item.get("tag") == "user":
+                    cut = index + 1
+            for item in items[cut:]:
+                if item.get("tag") == "ai":
+                    item["silent"] = True
+            self._close_stream_locked(state)
 
     def publish(self, event):
         try:
@@ -1332,6 +2263,8 @@ class WebBridge:
         self._video_auto_var = _VarShim(
             bool(self.cfg.get("video_auto_answer", False)))
         self._var_qs_dev = _VarShim(bool(self.cfg.get("dev_mode_enabled", False)))
+        self._var_qs_game = _VarShim(
+            bool(self.cfg.get("game_mode_enabled", False)))
 
         self.head = WebHead(self.cfg, self.publish)
         try:
@@ -1387,7 +2320,8 @@ class WebBridge:
             state = self.emotion_engine.get_current_state()
             self.publish({"type": "mood", "mood": {
                 k: float(state.get(k, 0.0)) for k in
-                ("stability", "valence", "arousal", "curiosity", "trust")
+                ("stability", "valence", "arousal", "curiosity", "trust",
+                 "love")
             }})
         except Exception as e:
             print(f"[WEB] mood publish failed: {e}", flush=True)
@@ -1406,6 +2340,7 @@ class WebBridge:
             "barge_mode": bool(self.barge_mode),
             "barge_in_enabled": bool(self.cfg.get("barge_in_enabled", False)),
             "dev_mode": bool(self.cfg.get("dev_mode_enabled", False)),
+            "game_mode": bool(self.cfg.get("game_mode_enabled", False)),
             "person_detector": bool(self.cfg.get("person_detector_enabled", True)),
             "person_mode": str(self.cfg.get("person_mode", "wake")),
             "video_auto": bool(self.cfg.get("video_auto_answer", False)),
@@ -1418,47 +2353,90 @@ class WebBridge:
         }
 
     # ---- transcript -------------------------------------------------------
-    def _add_item(self, sender, text, tag, **extra):
+    @staticmethod
+    def _close_stream_locked(state):
+        """Finish the open streamed answer, so the UI stops its spinner."""
+        item = state.get("stream_item")
+        if item is not None:
+            item["streaming"] = False
+        state["stream_item"] = None
+        state["stream_tag"] = None
+
+    def _add_item(self, sender, text, tag, chat=None, **extra):
         text = "" if text is None else str(text)
+        target = chat if chat is not None else self._target_chat()
+        # With no turn running this is room speech (voice, the Supervisor,
+        # a plugin notice): every connection sees it, and the default chat
+        # keeps it so a reload still shows it.
+        broadcast = not target
+        key, state = self._chat_state(target or self._default_chat)
         with self._web_lock:
-            self._transcript_id += 1
-            item = {"id": self._transcript_id, "sender": sender or "System",
+            state["next_id"] += 1
+            item = {"id": state["next_id"], "sender": sender or "System",
                     "text": text, "tag": tag, "ts": time.time()}
             item.update(extra)
-            self._transcript.append(item)
-            if len(self._transcript) > 600:
-                self._transcript = self._transcript[-500:]
+            state["transcript"].append(item)
+            if len(state["transcript"]) > 600:
+                state["transcript"] = state["transcript"][-500:]
             # A fresh block of text ends any open streaming answer.
-            self._stream_item = None
-            self._stream_tag = None
-        self.publish({"type": "chat", "item": item})
+            self._close_stream_locked(state)
+        event = {"type": "chat", "item": item}
+        if not broadcast:
+            event["_chat"] = key
+        self.publish(event)
         return item
 
     def _stream(self, text, tag, sender):
         if not text:
             return
+        target = self._target_chat()
+        broadcast = not target
+        key, state = self._chat_state(target or self._default_chat)
         with self._web_lock:
-            if self._stream_item is None or self._stream_tag != tag:
-                self._transcript_id += 1
-                item = {"id": self._transcript_id, "sender": sender,
+            if state["stream_item"] is None or state["stream_tag"] != tag:
+                self._close_stream_locked(state)
+                state["next_id"] += 1
+                item = {"id": state["next_id"], "sender": sender,
                         "text": "", "tag": tag, "ts": time.time(),
                         "streaming": True}
-                self._transcript.append(item)
-                self._stream_item = item
-                self._stream_tag = tag
-                self.publish({"type": "chat", "item": item})
-            item = self._stream_item
+                state["transcript"].append(item)
+                state["stream_item"] = item
+                state["stream_tag"] = tag
+                event = {"type": "chat", "item": item}
+                if not broadcast:
+                    event["_chat"] = key
+                self.publish(event)
+            item = state["stream_item"]
             item["text"] = (item.get("text") or "") + text
-        self.publish({"type": "stream", "id": item["id"], "text": text,
-                      "tag": tag})
+        event = {"type": "stream", "id": item["id"], "text": text,
+                 "tag": tag}
+        if not broadcast:
+            event["_chat"] = key
+        self.publish(event)
 
     # ---- display ----------------------------------------------------------
-    def _display(self, sender, msg, system=False):
+    def _display(self, sender, msg, system=False, from_user=False):
         if self._shutting_down:
             return
-        tag = "system" if system else ("user" if sender == "User" else "ai")
+        # A signed-in account is named in its own transcript, so the
+        # conversation reads as theirs rather than as a bare "User".
+        account = str(getattr(self, "_turn_user", "") or "").strip()
+        if account and not system and sender == "User":
+            sender, from_user = account, True
+        # from_user keeps the user colour for a spoken turn labelled with
+        # a recognised name rather than the literal "User".
+        tag = "system" if system else (
+            "user" if (from_user or sender == "User") else "ai")
         if sender in ("Adam -> Eva", "Eva"):
             tag = "system"
+        # A new user message starts a fresh answer, so its words may show.
+        # The silence belongs to the whole model turn, including tool
+        # follow-ups, not to each model call inside it.
+        if tag == "user":
+            self._cartoon_silent = False
+        # A performed cartoon does not get a chat explanation.
+        if tag == "ai" and getattr(self, "_cartoon_silent", False):
+            return
         self._add_item(sender, msg, tag)
 
     def _display_chunk(self, text):
@@ -1477,7 +2455,8 @@ class WebBridge:
         buffered = getattr(self, "_chunk_buffer", "") or ""
         self._chunk_buffer = ""
         self._chunk_flush_id = None
-        if buffered and not self._shutting_down:
+        if (buffered and not self._shutting_down
+                and not getattr(self, "_cartoon_silent", False)):
             self._stream(buffered, "ai", "Sepian")
         self._flush_thinking()
         self._flush_internal()
@@ -1525,7 +2504,9 @@ class WebBridge:
                                 + base64.b64encode(buf.getvalue()).decode("ascii"))
             except Exception as e:
                 print(f"[WEB] thumbnail failed: {e}", flush=True)
-        self._add_item("User", text or "(image attached)", "user", **extra)
+        sender = str(getattr(self, "_turn_user", "") or "").strip()
+        self._add_item(sender or "User", text or "(image attached)",
+                       "user", **extra)
 
     def _show_generated_image(self, path, prompt="", edited=False, caption=""):
         """Put a plugin-generated, camera, or locally edited image in chat.
@@ -1572,19 +2553,61 @@ class WebBridge:
             pass
 
     def web_tts_clip(self, key):
-        """(bytes, mime) for one reply clip, or (None, None)."""
-        return getattr(self, "_web_tts_clips", {}).get(key) or (None, None)
+        """(bytes, mime) for one reply or show clip, or (None, None)."""
+        found = getattr(self, "_web_tts_clips", {}).get(key)
+        if found:
+            return found
+        return getattr(self, "_cast_clips", {}).get(key) or (None, None)
+
+    # -- cartoon voices ------------------------------------------------------
+    # Adam's lines use his own host voice. The three side characters use
+    # espeak-ng on the host with their own pitch and speed, so a page on a
+    # phone hears a real voice on that phone, not the computer's speakers.
+    # `adam` is the backup male voice for a build where the host TTS is off;
+    # the others never use it, so each keeps a voice of their own.
+    CAST_VOICES = ("adam", "sorceress", "pet", "chef")
+    VOICE_SETTINGS = {
+        "adam": {"voice": "en+m3", "pitch": 38, "speed": 165, "gap": 2},
+        "sorceress": {"voice": "en+f4", "pitch": 42, "speed": 152,
+                      "gap": 2},
+        "pet": {"voice": "en+f6", "pitch": 92, "speed": 180, "gap": 2},
+        "chef": {"voice": "en+m3", "pitch": 74, "speed": 172, "gap": 2},
+    }
+    CAST_CACHE_SIZE = 64
+    _voice_lock = threading.Lock()
+    _clip_lock = threading.Lock()
+
+    def _store_tts_clip(self, data, mime, cast=False):
+        """Keep one clip and return its key for /api/tts.
+
+        Show clips and reply clips have separate stores: one long show
+        must not push a chat reply out, and a few large reply MP3s must not
+        use up the show's room. The lock covers both the app thread and
+        the web request pool.
+        """
+        key = uuid.uuid4().hex[:16]
+        attr = "_cast_clips" if cast else "_web_tts_clips"
+        with self._clip_lock:
+            clips = getattr(self, attr, None)
+            if clips is None:
+                clips = {}
+                setattr(self, attr, clips)
+            clips[key] = (data, mime)
+            limit = self.CAST_CACHE_SIZE if cast else 8
+            while len(clips) > limit:
+                clips.pop(next(iter(clips)))
+        return key
 
     def _web_tts_clip(self, text):
-        """The reply as the host's offline TTS says it, for this device.
+        """(bytes, mime, seconds) as the host's own TTS says the line.
 
         The Tk app plays speech through paplay on the machine; a phone
         listening there hears the computer's speakers over the room. Making
-        the same espeak-ng audio available over HTTP lets the page play it
-        on whatever device is looking at it.
+        the same audio available over HTTP lets the page play it on
+        whatever device is looking at it.
         """
         try:
-            audio_file, _duration = self.tts._generate_audio(text)
+            audio_file, duration = self.tts._generate_audio(text)
         except Exception as e:
             print(f"[WEB] tts clip failed: {e}", flush=True)
             return None
@@ -1602,26 +2625,123 @@ class WebBridge:
             except Exception:
                 pass
         mime = "audio/mpeg" if audio_file.endswith(".mp3") else "audio/wav"
-        return data, mime
+        return data, mime, float(duration or 0.0)
+
+    @classmethod
+    def _espeak_voice_clip(cls, text, who):
+        """(bytes, mime, seconds) in that character's voice, or None.
+
+        Adam uses this only when his own host voice cannot make a clip;
+        the side characters always use it.
+        """
+        import shutil
+        import tempfile
+        tuning = cls.VOICE_SETTINGS.get(who)
+        exe = shutil.which("espeak-ng")
+        if not tuning or not exe or not text:
+            return None
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                txt = os.path.join(tmp, "line.txt")
+                out = os.path.join(tmp, "line.wav")
+                with open(txt, "w", encoding="utf-8") as fh:
+                    fh.write(str(text)[:160])
+                proc = subprocess.run(
+                    [exe, "-v", tuning["voice"],
+                     "-p", str(tuning["pitch"]),
+                     "-s", str(tuning["speed"]),
+                     "-g", str(tuning["gap"]), "-f", txt, "-w", out],
+                    capture_output=True, timeout=25)
+                if proc.returncode != 0 or not os.path.isfile(out):
+                    print(f"[WEB] cast voice failed: {who}", flush=True)
+                    return None
+                with open(out, "rb") as fh:
+                    data = fh.read()
+                try:
+                    seconds = float(get_audio_duration(out) or 0.0)
+                except Exception:
+                    # A missing ffprobe must not lose a good clip; the page
+                    # falls back to its own step estimate for timing.
+                    seconds = 0.0
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[WEB] cast voice error: {e}", flush=True)
+            return None
+        if not data:
+            return None
+        return data, "audio/wav", seconds
+
+    def cast_voice(self, who, text):
+        """One script line as a playable clip in that character's voice.
+
+        Adam uses his own TTS. The side characters use espeak-ng with
+        separate settings. The result carries a URL and its length, and
+        is cached by actor and line so a repeated show does not synth
+        the same words again. When no voice can be made, the page is told
+        to fall back to the browser's own speech engine.
+        """
+        who = str(who or "").strip().lower()
+        text = " ".join(str(text or "").split())[:160]
+        if who not in self.CAST_VOICES or not text:
+            return {"ok": False,
+                    "error": ("say needs who (adam, sorceress, pet or "
+                              "chef) and a short line")}
+        cache = getattr(self, "_cast_voice_cache", None)
+        if cache is None:
+            cache = self._cast_voice_cache = {}
+        key = (who, text)
+        with self._voice_lock:
+            cached = cache.get(key)
+            if cached:
+                clip_key, seconds = cached[0], cached[1]
+                kind = (cached[2] if len(cached) > 2
+                        else ("adam" if who == "adam" else "espeak"))
+                if clip_key in getattr(self, "_cast_clips", {}):
+                    return {"ok": True, "who": who,
+                            "url": f"/api/tts?k={clip_key}",
+                            "seconds": seconds, "voice": kind}
+            # A real host voice is best. If it is off or fails, a male
+            # espeak clip keeps Adam audible instead of silent captions.
+            voice_kind = "adam"
+            if who == "adam":
+                clip = self._web_tts_clip(text)
+                if not clip:
+                    clip = self._espeak_voice_clip(text, who)
+                    voice_kind = "espeak"
+            else:
+                clip = self._espeak_voice_clip(text, who)
+                voice_kind = "espeak"
+            if not clip:
+                return {"ok": False, "who": who,
+                        "error": "no voice available right now",
+                        "fallback": "browser"}
+            data, mime, seconds = clip
+            clip_key = self._store_tts_clip(data, mime, cast=True)
+            seconds = round(float(seconds or 0.0), 2)
+            cache[key] = (clip_key, seconds, voice_kind)
+            while len(cache) > self.CAST_CACHE_SIZE:
+                cache.pop(next(iter(cache)))
+            url = f"/api/tts?k={clip_key}"
+            print(f"[WEB] cast voice: {who}, {len(text)} chars, "
+                  f"{seconds:.1f}s ({voice_kind}) -> {url}", flush=True)
+        return {"ok": True, "who": who, "url": url, "seconds": seconds,
+                "voice": voice_kind}
 
     def _speak_reply(self, full):
+        # The script already performs its lines. Do not add a spoken
+        # explanation from the same turn, on the host or in the browser.
+        if getattr(self, "_cartoon_silent", False):
+            return
         # Give the browser the full sentence so it can read it aloud with
         # its own speech engine when the user asks it to.
         if full:
             event = {"type": "speak", "text": full}
             clip = self._web_tts_clip(full)
             if clip:
-                import uuid
-                key = uuid.uuid4().hex[:16]
-                clips = getattr(self, "_web_tts_clips", None)
-                if clips is None:
-                    clips = self._web_tts_clips = {}
-                clips[key] = clip
-                while len(clips) > 8:            # keep the last few replies
-                    clips.pop(next(iter(clips)))
+                data, mime, _seconds = clip
+                key = self._store_tts_clip(data, mime)
                 event["url"] = f"/api/tts?k={key}"
-                event["mime"] = clip[1]
-                print(f"[WEB] tts clip: {len(clip[0])} bytes as {clip[1]}"
+                event["mime"] = mime
+                print(f"[WEB] tts clip: {len(data)} bytes as {mime}"
                       f" -> {event['url']}", flush=True)
             self.publish(event)
         super()._speak_reply(full)
@@ -1875,23 +2995,57 @@ class WebBridge:
         self._refresh_pending_badge()
 
     # ---- chat input -------------------------------------------------------
-    def submit_text(self, text):
-        """Feed the browser's text through the real `_send` path."""
+    def submit_text(self, text, origin=NO_ORIGIN, chat="", user=""):
+        """Feed the browser's text through the real `_send` path.
+
+        `origin` is the unlock session of the browser that sent it ("" for
+        a visitor with no password, None for this machine), so the tool
+        gate can answer SelfDev and ApprovedShell for that visitor alone.
+        `chat` is the connection's own conversation: the turn, its streamed
+        reply and the message history it builds stay in that chat.
+        `user` is the name of the account that signed in, if any, so the
+        transcript and the model both know who is speaking.
+        """
         if getattr(self, "_shutting_down", False):
             return
+        key = self._normalize_chat(chat)
         turn = self.turn_state()
         if turn["active"]:
-            # `_send` would silently drop this. Say why, and how to recover.
+            # `_send` would silently drop this. Say why, and how to recover
+            # -- in the chat that asked, not in the one that is running.
             age = int(turn.get("age_seconds") or 0)
-            self._display(
+            self._add_item(
                 "System",
                 f"A turn is already running ({age}s). If that is wrong, use "
-                f"Menu -> Reset stuck turn.", system=True)
+                f"Menu -> Reset stuck turn.", "system", chat=key)
             self.publish({"type": "turn", "turn": turn})
             return
+        self._turn_chat = key
+        self._turn_user = str(user or "").strip()
+        self._last_chat = key
         self._web_turn_started = time.time()
         self.input_entry.set(text or "")
-        self._send()
+        if origin is not NO_ORIGIN:
+            self._pending_turn_origin = origin
+        try:
+            self._send()
+        finally:
+            # Commands and refusals never start a turn; only leave the
+            # target set when the model worker will clear it on finish.
+            if not getattr(self, "_turn_active", False):
+                self._turn_chat = None
+                self._turn_user = ""
+
+    def _speaker_identity(self):
+        """Who is speaking: the signed-in account, when there is one.
+
+        A typed web turn has no voiceprint, so the physical speaker is
+        unknown; the account is what Sepian can honestly know about it.
+        """
+        account = str(getattr(self, "_turn_user", "") or "").strip()
+        if account:
+            return ("account", account)
+        return super()._speaker_identity()
 
     # ---- turn health ------------------------------------------------------
     def _turn_limit(self):
@@ -1931,6 +3085,8 @@ class WebBridge:
                 self.tts.stop()
         except Exception:
             pass
+        self._turn_chat = None
+        self._turn_user = ""
         self._turn_active = False
         self._web_turn_started = 0
         self._empty_replies = 0
@@ -1960,20 +3116,25 @@ class WebBridge:
             "shutting_down": bool(getattr(self, "_shutting_down", False)),
         }
 
-    def clear_chat(self):
+    def clear_chat(self, chat=""):
+        key, state = self._chat_state(chat)
         with self._web_lock:
-            self._transcript = []
-            self._transcript_id = 0
-            self._stream_item = None
-        self.messages = []
+            state["transcript"] = []
+            state["next_id"] = 0
+            self._close_stream_locked(state)
+            state["messages"] = []
+            state["logged_index"] = 0
+        if key.startswith("u-"):
+            web_accounts.save_chat(key, [], [])
+        if key == self._normalize_chat(self._turn_chat or self._last_chat):
+            self._save_chat_history()
         self._chat_image_refs = []
         self._pending_image = None
         self._pending_files = []
         self._last_user_image_b64 = None
-        self._save_chat_history()
-        self.publish({"type": "clear"})
+        self.publish({"type": "clear", "_chat": key})
         self.publish({"type": "attachments", "attachments": []})
-        self._say("Chat cleared.")
+        self._add_item("System", "Chat cleared.", "system", chat=key)
 
     def _clear_chat(self):
         self.clear_chat()
@@ -2263,7 +3424,8 @@ class WebBridge:
         if "dev_allowed_paths" in clean and not clean["dev_allowed_paths"]:
             clean["dev_allowed_paths"] = ["/home/davel/Sepian-Unified-Workspace"]
 
-        dev_before = bool(self.cfg.get("dev_mode_enabled", False))
+        modes_before = (bool(self.cfg.get("dev_mode_enabled", False)),
+                        bool(self.cfg.get("game_mode_enabled", False)))
         self.cfg.update(clean)
         self._save_config()
 
@@ -2288,20 +3450,19 @@ class WebBridge:
         except Exception:
             pass
         try:
-            if self._dev_plugin is not None:
-                self._dev_plugin.enabled = bool(self.cfg.get("dev_mode_enabled", False))
-                if hasattr(self._dev_plugin, "set_config"):
-                    self._dev_plugin.set_config(
-                        {"allowed_paths": self.cfg.get("dev_allowed_paths") or []})
+            self._apply_dev_plugin_state()
         except Exception as e:
             print(f"[WEB] dev plugin apply failed: {e}", flush=True)
-        if bool(self.cfg.get("dev_mode_enabled", False)) != dev_before:
+        modes_after = (bool(self.cfg.get("dev_mode_enabled", False)),
+                       bool(self.cfg.get("game_mode_enabled", False)))
+        if modes_after != modes_before:
             try:
                 self._rebuild_dev_workflow_prompt()
             except Exception:
                 pass
         try:
             self._var_qs_dev.set(bool(self.cfg.get("dev_mode_enabled", False)))
+            self._var_qs_game.set(bool(self.cfg.get("game_mode_enabled", False)))
             self._terminal_chat_var.set(bool(self.cfg.get("terminal_chat", False)))
             self._person_det_var.set(bool(self.cfg.get("person_detector_enabled", True)))
             self._person_mode_var.set(str(self.cfg.get("person_mode", "wake")))
@@ -2339,7 +3500,7 @@ class WebBridge:
         return {"ok": True}
 
     # ---- voice input from the browser ------------------------------------
-    def transcribe_voice(self, data, direct=True):
+    def transcribe_voice(self, data, direct=True, origin=NO_ORIGIN):
         """A clip recorded in the page becomes a spoken turn.
 
         It goes through `_on_command`, the same entry point the wake-word
@@ -2363,8 +3524,9 @@ class WebBridge:
                   flush=True)
             # Pass an empty dict on no match, not None: None means "use the
             # hardware result" to _on_command, which would be stale here.
-            self._after(0, self._on_command, result["text"],
-                        result.get("speaker") or {}, direct)
+            self._after(0, lambda: self._on_command(
+                result["text"], result.get("speaker") or {}, direct,
+                origin=origin))
         else:
             print(f"[WEB] voice failed ({label}): {result.get('error')}",
                   flush=True)
@@ -2384,6 +3546,15 @@ class WebBridge:
         super()._toggle_dev_mode_quick()
         try:
             self._var_qs_dev.set(bool(self.cfg.get("dev_mode_enabled", False)))
+        except Exception:
+            pass
+        self.publish({"type": "flags", "flags": self._web_flags()})
+
+    def _toggle_game_mode_quick(self, value=None):
+        super()._toggle_game_mode_quick(value)
+        try:
+            self._var_qs_game.set(
+                bool(self.cfg.get("game_mode_enabled", False)))
         except Exception:
             pass
         self.publish({"type": "flags", "flags": self._web_flags()})
@@ -2577,9 +3748,10 @@ class WebBridge:
             pass
 
     # ---- state for the browser -------------------------------------------
-    def snapshot(self):
+    def snapshot(self, chat_id=None):
+        _key, state = self._chat_state(chat_id)
         with self._web_lock:
-            transcript = list(self._transcript)
+            transcript = list(state["transcript"])
         return {
             "transcript": transcript,
             "status": self._status_text,

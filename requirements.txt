@@ -29,7 +29,16 @@ websocket-client==1.9.2   # `import websocket` in sepianai.py:61
 websockets==17.1          # sepian_link_client, android_listener
 Pillow==12.3.0            # face art; guarded, but the UI needs it
 transformers==5.17.0      # emotion_classifier.py:1 imports it at module level
+
+# --- Blink cameras: plugins/blink_cam_plugin.py ----------------------------
+blinkpy==0.25.9           # unofficial Blink API (pulls aiofiles, python-slugify)
+
+# --- Wyze cameras: plugins/wyze_cam_plugin.py ------------------------------
+wyze-sdk==2.3.16          # Wyze API client (needs a Wyze developer API key)
 audioop-lts==0.2.2 ; python_version >= "3.13"
+# Talkback plays speech through go2rtc's speaker backchannel
+# (tools/go2rtc-wyze-talkback), so no separate WebRTC session is needed.
+av==19.0.2
 
 # --- voice and speech: guarded imports, features degrade without them ------
 SpeechRecognition==3.17.0

@@ -4,34 +4,53 @@ certs/
 *.pem
 *.key
 plugin_config.json
+.turn.env
+.store.env
+.store.env.test
 openrouter_api_key
 supervisor_api_key
 google_api_key
 
 # --- environment / build artifacts ---
 venv/
-
-# packaging build output (see packaging/build-deb.sh)
 dist/
 __pycache__/
 *.pyc
 *.pyo
+node_modules/
+.pytest_cache/
+.coverage
 
 # --- runtime output ---
 *.log
 *.tmp
 *.sepian.tmp
+*.err
+
+# --- keys and local databases ---
+*.p12
+*.jks
+*.keystore
+id_*
+*.sqlite
 
 # --- local biometric state: never commit ---
 voice_profiles.json
 voice_profiles.json.tmp
 face_profiles/
 
+# --- private memory and conversation (runtime) ---
+docs/chat_log/
+docs/ambient_journal/
+docs/notebook.md
+docs/notebook*.md*
+docs/knowledge.md
+docs/project_state.md
+docs/notebook_embeddings.npz*
+
 # --- local tooling state ---
 .freebuff/
 .cloud-attachments/
-
-# runtime launcher output (run_sepian.sh)
 logs/
 *.bak-*
 
@@ -41,8 +60,30 @@ house/state.json
 # generated images (runtime)
 generated_images/
 
-# local preview captures
+# local preview captures, and scratch copies of the page
 .preview/
+/solo*.html
+/dom*.html
+*-preview.jpg
+
+# the APK is built here and served from web/tape-measure.apk
+TapeMeasure/*.apk
+
+# local notes kept on this machine
+/cleanmyroom.txt
+/dreams*.txt
+/thisishowiwantit.md
+
+# old file variants kept beside the live file
+*.workspace-old-variant
 
 # downloaded OS image
 haos_*.img.xz
+
+# patched go2rtc for Wyze talkback (rebuild with tools/build_wyze_go2rtc.sh)
+tools/go2rtc-wyze-talkback
+
+# editor and OS noise
+.DS_Store
+*.swp
+*.orig
