@@ -45,10 +45,10 @@ except Exception:
 
 PLUGIN_NAME = "SectionReaderPlugin"
 
-# Same allow-list policy as SelfDevPlugin. Kept in sync by hand:
-#   - /home/davel/Sepian-Unified-Workspace
-# If that ever changes, update both spots.
-ALLOWED_PATHS = ("/home/davel/Sepian-Unified-Workspace",)
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Same allow-list policy as SelfDevPlugin: this project folder.
+ALLOWED_PATHS = (ROOT,)
 
 # Soft cap on bytes returned per call, to keep LLM context windows
 # from getting nuked by accident. Reads beyond this return a

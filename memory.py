@@ -37,10 +37,8 @@ import requests
 # Locations
 # ----------------------------------------------------------------------
 
-# Workspace root: the project-local docs/ directory under the script's
-# directory. The plan calls for /home/davel/Sepian-Unified-Workspace,
-# which is exactly where sepianai.py lives. We derive from __file__ so
-# the module works regardless of the actual on-disk path.
+# Workspace root: the project-local docs/ directory next to this file.
+# Derive it from __file__ so the module works regardless of the on-disk path.
 BASE_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE_ROOT = BASE_DIR
 DOCS_DIR = WORKSPACE_ROOT / "docs"

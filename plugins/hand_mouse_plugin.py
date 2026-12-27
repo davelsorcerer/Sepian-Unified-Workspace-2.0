@@ -143,7 +143,7 @@ class HandMousePlugin(SepianPlugin):
             import json
             signal_file = Path(os.environ.get(
                 "SEPIAN_PERSON_SIGNAL",
-                "/home/davel/Sepian-Unified-Workspace/sepian_person_signal"))
+                str(ROOT / "sepian_person_signal")))
             payload = json.loads(signal_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return "nobody seen yet"

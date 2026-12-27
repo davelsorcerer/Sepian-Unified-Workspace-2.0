@@ -57,8 +57,8 @@ def make_plugin(tmp, **overrides):
     password = tmp / "gmail_app_password"
     password.write_text("abcd efgh ijkl mnop\n", encoding="utf-8")
     cfg = {
-        "sender": "davelsorcerer@gmail.com",
-        "recipient": "davelsorcerer@gmail.com",
+        "sender": "you@example.com",
+        "recipient": "you@example.com",
         "smtp_host": "smtp.gmail.com",
         "smtp_port": 465,
         "app_password_file": str(password),
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     check("send succeeds", result.get("ok") is True, str(result))
     check("send reports the recipient",
-          result.get("recipient") == "davelsorcerer@gmail.com")
+          result.get("recipient") == "you@example.com")
     check("result does not leak the token",
           token not in json.dumps(result))
     check("SMTP used port 465", FakeSMTP.last is not None and
@@ -93,13 +93,13 @@ with tempfile.TemporaryDirectory() as tmp:
           FakeSMTP.last.port == 465)
     check("login strips App Password spaces",
           FakeSMTP.last is not None and
-          FakeSMTP.last.login_args == ("davelsorcerer@gmail.com",
+          FakeSMTP.last.login_args == ("you@example.com",
                                        "abcdefghijklmnop"))
     msg = FakeSMTP.last.message if FakeSMTP.last else None
     check("message has the configured recipient",
-          msg is not None and msg["To"] == "davelsorcerer@gmail.com")
+          msg is not None and msg["To"] == "you@example.com")
     check("message has a From address",
-          msg is not None and "davelsorcerer@gmail.com" in str(msg["From"]))
+          msg is not None and "you@example.com" in str(msg["From"]))
     check("message has the subject",
           msg is not None and msg["Subject"] == "Sepian web link")
     check("message body contains the tokenised URL",

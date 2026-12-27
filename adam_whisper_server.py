@@ -48,7 +48,8 @@ try:
     from adam_gpu_lease import GpuLease, DEFAULT_PATH as LEASE_PATH
 except Exception:          # older layout: behave exactly as before
     GpuLease = None
-    LEASE_PATH = "/home/davel/gpu_image.lock"
+    LEASE_PATH = (os.environ.get("SEPIAN_GPU_LOCK")
+                  or os.path.expanduser("~/gpu_image.lock"))
 
 MODEL = None
 MODEL_NAME = ""

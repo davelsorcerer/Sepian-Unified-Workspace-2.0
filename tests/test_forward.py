@@ -49,7 +49,7 @@ r = subprocess.run([PY, "-c", client], capture_output=True, text=True,
 print(r.stdout.strip())
 
 j = subprocess.run(
-    ["ssh", "-i", "/home/davel/.ssh/id_ed25519_eva", "-o", "BatchMode=yes",
+    ["ssh", "-i", KEY, "-o", "BatchMode=yes",
      "-o", "ConnectTimeout=8", "davel@10.0.0.131",
      "journalctl --user -u eva-sul.service --no-pager -n 30"],
     capture_output=True, text=True, timeout=60)

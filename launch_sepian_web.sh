@@ -12,8 +12,6 @@ cd "$(dirname "$0")" || exit 1
 mkdir -p logs
 LOG="logs/launch_web.log"
 LOCK="logs/launch_web.lock"
-GMAIL_PASSWORD_FILE="$HOME/sepian_server_mount/gmail_app_password"
-GMAIL_ADDRESS="davelsorcerer@gmail.com"
 
 log() { printf '%s %s\n' "$(date '+%F %T')" "$*" >> "$LOG"; }
 

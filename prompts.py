@@ -30,6 +30,10 @@ here, not in sepianai.py.
 # Constants
 # ----------------------------------------------------------------------
 
+import os
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 BASE_PERSONA_PROMPT = (
     "You are Adam, a helpful, and friendly Sepian AI entity, you are "
     "always willing to help with anything you can. You have use of "
@@ -906,7 +910,7 @@ def dev_workflow_prompt(cfg):
     dev_mode_enabled is True. Includes allowed_paths so the model
     doesn't try to write to bogus paths."""
     allowed_paths = (cfg or {}).get("dev_allowed_paths") or \
-        ["/home/davel/Sepian-Unified-Workspace"]
+        [BASE_DIR]
     paths_list = "\n".join(f"  - {p}" for p in allowed_paths)
     return (
         "\n\nSEPIAN SELF-DEVELOPMENT (dev_mode is ENABLED):\n"
@@ -1012,7 +1016,7 @@ def game_builder_prompt(cfg):
     engineer who ships one complete, tested, playable game with the
     workspace tools. Only emitted when game_mode_enabled is True."""
     allowed_paths = (cfg or {}).get("dev_allowed_paths") or \
-        ["/home/davel/Sepian-Unified-Workspace"]
+        [BASE_DIR]
     paths_list = "\n".join(f"  - {p}" for p in allowed_paths)
     return (
         "\n\nGAME MODE (ENABLED):\n"

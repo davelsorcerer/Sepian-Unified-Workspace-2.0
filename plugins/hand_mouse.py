@@ -38,11 +38,10 @@ except ImportError:                                   # run from plugins/
 ROOT = Path(__file__).resolve().parent.parent
 # The same file plugins/person_detector.py publishes to.
 SIGNAL_FILE = Path(os.environ.get("SEPIAN_PERSON_SIGNAL",
-                                  "/home/davel/Sepian-Unified-Workspace/sepian_person_signal"))
+                                  str(ROOT / "sepian_person_signal")))
 LOG = ROOT / "logs" / "hand_mouse.log"
 PREVIEW_FILE = Path(os.environ.get(
-    "SEPIAN_PREVIEW_FILE",
-    str(Path.home() / "Sepian-Unified-Workspace" / "sepian_camera_preview.png")))
+    "SEPIAN_PREVIEW_FILE", str(ROOT / "sepian_camera_preview.png")))
 PID_FILE = Path(os.environ.get(
     "SEPIAN_HAND_MOUSE_PID", str(ROOT / "logs" / "hand_mouse.pid")))
 

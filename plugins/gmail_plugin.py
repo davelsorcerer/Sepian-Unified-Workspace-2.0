@@ -66,8 +66,8 @@ class GmailPlugin(SepianPlugin):
 
     def get_default_config(self) -> Dict[str, Any]:
         return {
-            "sender": "davelsorcerer@gmail.com",
-            "recipient": "davelsorcerer@gmail.com",
+            "sender": "",
+            "recipient": "",
             "smtp_host": "smtp.gmail.com",
             "smtp_port": 465,
             "app_password_file": "~/sepian_server_mount/gmail_app_password",

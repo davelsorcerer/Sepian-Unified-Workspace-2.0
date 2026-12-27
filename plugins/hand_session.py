@@ -24,13 +24,12 @@ import os
 import time
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parent.parent
 SESSION_FILE = Path(os.environ.get(
-    "SEPIAN_HAND_SESSION",
-    str(Path.home() / "Sepian-Unified-Workspace" / "sepian_hand_session.json")))
+    "SEPIAN_HAND_SESSION", str(ROOT / "sepian_hand_session.json")))
 SESSION_SECONDS = int(os.environ.get("SEPIAN_HAND_SESSION_SECONDS", "300"))
 HAND_MOUSE_PID = Path(os.environ.get(
-    "SEPIAN_HAND_MOUSE_PID",
-    str(Path(__file__).resolve().parent.parent / "logs" / "hand_mouse.pid")))
+    "SEPIAN_HAND_MOUSE_PID", str(ROOT / "logs" / "hand_mouse.pid")))
 
 
 def start_session(name, seconds=None, path=SESSION_FILE, camera=None) -> dict:

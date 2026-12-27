@@ -34,10 +34,11 @@ class NeuralVAD:
             print("[NeuralVAD] onnxruntime not installed. VAD will be disabled.")
             return
 
-        # Look for the model in the workspace first, then a fallback path
+        # Look for the model in the workspace first, then the user's cache.
+        _here = os.path.dirname(os.path.abspath(__file__))
         model_paths = [
-            '/home/davel/Sepian-Unified-Workspace/silero_vad.onnx',
-            '/home/davel/.cache/silero_vad.onnx'
+            os.path.join(_here, 'silero_vad.onnx'),
+            os.path.expanduser('~/.cache/silero_vad.onnx'),
         ]
         
         for path in model_paths:

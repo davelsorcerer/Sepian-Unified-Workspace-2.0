@@ -874,8 +874,7 @@ class AppUI:
             except Exception:
                 paths_text = self._var_dev_allowed_paths.get()
             paths = [p.strip() for p in paths_text.splitlines() if p.strip()]
-            self.cfg["dev_allowed_paths"] = paths or [
-                "/home/davel/Sepian-Unified-Workspace"]
+            self.cfg["dev_allowed_paths"] = paths or [BASE_DIR]
             self.cfg["dev_chat_fallback_enabled"] = bool(
                 self._var_dev_chat_fallback.get())
             # Apply live. Game Mode uses the same plugin, so either mode

@@ -12,7 +12,7 @@ the AST on that date, not hand-copied).
 edit. Re-derive them in one command rather than trusting stale ones:
 
 ```bash
-cd "/home/davel/Public/Clean Adam 0.91726"
+cd /path/to/Sepian-Unified-Workspace-2.0
 # classes + every method with line numbers
 ./venv/bin/python -c "
 import ast; t=ast.parse(open('sepianai.py',encoding='utf-8',errors='replace').read())
@@ -82,7 +82,7 @@ SelfDevPlugin snapshots (`~/sepian_server_mount/snapshots`) + audit logs.
 ## 3. Running, restarting, and the rules
 
 ```bash
-cd "/home/davel/Public/Clean Adam 0.91726"
+cd /path/to/Sepian-Unified-Workspace-2.0
 setsid ./venv/bin/python -u sepianai.py \
   > launch_logs/sepianai.log 2>&1 < /dev/null & disown
 ```
@@ -104,7 +104,7 @@ setsid ./venv/bin/python -u sepianai.py \
 ### Health check (run after every change)
 
 ```bash
-cd "/home/davel/Public/Clean Adam 0.91726"
+cd /path/to/Sepian-Unified-Workspace-2.0
 grep -a -c Traceback launch_logs/sepianai.log     # want 0
 pgrep -af "[s]epianai.py" | grep -v "bash -c"     # want 1 python line
 xwininfo -root -tree 2>/dev/null | grep -i sepian # window present + sized
@@ -120,7 +120,7 @@ Suites live in `tests/` and run against the real source (source-wiring +
 fake-object harness style — no Tk, no display needed):
 
 ```bash
-cd "/home/davel/Public/Clean Adam 0.91726"
+cd /path/to/Sepian-Unified-Workspace-2.0
 for t in test_barge_wake test_barge_echo_guard test_barge_nodouble \
          test_barge_in test_barge_e2e test_barge_real \
          test_attach_terminal test_head_turn; do
@@ -1455,7 +1455,7 @@ file (§6), forgetting the query guard (§5.1), and forgetting teardown (§9).
 ### 13a. Read the log first
 
 ```bash
-cd "/home/davel/Public/Clean Adam 0.91726"
+cd /path/to/Sepian-Unified-Workspace-2.0
 grep -a -c Traceback launch_logs/sepianai.log        # 0 = clean start
 grep -a -B3 -A25 Traceback launch_logs/sepianai.log  # the actual stack
 tail -50 launch_logs/sepianai.log                    # most recent activity

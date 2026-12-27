@@ -40,6 +40,8 @@ except Exception:
     SepianPlugin = object  # allow standalone testing
 
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # Shell metachars we forbid (use shlex + shell=False).
 SHELL_METACHARS = set(";|&`$()<>*?[]{}!\n\r\t")
 
@@ -130,7 +132,7 @@ class SelfDevPlugin(SepianPlugin if SepianPlugin is not object else object):
         ]
 
     def get_default_config(self):
-        workspace = "/home/davel/Sepian-Unified-Workspace"
+        workspace = ROOT
         return {
             "allowed_paths": [workspace],
             "deny_paths": [

@@ -4,12 +4,18 @@
 #     ./set_gmail_password.sh
 #
 # Paste a 16-character Gmail App Password (Google Account -> Security ->
-# App passwords; 2-Step Verification must be on). The launcher then emails the
-# new web link on every start without asking anything.
+# App passwords; 2-Step Verification must be on). Set SEPIAN_GMAIL_ADDRESS to
+# skip the address prompt. The launcher then emails the new web link on every
+# start without asking anything.
 set -u
 cd "$(dirname "$0")" || exit 1
 
-ADDRESS="davelsorcerer@gmail.com"
+ADDRESS="${SEPIAN_GMAIL_ADDRESS:-}"
+if [ -z "$ADDRESS" ]; then
+  printf 'Gmail address: '
+  IFS= read -r ADDRESS || { printf '\n'; exit 1; }
+  [ -n "$ADDRESS" ] || { echo "No Gmail address given." >&2; exit 1; }
+fi
 FILE="$HOME/sepian_server_mount/gmail_app_password"
 mkdir -p "$(dirname "$FILE")" || exit 1
 

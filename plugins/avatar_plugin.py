@@ -8,8 +8,13 @@ from sepian_plugin import SepianPlugin
 
 logger = logging.getLogger(__name__)
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # Expression signal file (similar to person detector signal)
-EXPRESSION_SIGNAL_FILE = "/home/davel/Sepian-Unified-Workspace/sepian_expression_signal"
+EXPRESSION_SIGNAL_FILE = os.environ.get(
+    "SEPIAN_EXPRESSION_SIGNAL",
+    os.path.join(ROOT, "sepian_expression_signal"),
+)
 
 def write_expression_signal(expression: str, duration_seconds: float = 60.0):
     """Write expression signal to file atomically."""

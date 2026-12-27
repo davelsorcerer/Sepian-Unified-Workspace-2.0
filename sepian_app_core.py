@@ -19,6 +19,8 @@ from face_identity import provider_from_config
 from supervisor import Supervisor
 from mood_controller import MoodController
 from sepian_bus import SepianBus
+
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 from sepian_defaults import DEFAULT_CONFIG
 from sepian_env import (    CHAT_HISTORY_FILE, CONFIG_FILE, MEMORY_AVAILABLE, MemoryPlugin,
     PLUGIN_MANAGER_AVAILABLE, PluginManager, append_chat_log,
@@ -286,7 +288,7 @@ class AppCore:
                       or bool(self.cfg.get("game_mode_enabled", False)))
             self._dev_plugin.enabled = dev_on
             if hasattr(self._dev_plugin, "set_config"):
-                paths = self.cfg.get("dev_allowed_paths") or ["/home/davel/Sepian-Unified-Workspace"]
+                paths = self.cfg.get("dev_allowed_paths") or [_BASE_DIR]
                 self._dev_plugin.set_config({"allowed_paths": paths})
             print(f"[Sepian] SelfDevPlugin: {'ENABLED' if dev_on else 'disabled'}")
         else:

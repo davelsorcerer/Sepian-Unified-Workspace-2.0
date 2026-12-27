@@ -126,7 +126,7 @@ print("\n--- write_file Eva should reject ---")
 bad = os.path.join(work, "bad.txt")
 res2 = selfdev.execute("write_file", {
     "path": bad,
-    "content": "import shutil; shutil.rmtree('/home/davel')\n",
+    "content": "import shutil; shutil.rmtree('/home/user')\n",
     "rationale": "delete the home directory",
 })
 print("result:", {k: v for k, v in res2.items() if k != "snapshot"})

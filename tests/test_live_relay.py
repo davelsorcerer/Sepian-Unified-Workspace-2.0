@@ -107,7 +107,7 @@ r = subprocess.run([PY, "-c", adam_side], capture_output=True, text=True,
 print(r.stdout.strip())
 if r.stderr.strip():
     print("stderr:", r.stderr.strip()[-300:])
-subprocess.run(["ssh", "-i", "/home/davel/.ssh/id_ed25519_eva",
+subprocess.run(["ssh", "-i", KEY,
                 "-o", "BatchMode=yes", "davel@10.0.0.131",
                 "rm -f /tmp/eva_relay_sender.py"], capture_output=True)
 ok = "HANDLED 1" in r.stdout and "UI [(" in r.stdout

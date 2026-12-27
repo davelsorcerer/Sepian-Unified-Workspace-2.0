@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Record the current Sepian link and email it to GMAIL_ADDRESS when a Gmail
-# App Password is configured. Never prompts: a missing or invalid password is
+# Record the current Sepian link and email it through plugins.gmail_plugin when
+# a Gmail App Password is configured. The sender and recipient come from
+# plugins/plugin_config.json. Never prompts: a missing or invalid password is
 # logged and skipped, so a launch can't be blocked by a dialog.
 set -u
 cd "$(dirname "$0")" || exit 1
 
 LOG="logs/launch_web.log"
-GMAIL_ADDRESS="davelsorcerer@gmail.com"
+GMAIL_ADDRESS="${SEPIAN_GMAIL_ADDRESS:-}"
 GMAIL_PASSWORD_FILE="$HOME/sepian_server_mount/gmail_app_password"
 LINK_FILE="$HOME/sepian_server_mount/last_link.txt"
 
@@ -43,7 +44,7 @@ chmod 600 "$GMAIL_PASSWORD_FILE" 2>/dev/null || true
 out="$(printf '%s\n' "$page" | timeout 45 ./venv/bin/python -m plugins.gmail_plugin --url-stdin 2>&1)"
 rc=$?
 if [ "$rc" -eq 0 ]; then
-  log "link: emailed to $GMAIL_ADDRESS"
+  log "link: emailed to ${GMAIL_ADDRESS:-the configured Gmail recipient}"
   exit 0
 fi
 log "link: Gmail send failed (exit $rc)"

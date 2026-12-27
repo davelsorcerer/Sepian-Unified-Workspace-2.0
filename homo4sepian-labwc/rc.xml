@@ -19,27 +19,27 @@
   <keyboard>
     <keybind key="W-Return">
       <action name="Execute">
-        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_terminal.sh'</command>
+        <command>sh -c 'exec "${SEPIAN_HOME:-$HOME/Sepian-Unified-Workspace-2.0}/homo4sepian_terminal.sh"'</command>
       </action>
     </keybind>
     <keybind key="W-N">
       <action name="Execute">
-        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_network.sh'</command>
+        <command>sh -c 'exec "${SEPIAN_HOME:-$HOME/Sepian-Unified-Workspace-2.0}/homo4sepian_network.sh"'</command>
       </action>
     </keybind>
     <keybind key="W-S-R">
       <action name="Execute">
-        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh relaunch'</command>
+        <command>sh -c 'exec "${SEPIAN_HOME:-$HOME/Sepian-Unified-Workspace-2.0}/homo4sepian_ctl.sh" relaunch'</command>
       </action>
     </keybind>
     <keybind key="F5">
       <action name="Execute">
-        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh relaunch'</command>
+        <command>sh -c 'exec "${SEPIAN_HOME:-$HOME/Sepian-Unified-Workspace-2.0}/homo4sepian_ctl.sh" relaunch'</command>
       </action>
     </keybind>
     <keybind key="W-S-Q">
       <action name="Execute">
-        <command>sh -c '/home/davel/Downloads/Sepian-Unified-Workspace-2.0-main/homo4sepian_ctl.sh exit'</command>
+        <command>sh -c 'exec "${SEPIAN_HOME:-$HOME/Sepian-Unified-Workspace-2.0}/homo4sepian_ctl.sh" exit'</command>
       </action>
     </keybind>
   </keyboard>

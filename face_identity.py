@@ -32,10 +32,11 @@ import time
 import urllib.parse
 import urllib.request
 
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 DEFAULT_FACE_SIGNAL = os.environ.get(
     "SEPIAN_PERSON_SIGNAL",
-    "/home/davel/Sepian-Unified-Workspace/sepian_person_signal",
+    os.path.join(_BASE_DIR, "sepian_person_signal"),
 )
 
 # A face is useful as corroboration a little longer than it is useful as

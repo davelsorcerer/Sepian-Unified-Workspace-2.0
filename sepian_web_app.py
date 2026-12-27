@@ -4173,7 +4173,7 @@ class WebBridge:
         clean["boundary_user"] = name
         clean["boundary_require_identity"] = require
         if "dev_allowed_paths" in clean and not clean["dev_allowed_paths"]:
-            clean["dev_allowed_paths"] = ["/home/davel/Sepian-Unified-Workspace"]
+            clean["dev_allowed_paths"] = [BASE_DIR]
 
         modes_before = (bool(self.cfg.get("dev_mode_enabled", False)),
                         bool(self.cfg.get("game_mode_enabled", False)))

@@ -37,11 +37,9 @@ ROOT = Path(__file__).resolve().parent
 TOKEN_FILE = Path(os.path.expanduser("~/sepian_server_mount/web_token"))
 WEB_PORT = 8765
 PERSON_SIGNAL = Path(os.environ.get(
-    "SEPIAN_PERSON_SIGNAL",
-    os.path.expanduser("~/Sepian-Unified-Workspace/sepian_person_signal")))
+    "SEPIAN_PERSON_SIGNAL", str(ROOT / "sepian_person_signal")))
 PREVIEW_FILE = Path(os.environ.get(
-    "SEPIAN_PREVIEW_FILE",
-    os.path.expanduser("~/Sepian-Unified-Workspace/sepian_camera_preview.png")))
+    "SEPIAN_PREVIEW_FILE", str(ROOT / "sepian_camera_preview.png")))
 IMAGE_SERVER = ("10.0.0.12", 8077)
 WHISPER_SERVER = ("10.0.0.12", 8078)
 OLLAMA_SERVER = ("10.0.0.12", 11434)

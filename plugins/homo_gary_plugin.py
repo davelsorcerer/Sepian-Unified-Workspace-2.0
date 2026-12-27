@@ -51,7 +51,6 @@ DEFAULT_GAME_PATH = os.path.join(
 
 # Last-resort fallbacks, in order, if the bundled copy is missing.
 FALLBACK_PATHS = (
-    "/home/davel/game.html",
     os.path.join(os.path.expanduser("~"), "game.html"),
 )
 

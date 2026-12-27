@@ -2,6 +2,10 @@
 lists the terminal and prompt code classify input against.
 """
 
+import os
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # --- T> interactive commands --------------------------------------------
 # Batch subprocess hands a program pipes, never a TTY, so ncurses/TUI
 # programs die instantly ("Standard input is not a terminal"). T> lines
@@ -139,7 +143,7 @@ DEFAULT_CONFIG = {
     # tried first, then <project>/readyfire as a fallback. Disable with
     # tool_anim_enabled = False (the old head-turn overlay then still runs).
     "tool_anim_enabled": True,
-    "tool_anim_dir": "/home/davel/Downloads/readyfire",
+    "tool_anim_dir": os.path.join(BASE_DIR, "readyfire"),
     "tool_anim_frame_seconds": 0.75,
     # ----- Face-mood overlays (cosmetic "expression" tools) -----
     # Every picture in this folder becomes a tool whose name is the filename
@@ -251,7 +255,7 @@ DEFAULT_CONFIG = {
     # typed boundary_user / "/whoami" fallback still applies.
     "boundary_local_face_enabled": True,
     "boundary_face_signal_file":
-        "/home/davel/Sepian-Unified-Workspace/sepian_person_signal",
+        os.path.join(BASE_DIR, "sepian_person_signal"),
     # Ignore a detector signal older than this. The detector rewrites it
     # every frame, so two seconds is generous without keeping a departed
     # person's identity latched onto the next turn.
@@ -383,7 +387,7 @@ DEFAULT_CONFIG = {
     "video_auto_answer": False,
     # ----- Self-development mode (gated by approval UI) -----
     "dev_mode_enabled": False,    "dev_allowed_paths": [
-        "/home/davel/Sepian-Unified-Workspace",
+        BASE_DIR,
     ],
     "dev_chat_fallback_enabled": True,  # /approve <id> / /reject <id>
     # ----- Game Mode (same file and shell tools, game-builder prompt) -----

@@ -45,7 +45,7 @@ from face_recognizer import (  # noqa: E402
 # install or a test can relocate it without editing code.
 SIGNAL_FILE = os.environ.get(
     "SEPIAN_PERSON_SIGNAL",
-    "/home/davel/Sepian-Unified-Workspace/sepian_person_signal",
+    os.path.join(ROOT_DIR, "sepian_person_signal"),
 )
 FACE_DIR = os.environ.get("SEPIAN_FACE_DIR", DEFAULT_FACE_DIR)
 
@@ -58,7 +58,7 @@ except ImportError:                                   # run from plugins/
 
 PREVIEW_FILE = os.environ.get(
     "SEPIAN_PREVIEW_FILE",
-    "/home/davel/Sepian-Unified-Workspace/sepian_camera_preview.png",
+    os.path.join(ROOT_DIR, "sepian_camera_preview.png"),
 )
 PREVIEW_MIN_INTERVAL = 0.3   # seconds between preview writes
 PREVIEW_WIDTH = 480          # downscaled so the file stays small and quick
@@ -183,8 +183,6 @@ def load_haar_cascade():
     candidates = [
         os.path.join(here, CASCADE_NAME),
         os.path.join(here, "haarcascade_frontalface_default.xml"),
-        "/home/davel/Sepian-Unified-Workspace/plugins/" + CASCADE_NAME,
-        "/home/davel/Downloads/haarcascade_frontalface_default.xml",
     ]
     try:
         import cv2.data

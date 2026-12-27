@@ -45,7 +45,7 @@ print("CONNECTED", c.is_connected())
 payload = {
     "edit_id": "E2E-1",
     "kind": "PROPOSE",
-    "path": "/home/davel/notes.txt",
+    "path": "/home/user/notes.txt",
     "rationale": "add a friendly greeting to a notes file",
     "diff": "--- a/notes.txt\n+++ b/notes.txt\n@@\n+Hello from Adam.\n",
 }

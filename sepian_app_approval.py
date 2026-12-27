@@ -10,6 +10,8 @@ import tkinter as tk
 
 from tkinter import ttk, scrolledtext, font, messagebox, filedialog
 
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+
 class AppApproval:
     """SepianApp mixin: shell and dev approval modals, the pending
     approvals list, dev mode, and the dev workflow prompt.
@@ -615,7 +617,7 @@ class AppApproval:
         txt.configure(state="disabled")
 
         # If the proposed edit touches sepianai.py, surface a warning
-        running_script = "/home/davel/Sepian-Unified-Workspace/sepianai.py"
+        running_script = os.path.join(_ROOT, "sepianai.py")
         if kind in ("propose_edit", "approve_edit") and \
                 payload.get("path") == running_script:
             tk.Label(dlg,
@@ -788,7 +790,7 @@ class AppApproval:
         return True
 
     def _dev_restart_offer(self, edited_path):
-        running = "/home/davel/Sepian-Unified-Workspace/sepianai.py"
+        running = os.path.join(_ROOT, "sepianai.py")
         if edited_path != running:
             return
         msg = ("sepianai.py was modified. Restart Sepian to pick up changes.\n"
@@ -845,7 +847,7 @@ class AppApproval:
             if hasattr(dev_plugin, "set_config"):
                 dev_plugin.set_config(
                     {"allowed_paths": self.cfg.get("dev_allowed_paths")
-                                      or ["/home/davel/Sepian-Unified-Workspace"]})
+                                      or [_ROOT]})
         except Exception as e:
             print(f"[Sepian] dev plugin state error: {e}", flush=True)
 

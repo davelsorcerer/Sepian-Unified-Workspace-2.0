@@ -19,7 +19,8 @@ import json
 import os
 import time
 
-DEFAULT_PATH = "/home/davel/gpu_image.lock"
+DEFAULT_PATH = (os.environ.get("SEPIAN_GPU_LOCK")
+                or os.path.expanduser("~/gpu_image.lock"))
 
 
 class GpuLease:

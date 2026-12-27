@@ -35,13 +35,14 @@ from datetime import datetime
 
 from sepian_plugin import SepianPlugin
 
-DEFAULT_BRIDGE = "/home/davel/Public/bridge_updates.md"   # Eva speaks here
-DEFAULT_INBOX = "/home/davel/Public/evatoadam.md"          # legacy Adam->Eva
-DEFAULT_OUTBOX = "/home/davel/Public/evatoadam.md"
+_PUBLIC = os.path.join(os.path.expanduser("~"), "Public")
+DEFAULT_BRIDGE = os.path.join(_PUBLIC, "bridge_updates.md")   # Eva speaks here
+DEFAULT_INBOX = os.path.join(_PUBLIC, "evatoadam.md")          # legacy Adam->Eva
+DEFAULT_OUTBOX = os.path.join(_PUBLIC, "evatoadam.md")
 # The newer "Shared Blackboard" structure Adam created on 2026-09-29. Eva
 # has not been pointed at it yet (state.json: eva_notification=pending),
 # so replies are written to both surfaces until she migrates.
-DEFAULT_BLACKBOARD = "/home/davel/Public/Sepian_Collaboration/ledger.md"
+DEFAULT_BLACKBOARD = os.path.join(_PUBLIC, "Sepian_Collaboration", "ledger.md")
 
 # Markdown noise we strip before reading a message aloud.
 _MD_BOLD = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)

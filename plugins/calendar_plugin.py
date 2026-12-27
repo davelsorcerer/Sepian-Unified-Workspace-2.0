@@ -28,6 +28,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone, timedelta, date
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -40,6 +41,8 @@ try:
     from sepian_plugin import SepianPlugin
 except Exception:
     SepianPlugin = object
+
+ROOT = Path(__file__).resolve().parent.parent
 
 # Try to import TimePlugin for timezone utilities
 try:
@@ -372,8 +375,7 @@ class CalendarPlugin(SepianPlugin if SepianPlugin is not object else object):
                 pass
         # Fallback: direct read
         try:
-            from pathlib import Path
-            nb_path = Path("/home/davel/Sepian-Unified-Workspace/docs/notebook.md")
+            nb_path = ROOT / "docs" / "notebook.md"
             if nb_path.exists():
                 return nb_path.read_text(encoding="utf-8")
         except Exception:
@@ -394,9 +396,7 @@ class CalendarPlugin(SepianPlugin if SepianPlugin is not object else object):
                 pass
         
         try:
-            from pathlib import Path
-            # Updated to the correct workspace path
-            nb_path = Path("/home/davel/Public/Clean Adam 0.91726/Sepian-Unified-Workspace-2.0/docs/notebook.md")
+            nb_path = ROOT / "docs" / "notebook.md"
             nb_path.parent.mkdir(parents=True, exist_ok=True)
             nb_path.write_text(content, encoding="utf-8")
             return True

@@ -8,6 +8,8 @@ import threading
 import sys
 import json
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 class ManagerPlugin:
     """
@@ -34,13 +36,12 @@ class ManagerPlugin:
         self._detector_proc = None
 
         # Path to the signal file written by the detector
-        self._signal_file = (
-            "/home/davel/Sepian-Unified-Workspace/sepian_person_signal"
-        )
+        self._signal_file = os.environ.get(
+            "SEPIAN_PERSON_SIGNAL", os.path.join(ROOT, "sepian_person_signal"))
         # Expression signal file (for avatar expressions like happy)
-        self._expression_signal_file = (
-            "/home/davel/Sepian-Unified-Workspace/sepian_expression_signal"
-        )
+        self._expression_signal_file = os.environ.get(
+            "SEPIAN_EXPRESSION_SIGNAL",
+            os.path.join(ROOT, "sepian_expression_signal"))
 
         # Control flags for the monitor thread
         self._running = False
@@ -478,8 +479,6 @@ class ManagerPlugin:
         # have changed directory by now, so resolve it before the existence
         # check below or the detector silently never starts.
         python_path = os.path.abspath(sys.executable or "python3")
-        if not os.path.isfile(python_path):
-            python_path = "/home/davel/anaconda3/bin/python3"
         if not os.path.isfile(python_path):
             python_path = "python3"
 

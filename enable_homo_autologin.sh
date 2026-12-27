@@ -7,11 +7,16 @@
 #   sudo ./enable_homo_autologin.sh --now    # switch after 10 s instead
 #
 # It backs up anything it replaces, then restarts gdm so the new settings are
-# read; gdm then signs davel in with HoMo, with no GNOME session anywhere.
+# read; gdm then signs the target user in with HoMo, with no GNOME session
+# anywhere. The target user is $SUDO_USER when run with sudo, else the current
+# user.
 set -u
 
+TARGET_USER="${SUDO_USER:-$(id -un)}"
+TARGET_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+[ -n "$TARGET_HOME" ] || TARGET_HOME="/home/$TARGET_USER"
 CONF=/etc/gdm3/custom.conf
-ACCOUNT=/var/lib/AccountsService/users/davel
+ACCOUNT="/var/lib/AccountsService/users/$TARGET_USER"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 DELAY=45
 [ "${1:-}" = "--now" ] && DELAY=10
@@ -23,12 +28,12 @@ fi
 
 # 1. GDM signs the user in without showing the greeter.
 [ -f "$CONF" ] && cp -a "$CONF" "$CONF.before-homo-$STAMP"
-cat > "$CONF" <<'EOF'
+cat > "$CONF" <<EOF
 [daemon]
 # Added for HoMo: sign in straight away, and the session chosen for this user
 # (AccountsService Session=homo) is the one that runs.
 AutomaticLoginEnable=true
-AutomaticLogin=davel
+AutomaticLogin=$TARGET_USER
 EOF
 
 # 2. The session that user gets: the HoMo desktop entry in /usr/share/xsessions.
@@ -54,10 +59,10 @@ chmod 644 "$ACCOUNT"
 chown root:root "$ACCOUNT"
 
 # 3. Older GDM builds read the session from ~/.dmrc; harmless elsewhere.
-printf '[Desktop Entry]\nSession=homo\n' > /home/davel/.dmrc
-chown davel:davel /home/davel/.dmrc
+printf '[Desktop Entry]\nSession=homo\n' > "$TARGET_HOME/.dmrc"
+chown "$TARGET_USER:$TARGET_USER" "$TARGET_HOME/.dmrc"
 
-echo "gdm will now sign davel in with the HoMo session."
+echo "gdm will now sign $TARGET_USER in with the HoMo session."
 echo "  $CONF"
 sed -n '1,8p' "$CONF"
 echo "  $ACCOUNT (Session=homo)"
