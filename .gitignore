@@ -59,8 +59,8 @@ docs/supervisor_feedback.jsonl
 logs/
 *.bak-*
 
-# where Adam is in his house (runtime)
-house/state.json
+# private home layout, photos and live state
+house/
 
 # generated images (runtime)
 generated_images/

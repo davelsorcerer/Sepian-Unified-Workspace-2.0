@@ -12,7 +12,7 @@ Configuration (config/config.json):
     enabled: true
     config:
       base_url: "http://homeassistant.local:8123"  # HA instance URL
-      token: "${SEPIAN_HA_TOKEN}"           # HA auth token
+      token: "${SEPIAN_HA_TOKEN}"                     # HA long-lived access token
       verify_tls: true                              # verify HTTPS certs
       default_domain: "light"                       # used by call_service when domain is omitted
       timeout: 10                                    # seconds for HTTP requests
