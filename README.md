@@ -1155,15 +1155,31 @@ and Wyze throttles logins, so a wrong password reports back slowly.
 
 ```bash
 ./venv/bin/python -m compileall -q -x '(^|/)(venv|logs|generated_images|face_profiles|__pycache__|\.git)/' .
-for t in tests/test_*.py; do ./venv/bin/python "$t"; done
+for t in tests/test_*.py; do PYTHONPATH=. ./venv/bin/python "$t"; done
 ```
 
-Some tests need hardware, models or network. Known-failing tests
-(`test_video_call` ×4, `test_head_turn` ×2, `test_nlms_bug` ×2,
-`test_acoustic_path` ×2, `test_aec_residual` ×1, `test_cross_node`
-SyntaxError, `test_full_loop`/`test_live_relay2` timeouts) fail on the machine
-they were written for without the camera, microphone or cloud model — they are
-hardware/network/pre-existing, not caused by the split.
+`PYTHONPATH=.` lets every test file import the modules in the repo root.
+
+Some tests need hardware, models, network or private state a fresh clone does
+not have. On a fresh clone these fail the same way as on the development
+machine:
+
+- hardware, network or local servers: `test_sat_audio`, `test_audit_e2e`,
+  `test_audit_malicious` (time out), `test_live_relay`, `test_live_relay2`,
+  `test_reverse`, `test_forward` (SSH to the second machine)
+- local config and model state not shipped: `test_video_call` (reads the
+  private `plugin_config.json` and `config.json`)
+- audio thresholds: `test_nlms_bug` (2 checks), `test_aec_residual` (1 check)
+- stale expectations from earlier versions: `test_head_turn` (2 checks),
+  `test_full_loop`, `test_app_launcher_plugin`, `test_beat_lights_plugin`,
+  `test_image_generation_plugin`, `test_dream_journal_plugin`,
+  `test_homo_desktop`, and the sign-in page checks in `test_file_roller`,
+  `test_blink_page`, `test_homo_browser_page`, `test_homo_coder_page`,
+  `test_homo_memory`, `test_homo_tunes_page`, `test_homo_vision_page`,
+  `test_wyze_page`
+
+`test_expression_tts` skips its production-chat-log checks when the private
+chat log is not present.
 
 ## Embeddings
 

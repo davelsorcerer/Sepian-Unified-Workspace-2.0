@@ -122,6 +122,8 @@ print("Expression + TTS: REAL messages from the production chat log")
 log_dir = os.path.expanduser("~/Public/Clean Adam 0.91726/docs/chat_log")
 files = sorted(glob.glob(os.path.join(log_dir, "chat-*.jsonl")),
                key=os.path.getmtime)
+if not files:
+    print(f"SKIP: private chat log not found at {log_dir}")
 seen = 0
 for f in files:
     for line in open(f, encoding="utf-8", errors="replace"):
@@ -151,7 +153,8 @@ for f in files:
                   f"{label}: mixed round still re-queries", decision)
     if seen >= 6:
         break
-check(seen > 0, f"found {seen} real FaceMoodPlugin turns in the chat log")
+if files:
+    check(seen > 0, f"found {seen} real FaceMoodPlugin turns in the chat log")
 
 print()
 if FAILURES:
