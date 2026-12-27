@@ -67,8 +67,6 @@ import urllib.error
 from difflib import SequenceMatcher
 import sepian_config
 import sepian_utils
-from xenon_sender_audio import SepianXenonSender
-from sepian_link_client import SepianLinkClient
 from emotion_classifier import EmotionClassifier
 from emotion_engine import EmotionEngine
 from llm_utils import (
@@ -87,7 +85,7 @@ from sepian_env import (    BASE_DIR, CHAT_HISTORY_FILE, CONFIG_DIR, CONFIG_FILE
     MemoryPlugin, NEURAL_VAD_AVAILABLE, NeuralVAD, PIL_AVAILABLE,
     PLUGIN_MANAGER_AVAILABLE, PROMPTS_AVAILABLE, PYGAME_AVAILABLE,
     PluginManager, REQUESTS_AVAILABLE, SR_AVAILABLE, WHISPER_AVAILABLE,
-    XENON_URL, _RealPluginManager, _alsa_silenced, _prompts,
+    _RealPluginManager, _alsa_silenced, _prompts,
     _silence_stderr, _whisper_check, append_chat_log, build_prompt_extras,
     edge_tts, migrate_legacy_history, pygame, requests, sr,
     startup_prune_logs, whisper,

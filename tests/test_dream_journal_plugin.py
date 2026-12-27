@@ -237,7 +237,8 @@ with tempfile.TemporaryDirectory() as work:
         "ambient_journal_dir": os.path.join(work, "ambient"),
         "ambient_journal_retention_days": 30,
     }
-    write_day(cfg, "2026-11-08", ["side one", "side two"])
+    today = datetime.now().astimezone().strftime("%Y-%m-%d")
+    write_day(cfg, today, ["side one", "side two"])
     app = FakeApp(cfg)
     app.tts = FakeTTS()
     plugin = DreamJournalPlugin()
@@ -287,7 +288,7 @@ with tempfile.TemporaryDirectory() as work:
     check(journal.pending_count(cfg) == 0,
           "the journal count drops after replay", journal.pending_count(cfg))
 
-    write_day(cfg, "2026-11-08", ["another side conversation"])
+    write_day(cfg, today, ["another side conversation"])
     before = journal.pending_count(cfg)
     app.tts.spoken.clear()
 

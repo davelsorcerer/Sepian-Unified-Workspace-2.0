@@ -59,7 +59,7 @@ check("name is stable", p.name == "AppLauncherPlugin")
 check("description mentions desktop apps",
       "desktop" in p.get_description().lower())
 check("commands are exposed",
-      p.get_commands() == ["launch_app", "list_apps", "find_app"],
+      p.get_commands() == ["launch_app", "list_apps", "find_app", "close_app"],
       str(p.get_commands()))
 
 with tempfile.TemporaryDirectory() as tmp:

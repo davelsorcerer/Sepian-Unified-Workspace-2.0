@@ -97,9 +97,10 @@ print("--- prompt and configuration ---")
 p = ImageGenerationPlugin()
 check("description mentions images", "image" in p.get_description().lower())
 check("description mentions local", "local" in p.get_description().lower())
-check("five explicit commands",
+check("commands are exposed",
       p.get_commands() == ["generate", "local_generate", "local_edit",
-                           "local_pose", "animate"])
+                           "local_inpaint", "local_redraw", "local_pose",
+                           "animate"])
 check("missing prompt is rejected", not p.execute("generate", {}).get("ok"))
 check("unknown command is rejected", not p.execute("bogus", {}).get("ok"))
 check("width clamps to the supported range",

@@ -38,7 +38,7 @@ from sepian_turn_session import NO_ORIGIN
 import sepian_web_accounts as web_accounts
 from sepian_audio import _safe_enumerate_microphones, get_audio_duration
 from sepian_defaults import DEFAULT_CONFIG
-from sepian_env import (BASE_DIR, PIL_AVAILABLE, WHISPER_AVAILABLE, XENON_URL,
+from sepian_env import (BASE_DIR, PIL_AVAILABLE, WHISPER_AVAILABLE,
                         Image, load_whisper_model, resolve_whisper_device,
                         whisper, whisper_fp16)
 from sepian_head import _natural_key
@@ -2132,10 +2132,6 @@ class WebHead:
                 return viseme
         # Past the end of the track the mouth rests closed instead of
         # freezing on the last open shape.
-        return None
-
-    def start_link_client(self, message_handler=None):
-        # The browser is the display now; there is no remote head to feed.
         return None
 
     def update_animation(self):

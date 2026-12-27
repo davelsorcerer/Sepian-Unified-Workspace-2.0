@@ -222,18 +222,20 @@ class MemoryPageTests(unittest.IsolatedAsyncioTestCase):
     async def test_page_requires_the_sepian_token(self):
         response = await self.client.get("/memory")
         self.assertEqual(response.status, 401)
-        self.assertIn("Access token", await response.text())
+        data = await response.json()
+        self.assertFalse(data["ok"])
+        self.assertTrue(data.get("needs_password"))
 
     async def test_page_and_assets_load_with_a_token(self):
         response = await self.client.get("/memory?t=memory-test-token")
         self.assertEqual(response.status, 200)
         text = await response.text()
         self.assertIn("<title>HoMo Memory Optimizer</title>", text)
-        self.assertIn("/static/memory.js?v=2", text)
+        self.assertIn("/static/memory.js?v=3", text)
         self.assertIn("/static/memory.css?v=1", text)
         self.assertIn("sepian_token", response.cookies)
 
-        for path in ("/static/memory.js?v=2", "/static/memory.css?v=1",
+        for path in ("/static/memory.js?v=3", "/static/memory.css?v=1",
                      "/static/memory-mark.svg"):
             asset = await self.client.get(path)
             self.assertEqual(asset.status, 200, path)

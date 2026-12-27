@@ -51,7 +51,6 @@ config/memory files on disk.
 | `dream_replay.py` | Private dream prompt and model call: `build_user_message()` wraps journal fragments as untrusted ambient speech, and `generate_dream()` streams one first-person dream through the configured LLM. It never writes chat history or TTS. |
 | `plugin_manager.py` | `PluginManager` (22): `register` (31), `load_from_directory` (51), `execute_command` (109), `load_config` (221). Persists `plugins/plugin_config.json`. |
 | `sepian_utils.py` | `install_alsa_silencer()` — quiets ALSA spam at startup. |
-| `sepian_link.py` / `sepian_link_client.py` | Local WSS link server (port 8085) + client; carries visemes/status to the remote head. |
 | `emotion_classifier.py` / `emotion_engine.py` / `emotions.py` / `mood_controller.py` | Mood vectors updated per turn. |
 | `stt_utils.py`, `neural_vad.py` | Transcription + Silero VAD helpers. |
 | `PLAN.md`, `real_boy.md` | Referenced in code comments but **absent from the tree** — historical. |
@@ -65,7 +64,7 @@ config/memory files on disk.
 | `tests/` | Regression suites (see §4). |
 | `tools/` | UI automation helpers (`xclick.py`, `xtype.py`) — see §13. |
 | `docs/` | `notebook.md`, `supervisor_notebook.md`, `chat_log/`, `notebook_embeddings.npz`. |
-| `launch_logs/` | Runtime logs: `sepianai.log`, `sepianlink.log`, `bridge.log`, `https.log`. |
+| `launch_logs/` | Runtime logs: `sepianai.log`, `bridge.log`, `https.log`. |
 | `~/sepian_server_mount/config.json` | **APP config** (§6). Also audit logs + SelfDev snapshots. |
 | `~/sepian_server_mount/video_contacts.json` | Messenger contacts for the video-call picker. |
 | `~/sepian_server_mount/video_profile/` | Dedicated Chrome profile — Facebook login persists here. |
@@ -84,17 +83,10 @@ SelfDevPlugin snapshots (`~/sepian_server_mount/snapshots`) + audit logs.
 
 ```bash
 cd "/home/davel/Public/Clean Adam 0.91726"
-# 1) link server first (port 8085)
-setsid ./venv/bin/python -u sepian_link.py > launch_logs/sepianlink.log 2>&1 < /dev/null & disown
-sleep 3
-# 2) the app — XENON_URL must point at localhost
-setsid env XENON_URL=wss://127.0.0.1:8085 ./venv/bin/python -u sepianai.py \
+setsid ./venv/bin/python -u sepianai.py \
   > launch_logs/sepianai.log 2>&1 < /dev/null & disown
 ```
 
-- **`XENON_URL=wss://127.0.0.1:8085` is required at launch.** The default in
-  `sepian_config.py` is the dead old-node address `wss://10.0.0.137:8085`;
-  without the override you get endless non-fatal reconnect warnings.
 - **Exactly one instance.** Two processes on one mic double all audio and
   break every RMS-based invariant.
 - **Kill by pattern, never by `grep | kill`, and never include the literal
@@ -362,7 +354,7 @@ _send (4212)
   The bottom face is an item id (`_layer_base`) so it can be swapped.
 - **Desktop assets: `FireSepianHead/` (since 2026-10-23).** The set (18
   files as of 2026-10-25), all authored on **one 1380×752 canvas** (wide,
-  ≈1.835:1). This is the Tk/SepianLink head; the web app uses the portrait
+  ≈1.835:1). This is the Tk head; the web app uses the portrait
   `AdamBody/` set below when that folder exists:
   - `base.png` = full opaque frame; the viseme/blink files are transparent
     **full-head** overlays (33-40% opaque, bbox spans the canvas) that stack
@@ -871,8 +863,8 @@ _send (4212)
   `shrug/` (portrait web single-frame base), and `leftpoint/`,
   `centerpoint/`, `rightpoint/` (10 s held portrait base poses).
 - 40 ms loop `_animate_head` (3348) → `update_animation` (2381): `THINKING`
-  shows the neutral face; `SPEAKING` steps the viseme sequence and forwards
-  visemes over SepianLink; blink/gaze/expression expire on their own timers.
+  shows the neutral face; `SPEAKING` steps the viseme sequence;
+  blink/gaze/expression expire on their own timers.
 - **Tool-wait turn**: `begin_tool_wait` (2264, idempotent), `_turn_stage`
   (2280), `end_tool_wait` (2273) clears at final-reply / exception /
   `_interrupt` — deliberately **not** in `_on_speech_end`.
@@ -1124,9 +1116,8 @@ Errors found in previous documents (kept so they don't come back):
    from `llm_utils` at line 43 then redefined at line 828 — the local def wins.
    `_truncate_tool_result_content` exists in *both* modules with **different
    signatures**. Check which module you are in.
-8. **`sepian_config.py` still defaults `XENON_URL` to the dead node
-   `wss://10.0.0.137:8085`** and `EVA_HOST` to `10.0.0.131` — those machines
-   are gone. Always launch with `XENON_URL=wss://127.0.0.1:8085` (§3).
+8. **`sepian_config.py` defaults `EVA_HOST` to `10.0.0.131`** — that machine
+   is gone. Set `EVA_HOST` if a peer is configured.
 9. Sibling copies of this file are stale duplicates of the old document.
 
 ---
@@ -1215,7 +1206,7 @@ Errors found in previous documents (kept so they don't come back):
 |---|---|---|
 | `TTSManager` | 1308 | `add_speaking_listener` 1329 · `_select_backend` 1338 · `speak` 1349 · `stop` 1377/1469 · `_ensure_worker` 1391 · `_worker` 1397 · `_generate_audio` 1416 · `_get_play_cmd` 1438 · `_speak_sync` 1449 · `_play_subprocess` 1472 · `_generate_mp3` 1492 · **`_generate_wav_espeak` 1513** · `_generate_wav_pico` 1525 · `_mp3_to_wav` 1536 |
 | `VoiceManager` | 1545 | modes 1552-1554 · `set_mode` 1592 · `_call` 1598 · **`on_tts_event` 1604** (TTS end → `ACTIVE_LISTEN`) · `initialize_hardware` 1623 · `start` 1676 · `_read_audio` 1711 · `_contains_wake` 1759 · `_transcribe_frames` 1810 · `_record_one_command` 1845 · **`_run` 1918** (mode dispatch) · `_wait_for_frames` 2003 |
-| `VisualHead` | 2012 | `start_link_client` 2195 · `set_state` 2256 · `begin_tool_wait` 2264 · `end_tool_wait` 2273 · `_turn_stage` 2280 · `set_gaze` 2295 · `set_expression` 2301 · `start_lip_sync` 2318 · `_get_current_viseme` 2346 · **`update_animation` 2381** |
+| `VisualHead` | 2012 | `set_state` 2256 · `begin_tool_wait` 2264 · `end_tool_wait` 2273 · `_turn_stage` 2280 · `set_gaze` 2295 · `set_expression` 2301 · `start_lip_sync` 2318 · `_get_current_viseme` 2346 · **`update_animation` 2381** |
 | `SepianApp` | 2474 | see below |
 | CLI `__main__` | 6824 | `_cli_load_config` 6750 · `_cli_reindex` 6766 · `_cli_recall` 6786 |
 
@@ -1277,8 +1268,7 @@ Errors found in previous documents (kept so they don't come back):
 **Cross-node / links** — `_eva_approval_bridge` 2790 ·
 `_handle_show_approval_modal` 2814 · `_handle_execute_approval` 2819 ·
 `_handle_sul_message` 2826 · `_handle_remote_event` 2854 ·
-`_handle_ai_audit` 2868 · `_on_tts_audio_event` 2903 ·
-**`_handle_xenon_message` 2916**
+`_handle_ai_audit` 2868 · `_on_tts_audio_event` 2903
 
 ### `sepianai.py` — module functions & constants
 
@@ -1295,7 +1285,7 @@ Functions — `_safe_enumerate_microphones` 57 · `_silence_stderr` 208 ·
 `list_input_devices` 1234 · `get_audio_duration` 1251 ·
 **`text_to_viseme_sequence` 1285**
 
-Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
+Constants — `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 `SR_AVAILABLE` 151 · `WHISPER_AVAILABLE` 152 · `PYGAME_AVAILABLE` 153 ·
 **`EDGE_TTS_AVAILABLE` 154 and 200 (disabled)** · `REQUESTS_AVAILABLE` 155 ·
 `CONFIG_DIR` 216 · `CONFIG_FILE` 217 · `CHAT_HISTORY_FILE` 218 ·
@@ -1311,7 +1301,6 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
   `build_prompt_extras` 2671 · `safe_write` 2814 (dead code)
 - `plugin_manager.py` (250 lines): `PluginManager` 22 · `register` 31 ·
   `load_from_directory` 51 · `execute_command` 109 · `load_config` 221
-- `sepian_link.py` (246 lines): local WSS link server, port 8085
 - `llm_utils.py` (288 lines), `sepian_utils.py`, `stt_utils.py`, `neural_vad.py`
 
 ### `plugins/` — class index (file → class, line)
@@ -1336,8 +1325,6 @@ Constants — `XENON_URL` 108 · `BASE_DIR` 148 · `PIL_AVAILABLE` 150 ·
 | `map_plugin.py` | `MapPlugin` | 7 | `show hide` |
 | `pacman_plugin.py` | `PacmanPlugin` | 3 | — |
 | `responsibilities_plugin.py` | `ResponsibilitiesPlugin` | 76 | `open status add remind done wait` |
-| `satellite_audio_plugin.py` | `SatelliteAudioPlugin` | 12 | — |
-| `satellite_plugin.py` | `SatellitePlugin` | 20 | `open launch show` |
 | `section_reader_plugin.py` | `SectionReaderPlugin` | 156 | `read_section read_page head tail count_lines` |
 | `self_dev_plugin.py` | `SelfDevPlugin` | 45 | `list_files read_file search_code propose_edit write_file list_pending approve_edit reject_edit apply_pending list_tests run_test snapshot_create snapshot_list snapshot_restore` |
 | `tictactoe_plugin.py` | `TicTacToePlugin` | 364 | — |
@@ -1475,8 +1462,7 @@ tail -50 launch_logs/sepianai.log                    # most recent activity
 grep -a "\[Plugin\] Loaded" launch_logs/sepianai.log # what actually registered
 grep -a -iE "could not load|failed|error|exception" launch_logs/sepianai.log | tail -30
 ```
-Always `grep -a` (the log is binary-flagged). `sepianlink.log` for the link
-server; a dead link is *not* an app crash.
+Always `grep -a` (the log is binary-flagged).
 
 ### 13b. Log tag → subsystem
 
@@ -1495,7 +1481,7 @@ server; a dead link is *not* an app crash.
 | `[FullscreenHead]` | fullscreen enter/exit + toolbar restore | the plugin |
 | `[Plugin] Loaded:` | authoritative plugin registration list | `plugin_manager` |
 | `[SHELL APPROVAL REQUIRED]` | approval gate firing | `_shell_approval_request` 5514 |
-| `[SUL]` / `[Satellite]` / `[Eva-Brain]` | cross-node bridge | SUL/relay code |
+| `[SUL]` / `[Eva-Brain]` | cross-node bridge | SUL/relay code |
 | `[reindex]` / `[recall]` | CLI embedding modes | `_cli_reindex` 6766 |
 
 ### 13c. Symptom → likely location
@@ -1507,7 +1493,6 @@ server; a dead link is *not* an app crash.
 | **Button/toolbar disappeared after a state change** | Root-level pack order vs `main_pane` (§10.1). Verify with `winfo_height()` vs `winfo_reqheight()`. |
 | **No sound from speakers** | Not the mixer — check sink/port/loopback: `pactl info \| grep 'Default Sink'`, `pactl list sinks \| grep -E 'Mute\|Active Port'`, `amixer -c 3 contents`. Codec `Loopback Mixing` enabled was the culprit once. TTS path: `espeak-ng` present? (`shutil.which`). |
 | **edge-tts / 403** | Expected — it's deliberately disabled (§6). Don't re-enable. |
-| **Voice dead, endless reconnects** | `XENON_URL` default points at the dead node — launch with `XENON_URL=wss://127.0.0.1:8085` (§3). Check `sepianlink.log`. |
 | **`Voice auto-start failed: Microphone ready …`** | False alarm, it succeeded (§9). |
 | **`loop mode=ACTIVE_LISTEN` forever** | Normal after TTS ends (§5.3), not a bug. |
 | **Push-to-talk bind fails (`'SepianApp' object has no attribute 'root'`)** | Known non-fatal at startup; the Ctrl+Space binding still installs via the other path. |

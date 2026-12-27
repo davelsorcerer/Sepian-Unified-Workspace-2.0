@@ -24,7 +24,9 @@ class HomoBrowserPageTest(unittest.IsolatedAsyncioTestCase):
     async def test_page_requires_the_sepian_token(self):
         response = await self.client.get("/homo")
         self.assertEqual(response.status, 401)
-        self.assertIn("Access token", await response.text())
+        data = await response.json()
+        self.assertFalse(data["ok"])
+        self.assertTrue(data.get("needs_password"))
 
     async def test_page_accepts_the_query_token_and_sets_the_cookie(self):
         response = await self.client.get("/homo?t=homo-test-token")
@@ -44,8 +46,10 @@ class HomoBrowserPageTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_page_rejects_a_bad_query_token(self):
         response = await self.client.get("/homo?t=wrong")
-        self.assertEqual(response.status, 403)
-        self.assertIn("did not match", await response.text())
+        self.assertEqual(response.status, 401)
+        data = await response.json()
+        self.assertFalse(data["ok"])
+        self.assertTrue(data.get("needs_password"))
 
     async def test_homo_assets_are_served(self):
         for path in ("/static/homo.js?v=7", "/static/homo.css?v=2",

@@ -7,8 +7,23 @@ import subprocess
 import sys
 
 import os
+import socket
 ADAM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = f"{ADAM}/venv/bin/python"
+KEY = os.path.expanduser("~/.ssh/id_ed25519_eva")
+
+
+def _can_connect(host, port, timeout=2.0):
+    try:
+        with socket.create_connection((host, port), timeout):
+            return True
+    except OSError:
+        return False
+
+
+if not os.path.exists(KEY) or not _can_connect("10.0.0.131", 22):
+    print("SKIP: needs the Eva SSH key and a reachable host at 10.0.0.131")
+    sys.exit(0)
 
 client = r'''
 import sys, time

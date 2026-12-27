@@ -26,7 +26,7 @@ sepian_tts.py          visemes, TTSManager (edge/espeak), VoiceManager
 sepian_head.py         VisualHead — face art, gaze, moods, folder animations
 sepian_cli.py          --reindex / --recall
 
-sepian_app_core.py     AppCore     construction, Eva/SUL/peer/Xenon bridges,
+sepian_app_core.py     AppCore     construction, Eva/SUL/peer bridges,
                                    config + chat history, display/status
 sepian_app_ui.py       AppUI       Tk panes, theme, setup wizard, settings,
                                    file attachments
@@ -1161,25 +1161,21 @@ for t in tests/test_*.py; do PYTHONPATH=. ./venv/bin/python "$t"; done
 `PYTHONPATH=.` lets every test file import the modules in the repo root.
 
 Some tests need hardware, models, network or private state a fresh clone does
-not have. On a fresh clone these fail the same way as on the development
-machine:
+not have. They print `SKIP` and exit 0 when the prerequisite is missing:
 
-- hardware, network or local servers: `test_sat_audio`, `test_audit_e2e`,
-  `test_audit_malicious` (time out), `test_live_relay`, `test_live_relay2`,
-  `test_reverse`, `test_forward` (SSH to the second machine)
-- local config and model state not shipped: `test_video_call` (reads the
-  private `plugin_config.json` and `config.json`)
-- audio thresholds: `test_nlms_bug` (2 checks), `test_aec_residual` (1 check)
-- stale expectations from earlier versions: `test_head_turn` (2 checks),
-  `test_full_loop`, `test_app_launcher_plugin`, `test_beat_lights_plugin`,
-  `test_image_generation_plugin`, `test_dream_journal_plugin`,
-  `test_homo_desktop`, and the sign-in page checks in `test_file_roller`,
-  `test_blink_page`, `test_homo_browser_page`, `test_homo_coder_page`,
-  `test_homo_memory`, `test_homo_tunes_page`, `test_homo_vision_page`,
-  `test_wyze_page`
+- SSH, network or local servers: `test_audit_e2e`, `test_audit_malicious`,
+  `test_live_relay`, `test_live_relay2`, `test_reverse`, `test_forward`,
+  `test_full_loop`
+- local config: `test_video_call` skips its checks that read the private
+  `plugin_config.json`
+- private chat log: `test_expression_tts`
+- missing display tool: `test_homo_desktop` skips when `Xephyr` is not
+  installed
 
-`test_expression_tts` skips its production-chat-log checks when the private
-chat log is not present.
+A few tests are timing-sensitive on a busy machine (`test_sul`,
+`test_homo_download`), and `test_supervisor` reads the live
+`docs/supervisor_feedback.jsonl` if it exists. Run the suite from a fresh
+clone when checking a release.
 
 ## Embeddings
 

@@ -115,21 +115,23 @@ class WyzePageTest(unittest.IsolatedAsyncioTestCase):
     async def test_page_requires_the_sepian_token(self):
         response = await self.client.get("/wyze")
         self.assertEqual(response.status, 401)
-        self.assertIn("Access token", await response.text())
+        data = await response.json()
+        self.assertFalse(data["ok"])
+        self.assertTrue(data.get("needs_password"))
 
     async def test_page_is_served_with_its_assets(self):
         response = await self.client.get(f"/wyze?t={TOKEN}")
         self.assertEqual(response.status, 200)
         text = await response.text()
         self.assertIn("<title>Wyze Cameras</title>", text)
-        self.assertIn("/static/wyze.js?v=4", text)
-        self.assertIn("/static/wyze.css?v=2", text)
+        self.assertIn("/static/wyze.js?v=5", text)
+        self.assertIn("/static/wyze.css?v=3", text)
         self.assertIn('id="wyze-api-key"', text)
         self.assertIn("launchbar.js", text)
         self.assertEqual(response.headers["Cache-Control"], "no-cache")
 
     async def test_assets_are_served(self):
-        for path in ("/static/wyze.js?v=4", "/static/wyze.css?v=2",
+        for path in ("/static/wyze.js?v=5", "/static/wyze.css?v=3",
                      "/static/wyze-mark.svg"):
             response = await self.client.get(path)
             self.assertEqual(response.status, 200, path)

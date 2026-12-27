@@ -10,7 +10,6 @@ CERT_DIR="${WORKDIR}/certs"
 CERT_FILE="${CERT_DIR}/cert.pem"
 KEY_FILE="${CERT_DIR}/key.pem"
 LOGDIR="${WORKDIR}/launch_logs"
-SEPIANLINK_LOG="${LOGDIR}/eva_link.log"
 SEPIANAI_LOG="${LOGDIR}/eva_ai.log"
 
 VENV_PY="${WORKDIR}/venv/bin/python"
@@ -34,12 +33,6 @@ if [[ ! -f "${CERT_FILE}" || ! -f "${KEY_FILE}" ]]; then
         -subj "/C=US/ST=State/L=City/O=MyOrg/OU=Dev/CN=eva-node"
 fi
 
-info "Launching Eva Link server on port 8085..."
-nohup "${PY}" sepian_link.py >"${SEPIANLINK_LOG}" 2>&1 &
-SEPIANLINK_PID=$!
-
-sleep 3
-
 info "Launching Eva AI (sepianai.py)..."
 nohup "${PY}" sepianai.py >"${SEPIANAI_LOG}" 2>&1 &
 SEPIANAI_PID=$!
@@ -49,10 +42,8 @@ cat <<BANNER
 =============================================================
 💖  EVA NODE is up and running
 -------------------------------------------------------------
-🔗  EvaLink (WSS)    → ${XENON_URL:-wss://127.0.0.1:8085}
 🤖  Eva App          → GUI window opened
 🗒️  Logs:
-   EvaLink → ${SEPIANLINK_LOG}
    EvaAI   → ${SEPIANAI_LOG}
 =============================================================
 BANNER
@@ -60,7 +51,6 @@ BANNER
 cleanup() {
     info "Shutting down Eva services..."
     [[ -n "${SEPIANAI_PID-}" ]] && kill "${SEPIANAI_PID}" 2>/dev/null
-    [[ -n "${SEPIANLINK_PID-}" ]] && kill "${SEPIANLINK_PID}" 2>/dev/null
 }
 trap cleanup INT TERM
 

@@ -1,5 +1,5 @@
-"""SepianApp mixin: construction, external bridges (Eva/SUL/peer/
-Xenon), config and chat-history persistence, and the shared
+"""SepianApp mixin: construction, external bridges (Eva/SUL/peer),
+config and chat-history persistence, and the shared
 display/status output every other mixin writes through.
 """
 
@@ -21,7 +21,7 @@ from mood_controller import MoodController
 from sepian_bus import SepianBus
 from sepian_defaults import DEFAULT_CONFIG
 from sepian_env import (    CHAT_HISTORY_FILE, CONFIG_FILE, MEMORY_AVAILABLE, MemoryPlugin,
-    PLUGIN_MANAGER_AVAILABLE, PluginManager, XENON_URL, append_chat_log,
+    PLUGIN_MANAGER_AVAILABLE, PluginManager, append_chat_log,
     migrate_legacy_history, startup_prune_logs,
 )
 from sepian_llm import list_models, non_streaming_request
@@ -31,8 +31,8 @@ from sepian_text import (    _strip_tool_calls_from_messages, _truncate_tool_res
 from sepian_tts import TTSManager, VoiceManager
 
 class AppCore:
-    """SepianApp mixin: construction, external bridges (Eva/SUL/peer/
-    Xenon), config and chat-history persistence, and the shared
+    """SepianApp mixin: construction, external bridges (Eva/SUL/peer),
+    config and chat-history persistence, and the shared
     display/status output every other mixin writes through.
     """
     def __init__(self, master):
@@ -261,7 +261,6 @@ class AppCore:
                 ("plugins.manager_plugin", "ManagerPlugin"),
                 ("plugins.self_dev_plugin", "SelfDevPlugin"),
                 ("plugins.approved_shell_plugin", "ApprovedShellPlugin"),
-                ("plugins.satellite_audio_plugin", "SatelliteAudioPlugin"),
             ]:
                 try:
                     mod = __import__(module_path, fromlist=[class_name])
@@ -416,11 +415,6 @@ class AppCore:
         self.tts.set_mood_provider(self.emotion_engine.get_current_state)
         print(f"[TTS] Mood prosody: {'on' if self.tts.mood_prosody else 'off'}", flush=True)
         self.tts.add_speaking_listener(self._on_tts_audio_event)
-        # Xenon audio streaming (multi-device lip-sync + audio)
-        from xenon_sender_audio import create_xenon_audio_sender
-        self.xenon_audio_sender = create_xenon_audio_sender(self.tts, XENON_URL)
-        self.xenon_audio_sender.set_message_handler(self._handle_xenon_message)
-        self.xenon_audio_sender.set_message_handler(self._handle_xenon_message)
         self.voice = None
         # Local microphone input is enabled by default. Set
         # SEPIAN_DISABLE_VOICE=1 for environments that must not access audio.
@@ -489,8 +483,6 @@ class AppCore:
         self._after(300, self._check_connectivity_and_setup)
         self._after(1200, self._validate_model)
         self._after(1500, self._prewarm_model)
-        # Start the SepianLinkClient connection after mainloop is running
-        self._after(2000, lambda: self.head.start_link_client(self._handle_xenon_message))
         # Tk-liveness instrumentation. Every reply to a spoken word
         # reaches the speaker ONLY through this main loop: the LLM puts
         # `_speak_reply` on _ui_queue and _pump_ui runs it. If the pump
@@ -743,16 +735,6 @@ class AppCore:
                 self.head.stop_lip_sync()
             except Exception as e:
                 print(f"[DEBUG] Lip sync stop error: {e}", flush=True)
-
-    def _handle_xenon_message(self, msg):
-        msg_type = msg.get("type")
-        if msg_type == "satellite_query":
-            text = msg.get("text", "")
-            sender_id = msg.get("senderId")
-            # Log to console or chat? We'll log to debug.
-            print(f"[Satellite] Received query from {sender_id}: {'{text}'}", flush=True)
-            # Process as if user typed the command
-            self._after(0, self._on_command, text)
 
     def _prewarm_model(self):
         if not self.cfg.get("preload_on_start", True):

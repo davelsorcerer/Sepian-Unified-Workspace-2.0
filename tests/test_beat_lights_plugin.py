@@ -76,7 +76,8 @@ print("Plugin")
 
 plugin = HomoBeatLightsPlugin()
 check(plugin.name == "HomoBeatLightsPlugin", "plugin name")
-check(plugin.get_commands() == ["start", "stop", "status", "pulse", "set_mode"],
+check(plugin.get_commands() == ["start", "stop", "status", "pulse", "set_mode",
+                                "sample"],
       "command surface", plugin.get_commands())
 check(plugin._rgb("#ff0000") == (255, 0, 0), "hex palette entry parses")
 check(plugin._rgb("red") == (255, 0, 0), "named palette entry parses")

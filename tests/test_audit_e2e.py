@@ -10,8 +10,22 @@ import sys
 import time
 
 import os
+import socket
 ADAM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = f"{ADAM}/venv/bin/python"
+
+
+def _can_connect(host, port, timeout=2.0):
+    try:
+        with socket.create_connection((host, port), timeout):
+            return True
+    except OSError:
+        return False
+
+
+if not _can_connect("10.0.0.131", 9999):
+    print("SKIP: Eva's relay is not reachable at 10.0.0.131:9999")
+    sys.exit(0)
 
 client = r'''
 import sys, time, json

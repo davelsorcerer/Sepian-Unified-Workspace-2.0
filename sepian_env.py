@@ -27,11 +27,6 @@ _alsa_silenced = sepian_utils.install_alsa_silencer()
 if _alsa_silenced:
     print("[Sepian] ALSA error handler installed")
 
-sepian_utils.ensure_local_xenon()
-
-# Alias config for backward compatibility if needed
-XENON_URL = sepian_config.XENON_URL
-
 try:
     from neural_vad import NeuralVAD
     NEURAL_VAD_AVAILABLE = True

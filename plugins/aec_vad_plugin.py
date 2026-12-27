@@ -202,11 +202,6 @@ class LockFreeRingBuffer:
 
 
 class AecVadPlugin(SepianPlugin):
-    _network_audio_queue = queue.Queue()
-    @classmethod
-    def push_network_audio(cls, data: np.ndarray):
-        """Allows external relays to push audio frames into the AEC pipeline."""
-        cls._network_audio_queue.put(data)
     """Sepian plugin for AEC + VAD full-duplex support."""
     
     def __init__(self):

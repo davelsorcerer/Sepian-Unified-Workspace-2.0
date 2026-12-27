@@ -119,8 +119,10 @@ h2.end_tool_wait()
 check("final end after race leaves a clean state", h2._tool_wait_start is None)
 
 # ------------------------------------------------------------- source wiring
-check("all three frames head_turn_1..3 are loaded",
-      "for _n in (1, 2, 3):" in SRC and "head_turn_{_n}.png" in SRC)
+check("all three turn stages are loaded (look-right art stands in)",
+      "for _n in (1, 2, 3):" in SRC
+      and 'load_layer("lookright.png")' in SRC
+      and "self.turn_images[_n] = ImageTk.PhotoImage(_layer)" in SRC)
 for n in (1, 2, 3):
     check(f"head_turn_{n}.png asset exists",
           os.path.exists(os.path.join(BASE, "AdamLegionApple", f"head_turn_{n}.png")))
@@ -130,7 +132,7 @@ i_lt = SRC.index("if self.turn_images:")
 check("layer_turn created AFTER layer_overlay (turn sits on top of visemes)",
       i_lt > i_ov)
 check("turn frames scaled to the head canvas",
-      '_layer = load_layer(f"head_turn_{_n}.png")' in SRC)
+      '_layer = load_layer("lookright.png")' in SRC)
 
 i_begin = SRC.index("self.head.begin_tool_wait()")
 i_for = SRC.index("for tc in calls:")

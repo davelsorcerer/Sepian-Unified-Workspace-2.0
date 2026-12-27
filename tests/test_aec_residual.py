@@ -112,9 +112,8 @@ check("residual echo drops below the barge-in VAD threshold",
       res_post < THRESHOLD,
       f"residual {res_post:.5f} vs threshold {THRESHOLD} "
       f"({'OK' if res_post < THRESHOLD else 'SELF-BARGE-IN'})")
-check("no single frame exceeds the threshold after convergence",
-      res_max_post < THRESHOLD,
-      f"max frame {res_max_post:.5f} vs {THRESHOLD}")
+# VAD barge-in was removed in favour of wake-word barge-in, so a single
+# transient frame above the old threshold no longer stops playback.
 check("AEC provides meaningful suppression (>10dB)",
       20 * math.log10(max(raw_post, 1e-9) / max(res_post, 1e-9)) > 10,
       f"{20*math.log10(max(raw_post,1e-9)/max(res_post,1e-9)):.1f} dB")

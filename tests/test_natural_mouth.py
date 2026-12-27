@@ -154,7 +154,7 @@ check(wh._current_viseme(time.time() + 0.05) is not None,
 check(wh._current_viseme(time.time() + 5.0) is None,
       "WebHead rests closed after the clip ends")
 check("return seq[-1][0]" not in web_src.split("def _current_viseme")[1]
-      .split("def start_link_client")[0],
+      .split("def update_animation")[0],
       "WebHead no longer freezes on the last shape")
 
 sent.clear()

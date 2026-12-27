@@ -8,6 +8,7 @@ second is the important half — a relay that always answers is just noise.
 """
 import json
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -15,6 +16,19 @@ import time
 ADAM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PY = f"{ADAM}/venv/bin/python"
 KEY = os.path.expanduser("~/.ssh/id_ed25519_eva")
+
+
+def _can_connect(host, port, timeout=2.0):
+    try:
+        with socket.create_connection((host, port), timeout):
+            return True
+    except OSError:
+        return False
+
+
+if not os.path.exists(KEY) or not _can_connect("10.0.0.131", 9999):
+    print("SKIP: needs the Eva SSH key and a reachable relay at 10.0.0.131")
+    sys.exit(0)
 
 client = r'''
 import sys, time, json

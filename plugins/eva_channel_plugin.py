@@ -604,7 +604,7 @@ class EvaChannelPlugin(SepianPlugin):
 
         This is the feedback loop. Without it the listener only notifies,
         and every exchange needs David to prompt Adam in the chat. The
-        turn is requested the same way a satellite query is: appended to
+        turn is requested the same way a spoken query is: appended to
         the conversation and handed to the LLM on the Tk thread.
 
         Adam's own replies are signed 'Sender: Adam' and are filtered out

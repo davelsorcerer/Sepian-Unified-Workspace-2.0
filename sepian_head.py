@@ -3,15 +3,13 @@ VisualHead canvas widget (base face, gaze, moods, folder
 animations, chair tool-wait sequence).
 """
 
-import asyncio
 import os
 import random
 import re
 import threading
 import time
 
-from sepian_env import BASE_DIR, Image, ImageTk, PIL_AVAILABLE, XENON_URL
-from sepian_link_client import SepianLinkClient
+from sepian_env import BASE_DIR, Image, ImageTk, PIL_AVAILABLE
 from sepian_tts import text_to_viseme_sequence
 
 def _natural_key(name):
@@ -41,15 +39,6 @@ def _anim_key(name):
 
 class VisualHead:
     def __init__(self, canvas, cfg=None):
-        self.link_client = SepianLinkClient(XENON_URL)
-        self.xenon_sender = self.link_client
-        self._link_connected = False
-        self._link_connect_thread = None
-        # Set on shutdown so the reconnect supervisor exits instead of
-        # reconnecting forever during teardown.
-        self._link_stop = False
-        # Defer connection until start_link_client() is called (after mainloop starts)
-        self.last_xenon_viseme = None
         self.canvas = canvas
         self.state = "IDLE"
         self.gaze = "center"
@@ -390,67 +379,6 @@ class VisualHead:
         except Exception as e:
             print(f"Head init: {e}")
 
-
-    def start_link_client(self, message_handler=None):
-        """Start the SepianLinkClient connection in a background thread.
-
-        The connection is supervised: if the link drops (SepianLink
-        restarts, the network blips, the app is restarted under a stale
-        socket) this reconnects on a backoff instead of staying
-        permanently deaf. Without the retry, every satellite query is
-        silently dropped by SepianLink as "no controller connected" and
-        the node just stops responding to voice with no error anywhere.
-        """
-        if self._link_connected or self._link_connect_thread is not None:
-            return
-        if message_handler:
-            self.link_client.set_message_handler(message_handler)
-        self._link_stop = False
-
-        def run_loop():
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            backoff = 2.0
-            try:
-                while not self._link_stop:
-                    try:
-                        ok = loop.run_until_complete(
-                            self.link_client.connect())
-                    except Exception as e:
-                        ok = False
-                        print(f"[VisualHead] SepianLinkClient error: {e}",
-                              flush=True)
-
-                    if ok and self.link_client.is_running:
-                        self._link_connected = True
-                        backoff = 2.0
-                        print("[VisualHead] SepianLinkClient connected",
-                              flush=True)
-                        # Park the loop until _listen() ends, which happens
-                        # when the socket dies.
-                        loop.run_until_complete(
-                            self.link_client.wait_disconnected())
-                        self._link_connected = False
-                        if self._link_stop:
-                            break
-                        print("[VisualHead] SepianLink dropped; "
-                              f"reconnecting in {backoff:.0f}s", flush=True)
-                    else:
-                        self._link_connected = False
-                        if self._link_stop:
-                            break
-                        print(f"[VisualHead] SepianLink connect failed; "
-                              f"retrying in {backoff:.0f}s", flush=True)
-
-                    time.sleep(backoff)
-                    backoff = min(backoff * 2, 30.0)
-            finally:
-                self._link_connected = False
-                loop.close()
-
-        self._link_connect_thread = threading.Thread(target=run_loop,
-                                                    daemon=True)
-        self._link_connect_thread.start()
 
     def set_state(self, state):
         with self._state_lock:
@@ -919,16 +847,6 @@ class VisualHead:
             viseme_name = self._get_current_viseme()
             if viseme_name:
                 if viseme_name in self.images: current = self.images.get(viseme_name)
-                # Send viseme to remote head via SepianLink
-                if hasattr(self, 'link_client') and self.link_client:
-                    try:
-                        # Use threadsafe call since update_animation is sync
-                        asyncio.run_coroutine_threadsafe(
-                            self.link_client.send({"type": "viseme", "id": viseme_name}),
-                            self.link_client_loop
-                        )
-                    except Exception:
-                        pass
         try:
             # Expression layer overrides gaze when active
             if self.layer_expression is not None:
