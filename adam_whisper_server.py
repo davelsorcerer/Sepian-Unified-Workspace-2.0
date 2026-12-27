@@ -26,6 +26,13 @@ Design notes
   * A missing model, an out-of-memory load, or a decode error answers with
     ok:false and an error string; the caller falls back to its local model
     rather than losing the turn.
+  * The GPU is preferred for every clip. The card is shared with Ollama
+    and the image server, so a load first checks free VRAM. A clip that
+    cannot run on the GPU falls back to the CPU, but the server does not
+    stay there: it retries the GPU on a later clip. A CUDA out-of-memory
+    leaves CTranslate2's context unusable (later calls fail with "invalid
+    device ordinal"), so after one the server exits under systemd to get a
+    fresh context instead of serving the CPU for the rest of its life.
 """
 
 import argparse
@@ -53,6 +60,12 @@ TOKEN = ""
 UNLOAD_AFTER = 0.0
 LEASE = None            # image jobs own the card; transcribe waits
 WAIT_FOR_IMAGE = 20.0   # then answers 503 so the caller can use its own CPU
+CUDA_BROKEN = False     # a CUDA error leaves the CT2 context unusable
+RESTART_PENDING = False # systemd restarts us after the current reply
+GPU_RETRY_AT = 0.0      # do not retry the GPU before this time
+GPU_MIN_FREE_MIB = 600  # small.en int8 takes ~360 MiB; leave headroom
+GPU_RETRY_DELAY = 20.0  # seconds between GPU attempts after a CPU fallback
+WAIT_FOR_VRAM = 5.0     # seconds to wait for free VRAM before using the CPU
 
 
 def _free_vram():
@@ -69,9 +82,61 @@ def _free_vram():
         return None, None
 
 
-def _load_model(name):
+def _free_mib():
+    """Free VRAM in MiB, or None when there is no NVIDIA card to ask."""
+    used, total = _free_vram()
+    if used is None or total is None:
+        return None
+    return total - used
+
+
+def _gpu_room(wait=0.0):
+    """True when CUDA is healthy and the card has room for Whisper.
+
+    Whisper only needs a few hundred MiB, but Ollama and the image server
+    share this card and can briefly take the last free block. Waiting a
+    little lets a model swap or a cleanup finish instead of dropping the
+    clip to the slow CPU.
+    """
+    deadline = time.time() + max(0.0, wait)
+    while True:
+        if CUDA_BROKEN:
+            return False
+        free = _free_mib()
+        if free is None or free >= GPU_MIN_FREE_MIB:
+            return True
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
+def _is_cuda_poisoned(exc):
+    """Errors that leave CTranslate2's CUDA context unusable in this process.
+
+    After an out-of-memory or an invalid-device error every later CUDA call
+    in the same process fails with "invalid device ordinal". Only a fresh
+    process gets a healthy context back.
+    """
+    detail = str(exc).lower()
+    return any(word in detail for word in
+               ("out of memory", "invalid device", "invalid resource handle"))
+
+
+def _mark_cuda_broken_locked():
+    """Stop using the GPU in this process; restart via systemd if we can.
+
+    LOCK is held. A manual run (no systemd) keeps serving on the CPU
+    instead of exiting.
+    """
+    global CUDA_BROKEN, RESTART_PENDING
+    CUDA_BROKEN = True
+    if os.environ.get("INVOCATION_ID"):
+        RESTART_PENDING = True
+
+
+def _load_model(name, force_cpu=False):
     """Load faster-whisper, preferring the GPU and never failing hard."""
-    global MODEL, MODEL_NAME, DEVICE, COMPUTE
+    global MODEL, MODEL_NAME, DEVICE, COMPUTE, GPU_RETRY_AT
     if MODEL is not None:
         return MODEL
     # Importing torch first puts its bundled CUDA 12 libraries (libcublas,
@@ -82,7 +147,13 @@ def _load_model(name):
     except Exception:
         pass
     from faster_whisper import WhisperModel
-    attempts = [("cuda", "int8"), ("cpu", "int8")]
+    use_gpu = not force_cpu and _gpu_room(WAIT_FOR_VRAM)
+    if not force_cpu and not use_gpu and not CUDA_BROKEN:
+        GPU_RETRY_AT = time.time() + GPU_RETRY_DELAY
+        print("[whisper] only {} MiB VRAM free; loading on CPU for now".format(
+            _free_mib()), flush=True)
+    attempts = [("cuda", "int8"), ("cpu", "int8")] if use_gpu else [
+        ("cpu", "int8")]
     last = None
     for device, compute in attempts:
         try:
@@ -93,7 +164,27 @@ def _load_model(name):
         except Exception as exc:
             last = exc
             print(f"[whisper] load {name} on {device} failed: {exc}", flush=True)
+            if device != "cpu" and _is_cuda_poisoned(exc):
+                _mark_cuda_broken_locked()
     raise last or RuntimeError("whisper could not be loaded")
+
+
+def _drop_model_locked():
+    """Unload the model and release its GPU memory (LOCK is held)."""
+    global MODEL, DEVICE, COMPUTE
+    MODEL = None
+    DEVICE = ""
+    COMPUTE = ""
+    try:
+        import gc
+        gc.collect()
+    except Exception:
+        pass
+    try:
+        import torch
+        torch.cuda.empty_cache()
+    except Exception:
+        pass
 
 
 def _fallback_model():
@@ -113,13 +204,9 @@ def _unload_idle():
         time.sleep(10)
         if MODEL is not None and time.time() - LAST_USE["at"] > UNLOAD_AFTER:
             with LOCK:
-                globals()["MODEL"] = None
-            try:
-                import torch
-                torch.cuda.empty_cache()
-            except Exception:
-                pass
-            print("[whisper] idle, model unloaded", flush=True)
+                if MODEL is not None and time.time() - LAST_USE["at"] > UNLOAD_AFTER:
+                    _drop_model_locked()
+                    print("[whisper] idle, model unloaded", flush=True)
 
 
 def _read_wav(raw):
@@ -148,19 +235,56 @@ def _read_wav(raw):
     return np.ascontiguousarray(samples), frames / float(rate or 16000)
 
 
+def _run_transcribe(model, samples):
+    segments, info = model.transcribe(
+        samples,
+        language="en",
+        beam_size=5,
+        condition_on_previous_text=False,
+        # Skip noise-only clips (a fan, a chair, a door) so Whisper does not
+        # invent text such as "Thanks for watching!" for them.
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 150},
+    )
+    return " ".join(seg.text.strip() for seg in segments).strip()
+
+
 def _transcribe(raw):
     samples, seconds = _read_wav(raw)
     with LOCK:
         model = _fallback_model()
+        # A previous clip fell back to the CPU. Move back to the GPU as soon
+        # as the card has room again and the CUDA context is still healthy.
+        if (DEVICE == "cpu" and not CUDA_BROKEN
+                and time.time() >= GPU_RETRY_AT
+                and _gpu_room(WAIT_FOR_VRAM)):
+            name = MODEL_NAME or "small.en"
+            _drop_model_locked()
+            model = _load_model(name)
         LAST_USE["at"] = time.time()
-        segments, info = model.transcribe(
-            samples,
-            language="en",
-            beam_size=5,
-            condition_on_previous_text=False,
-            vad_filter=False,
-        )
-        text = " ".join(seg.text.strip() for seg in segments).strip()
+        try:
+            text = _run_transcribe(model, samples)
+        except Exception as exc:
+            detail = str(exc).lower()
+            # The card is shared with Ollama and image generation. When
+            # another process takes the VRAM, CUDA answers "out of memory"
+            # and every clip on this context fails. Do this clip on the CPU
+            # instead, so the phone still gets its transcript, and let
+            # systemd restart us so the next clip gets a fresh CUDA context.
+            gpu_problem = DEVICE != "cpu" and any(
+                word in detail for word in
+                ("cuda", "out of memory", "device", "cudnn", "cublas"))
+            if not gpu_problem:
+                raise
+            print(f"[whisper] transcribe on {DEVICE or 'cuda'} failed: "
+                  f"{exc}; retrying on CPU", flush=True)
+            name = MODEL_NAME or "small.en"
+            _drop_model_locked()
+            if _is_cuda_poisoned(exc):
+                _mark_cuda_broken_locked()
+            model = _load_model(name, force_cpu=True)
+            LAST_USE["at"] = time.time()
+            text = _run_transcribe(model, samples)
     return {
         "ok": True,
         "text": text,
@@ -168,6 +292,14 @@ def _transcribe(raw):
         "device": DEVICE,
         "seconds": round(seconds, 2) if seconds else None,
     }
+
+
+def _restart_soon(delay=0.5):
+    """Exit after the reply is flushed so systemd starts a fresh process."""
+    def _exit():
+        print("[whisper] restarting to get a fresh CUDA context", flush=True)
+        os._exit(1)
+    threading.Timer(delay, _exit).start()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -209,6 +341,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._reply(404, {"ok": False, "error": "not found"})
         if not self._allowed():
             return self._reply(401, {"ok": False, "error": "bad token"})
+        if RESTART_PENDING:
+            return self._reply(503, {"ok": False,
+                                     "error": "restarting for GPU recovery"})
         handle = None
         try:
             length = int(self.headers.get("Content-Length") or 0)
@@ -244,6 +379,8 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if LEASE is not None:
                 LEASE.release(handle)
+            if RESTART_PENDING:
+                _restart_soon()
 
 
 def main():
