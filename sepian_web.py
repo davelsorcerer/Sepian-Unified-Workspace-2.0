@@ -1678,7 +1678,6 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
         "/api/house/file", "/manifest.webmanifest", "/sw.js",
         "/downloads",
         "/tape-measure",
-        "/computational-life.md",
         "/sepian-owner.apk",
         # HoMo Market: the public list of Sepian's own Android apps.
         "/api/market/list",
@@ -1819,7 +1818,7 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             path = request.path
             if (path in ("/unlock", "/login", "/sepian-owner.apk",
                          "/downloads", "/tape-measure",
-                         "/computational-life.md", "/api/market/list")
+                         "/api/market/list")
                     or path.startswith("/static/")
                     or path in ("/manifest.webmanifest", "/sw.js")):
                 return await handler(request)
@@ -1860,7 +1859,7 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     # assets those pages need.
     ACCOUNT_FREE = {"/login", "/unlock", "/account",
                     # The public downloads page for the Sepian Android apps.
-                    "/downloads", "/tape-measure", "/computational-life.md",
+                    "/downloads", "/tape-measure",
                     "/manifest.webmanifest", "/sw.js",
                     # The page's own sign-in dialog talks to these, so they
                     # must stay open to a visitor who has no account yet.
@@ -1936,7 +1935,6 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             return True
         if path in ("/login", "/unlock", "/account", "/downloads",
                     "/tape-measure", "/sepian-owner.apk",
-                    "/computational-life.md",
                     "/manifest.webmanifest", "/sw.js"):
             return True
         return path in CHAT_OPEN
@@ -5169,23 +5167,6 @@ not open the settings or files pages.</p>
         """Old /tape-measure links go to the one downloads page."""
         raise web.HTTPMovedPermanently("/downloads")
 
-    async def computational_life_argument(request):
-        """The computational life grant argument, public with the downloads page."""
-        path = Path(__file__).resolve().parent / "docs" / "computational-life-grant-argument.md"
-        if not path.is_file():
-            return web.Response(status=404, content_type="text/plain",
-                                text="The grant argument is not written yet.")
-        how = ("attachment" if request.query.get("download") else "inline")
-        return web.Response(
-            body=path.read_bytes(),
-            content_type="text/markdown",
-            charset="utf-8",
-            headers={
-                "Content-Disposition": how
-                + '; filename="computational-life-grant-argument.md"',
-                "Cache-Control": "no-cache",
-            })
-
     async def api_launcher_state(request):
         """The HoMo Phone launcher settings (owner site only)."""
         bad = guard(request)
@@ -5413,7 +5394,6 @@ not open the settings or files pages.</p>
     server.router.add_get("/wyze", wyze_page)
     server.router.add_get("/downloads", downloads_page)
     server.router.add_get("/tape-measure", old_downloads_page)
-    server.router.add_get("/computational-life.md", computational_life_argument)
     server.router.add_get("/sepian-owner.apk", owner_apk)
     server.router.add_get("/phone", phone_page)
     server.router.add_post("/phone/voice", phone_voice)

@@ -42,6 +42,29 @@ sepian_app_approval.py AppApproval shell/dev approval modals, pending list,
 — 112 members, filed by concern. No method is defined twice, so the MRO order
 cannot change behaviour.
 
+## Installing
+
+Python 3.11 or newer is needed (3.13 is what this tree runs on). On a fresh
+clone, make a virtualenv and install the Python packages:
+
+```bash
+sudo apt-get install -y python3-tk portaudio19-dev libgl1 espeak-ng ffmpeg \
+    pulseaudio-utils xvfb
+python3 -m venv venv
+./venv/bin/python -m pip install --upgrade pip
+./venv/bin/python -m pip install -r requirements.txt
+```
+
+`requirements.txt` includes `torch` and other large packages (about 2.5 GB
+installed). The code has guards for most of them: a missing optional package
+turns that feature off instead of stopping the app. The core packages needed
+just to start the GUI are `aiohttp`, `psutil`, `numpy`, `requests`,
+`websocket-client`, `websockets`, `Pillow` and `transformers`.
+
+Config, API keys and chat history live in `~/sepian_server_mount/`. The app
+creates that folder on first start. You can also create it yourself and put
+`config.json` in it (see `sepian_defaults.py` for the default settings).
+
 ## Running it
 
 ```bash
@@ -1131,19 +1154,16 @@ and Wyze throttles logins, so a wrong password reports back slowly.
 ## Verifying
 
 ```bash
-./venv/bin/python /tmp/verify_split.py "$(pwd)"
+./venv/bin/python -m compileall -q -x '(^|/)(venv|logs|generated_images|face_profiles|__pycache__|\.git)/' .
 for t in tests/test_*.py; do ./venv/bin/python "$t"; done
 ```
 
-`verify_split.py` proves: every file compiles, all 112 `SepianApp` members and
-all 32 top-level defs exist exactly once with identical ASTs, no unresolved
-globals, and `import sepianai` exposes the same 128-name namespace as before.
-
-Known-failing tests (`test_video_call` ×4, `test_head_turn` ×2, `test_nlms_bug`
-×2, `test_acoustic_path` ×2, `test_aec_residual` ×1, `test_cross_node`
-SyntaxError, `test_full_loop`/`test_live_relay2` timeouts) fail identically in
-the original project — they are hardware/network/pre-existing, not caused by
-the split.
+Some tests need hardware, models or network. Known-failing tests
+(`test_video_call` ×4, `test_head_turn` ×2, `test_nlms_bug` ×2,
+`test_acoustic_path` ×2, `test_aec_residual` ×1, `test_cross_node`
+SyntaxError, `test_full_loop`/`test_live_relay2` timeouts) fail on the machine
+they were written for without the camera, microphone or cloud model — they are
+hardware/network/pre-existing, not caused by the split.
 
 ## Embeddings
 

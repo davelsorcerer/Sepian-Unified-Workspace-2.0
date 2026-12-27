@@ -13,7 +13,7 @@ google_api_key
 
 # --- environment / build artifacts ---
 venv/
-dist/
+/dist/
 __pycache__/
 *.pyc
 *.pyo
@@ -72,12 +72,14 @@ generated_images/
 *-preview.jpg
 *-preview.png
 
-# the APK is built here and served from web/tape-measure.apk
+# built APKs are ignored here, except the served copies
 TapeMeasure/*.apk
+!TapeMeasure/TapeMeasure.apk
 TapeMeasure/*.apk.idsig
 TapeMeasure/build/
 android/*/build/
 android/*/keys/
+android/*/dist/*.idsig
 
 # local notes kept on this machine
 /cleanmyroom.txt
