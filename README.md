@@ -207,6 +207,37 @@ Differences worth knowing:
 Like 2.0 and the original, the web server shares config and `docs/` with
 them — run one instance at a time.
 
+### Email the web link (Gmail)
+
+`GmailPlugin` starts with an empty sender and recipient, so set both in
+`plugins/plugin_config.json` (keep the other plugins already in that file):
+
+```json
+{
+  "GmailPlugin": {
+    "enabled": true,
+    "config": {
+      "sender": "you@gmail.com",
+      "recipient": "you@gmail.com"
+    }
+  }
+}
+```
+
+Turn on 2-Step Verification in your Google account, create a 16-character
+Gmail App Password, then save it with:
+
+```bash
+./set_gmail_password.sh
+```
+
+The script prompts for the Gmail address (set `SEPIAN_GMAIL_ADDRESS` to skip
+that prompt) and writes the App Password to
+`~/sepian_server_mount/gmail_app_password` with mode 600. After that,
+`./launch_sepian_web.sh` saves each new web link and `./sepian_link.sh` emails
+it to the configured recipient. Without a saved App Password the link is
+still saved to `~/sepian_server_mount/last_link.txt`, and the email is skipped.
+
 ## Hosted models (OpenRouter)
 
 The main chat model and Supervisor can run on an OpenAI-compatible host
