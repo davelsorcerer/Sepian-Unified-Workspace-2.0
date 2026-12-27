@@ -187,6 +187,63 @@ def _tool_calls_text(parts):
     return "\n".join(blocks)
 
 
+def _ollama_single_system(messages):
+    """Fit messages to Ollama templates that allow one system message.
+
+    Qwen3.5's chat template raises "System message must be at the beginning"
+    for a second system message or a system note later in history. Join
+    leading system messages into one, and send later system notes as user
+    messages so the template does not reject the turn.
+    """
+    leading = []
+    rest = []
+    seen_other = False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            rest.append(msg)
+            seen_other = True
+            continue
+        role = str(msg.get("role") or "").lower()
+        if role == "system":
+            content = msg.get("content")
+            if isinstance(content, list):
+                content = "\n".join(
+                    str(part.get("text", "")) if isinstance(part, dict)
+                    else str(part) for part in content)
+            text = str(content or "").strip()
+            if text:
+                if seen_other:
+                    note = dict(msg)
+                    note["role"] = "user"
+                    note["content"] = "[system note] " + text
+                    note.pop("images", None)
+                    rest.append(note)
+                else:
+                    leading.append(text)
+            continue
+        seen_other = True
+        rest.append(msg)
+    if leading:
+        return [{"role": "system", "content": "\n\n".join(leading)}] + rest
+    return rest
+
+
+def _http_error_detail(exc):
+    """Short response body for an HTTP error, for useful logs."""
+    try:
+        resp = getattr(exc, "response", None)
+        if resp is not None:
+            return str(getattr(resp, "text", "") or "")[:500]
+        if hasattr(exc, "read"):
+            raw = exc.read()
+            if isinstance(raw, bytes):
+                raw = raw.decode("utf-8", "replace")
+            return str(raw or "")[:500]
+    except Exception:
+        pass
+    return ""
+
+
 def _ollama_think(options):
     """Ask an Ollama thinking model not to think when nobody will see it.
 
@@ -207,7 +264,9 @@ def non_streaming_request(url, model, server_type, messages, system, timeout, op
     headers = {"Content-Type": "application/json"}
     headers.update(auth_headers(url, options))
     all_msgs = [{"role": "system", "content": system}] + list(messages)
-    if server_type != "ollama":
+    if server_type == "ollama":
+        all_msgs = _ollama_single_system(all_msgs)
+    else:
         all_msgs = _ensure_openai_user_tail(all_msgs)
 
     if server_type == "ollama":
@@ -318,7 +377,9 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
     headers = {"Content-Type": "application/json"}
     headers.update(auth_headers(url, options))
     all_msgs = [{"role": "system", "content": system}] + list(messages)
-    if server_type != "ollama":
+    if server_type == "ollama":
+        all_msgs = _ollama_single_system(all_msgs)
+    else:
         all_msgs = _ensure_openai_user_tail(all_msgs)
 
     if server_type == "ollama":
@@ -506,8 +567,20 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
             yield text, kind
     except Exception as e:
         stream_failed = True
+        detail = _http_error_detail(e)
         fail_reason = f"{type(e).__name__}: {e}"
+        if detail:
+            fail_reason += f" | {detail}"
         print(f"[LLM] Streaming error: {fail_reason}", flush=True)
+        if server_type == "ollama":
+            summary = []
+            for m in payload.get("messages") or []:
+                if isinstance(m, dict):
+                    summary.append(
+                        f"{m.get('role')} keys={list(m.keys())} "
+                        f"imgs={len(m.get('images') or [])}")
+            print("[LLM] Ollama request: " + "; ".join(summary)[:2000],
+                  flush=True)
 
     if cancelled:
         yield None, "cancelled"
@@ -546,10 +619,14 @@ def stream_llm_response(url, model, server_type, messages, system, timeout, canc
                     fail_reason += f" | fallback#{attempt+1}: empty content"
                     print(f"[LLM] Non-stream attempt {attempt+1} returned no content", flush=True)
                 except Exception as e2:
+                    detail = _http_error_detail(e2)
                     fail_reason += f" | fallback#{attempt+1}: {e2}"
+                    if detail:
+                        fail_reason += f" ({detail})"
                     if attempt < max_retries:
                         wait = backoff * (attempt + 1)
-                        print(f"[LLM] Non-stream attempt {attempt+1} failed: {e2}, retry in {wait}s", flush=True)
+                        extra = f" | {detail}" if detail else ""
+                        print(f"[LLM] Non-stream attempt {attempt+1} failed: {e2}{extra}, retry in {wait}s", flush=True)
                         time.sleep(wait)
             yield f" Error: {reason}; non-streaming fallback also failed: {fail_reason} ", "error"
         else:

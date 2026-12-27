@@ -31,7 +31,7 @@ class HomoBrowserPageTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         text = await response.text()
         self.assertIn("<title>HoMo Browser</title>", text)
-        self.assertIn("/static/homo.js?v=6", text)
+        self.assertIn("/static/homo.js?v=7", text)
         self.assertIn("/static/homo.css?v=2", text)
         self.assertIn('data-menu="downloads"', text)
         self.assertIn('id="menu-download-count"', text)
@@ -48,7 +48,7 @@ class HomoBrowserPageTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("did not match", await response.text())
 
     async def test_homo_assets_are_served(self):
-        for path in ("/static/homo.js?v=6", "/static/homo.css?v=2",
+        for path in ("/static/homo.js?v=7", "/static/homo.css?v=2",
                      "/static/homo-mark.png"):
             response = await self.client.get(path)
             self.assertEqual(response.status, 200, path)

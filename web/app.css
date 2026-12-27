@@ -113,7 +113,11 @@ body {
   background: var(--bg-2);
   position: relative;
 }
-.brand h1 { margin: 0; font-size: 1.5rem; letter-spacing: 0.02em; }
+.brand h1 { margin: 0; font-size: 1.02rem; letter-spacing: 0.02em; color: #ff315c;
+  text-shadow: 0 0 14px rgba(255, 49, 92, 0.32); }
+/* The name reads big and the "os" and "ui" tags stay small beside it. */
+.brand h1 .brand-main { font-size: 1.5em; }
+.brand h1 .brand-sub { font-size: 0.55em; letter-spacing: 0.06em; }
 .subtitle { margin: 0; color: var(--ink-dim); font-size: 0.85rem; }
 .status {
   margin: 0;
@@ -378,7 +382,7 @@ a.tb { display: inline-flex; align-items: center; text-decoration: none; }
    stage and the message box in reach sooner. */
 @media (max-width: 640px) {
   .app-header { padding: 10px 12px 8px; gap: 6px 12px; }
-  .brand h1 { font-size: 1.15rem; }
+  .brand h1 { font-size: 0.86rem; }
   .subtitle { display: none; }
   .status { font-size: 0.8rem; text-align: right; }
   .toolbar { gap: 6px; }
@@ -579,6 +583,10 @@ body.cartoon-wide .quiz-panel {
   transform: translateX(var(--adam-x, 0%));
 }
 
+/* Adam can step out of a cartoon so the other characters act alone. The
+   body is hidden, not removed: the scene and the cast stay in place. */
+.face-stack.adam-away #face-body { visibility: hidden; }
+
 /* The motion cycle lives one level in, so a scripted walk across the stage
    and the looping body motion never fight over the same transform. */
 .face-sprite {
@@ -597,6 +605,12 @@ body.cartoon-wide .quiz-panel {
   animation-iteration-count: infinite;
   will-change: transform;
 }
+/* Portrait resting breath: while no cartoon move cycle is set, the whole
+   body rises a hair and settles, with the boots planted (the sprite's
+   transform-origin is near the feet). A move-* class turns this off. */
+.face-sprite:not([class*="move-"]) {
+  animation: adam-idle 5.2s ease-in-out infinite;
+}
 .face-sprite.move-idle { animation-name: adam-idle; }
 .face-sprite.move-walk { animation-name: adam-walk; }
 .face-sprite.move-run { animation-name: adam-run; }
@@ -611,6 +625,26 @@ body.cartoon-wide .quiz-panel {
 .face-sprite.move-sit { animation-name: adam-sit; }
 .face-sprite.move-cast { animation-name: adam-cast; }
 .face-sprite.move-bark { animation-name: adam-bark; }
+.face-sprite.move-lie { animation-name: adam-lie; }
+.face-sprite.move-sleep { animation-name: adam-sleep; }
+.face-sprite.move-kneel { animation-name: adam-kneel; }
+.face-sprite.move-crouch { animation-name: adam-crouch; }
+.face-sprite.move-stretch { animation-name: adam-stretch; }
+.face-sprite.move-jump { animation-name: adam-jump; }
+.face-sprite.move-fly { animation-name: adam-fly; }
+.face-sprite.move-swim { animation-name: adam-swim; }
+.face-sprite.move-sneak { animation-name: adam-sneak; }
+.face-sprite.move-clap { animation-name: adam-clap; }
+.face-sprite.move-cheer { animation-name: adam-cheer; }
+.face-sprite.move-nod { animation-name: adam-nod; }
+.face-sprite.move-kick { animation-name: adam-kick; }
+.face-sprite.move-stir { animation-name: adam-stir; }
+.face-sprite.move-add_egg { animation-name: adam-add_egg; }
+.face-sprite.move-pour { animation-name: adam-pour; }
+.face-sprite.move-reach { animation-name: adam-reach; }
+.face-sprite.move-blow { animation-name: adam-blow; }
+.face-sprite.move-taste { animation-name: adam-taste; }
+.face-sprite.move-wipe { animation-name: adam-wipe; }
 
 /* The side characters: a canvas above Adam, so they can stand beside him
    and the leash can cross his body. Hidden until Adam calls them; only a
@@ -749,10 +783,135 @@ body.cartoon-wide .quiz-panel {
   60% { transform: translateY(-1.2%) scale(0.995, 1.01); }
   80% { transform: translateY(0) scale(1.01, 0.99); }
 }
+@keyframes adam-lie {
+  0%, 100% { transform: translateY(18%) scale(1.06, 0.56) rotate(-4deg); }
+  50% { transform: translateY(17.4%) scale(1.07, 0.575) rotate(-3.4deg); }
+}
+@keyframes adam-sleep {
+  0%, 100% { transform: translateY(19%) scale(1.08, 0.54) rotate(-5deg); }
+  50% { transform: translateY(18.4%) scale(1.085, 0.565) rotate(-4.4deg); }
+}
+@keyframes adam-kneel {
+  0%, 100% { transform: translateY(3.4%) scale(1.02, 0.80); }
+  50% { transform: translateY(2.8%) scale(1.03, 0.83); }
+}
+@keyframes adam-crouch {
+  0%, 100% { transform: translateY(2.5%) scale(1.04, 0.86); }
+  50% { transform: translateY(3.2%) scale(1.06, 0.83); }
+}
+@keyframes adam-stretch {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  35% { transform: translateY(-1.8%) scale(0.97, 1.06); }
+  60% { transform: translateY(-2.2%) scale(0.96, 1.08); }
+  85% { transform: translateY(0.4%) scale(1.02, 0.975); }
+}
+@keyframes adam-jump {
+  0% { transform: translateY(0) scale(1.04, 0.94); }
+  18% { transform: translateY(-2.5%) scale(0.98, 1.04); }
+  38% { transform: translateY(-7.5%) scale(0.97, 1.05) rotate(-2deg); }
+  55% { transform: translateY(-4%) scale(1, 1.02) rotate(2deg); }
+  75% { transform: translateY(0.6%) scale(1.05, 0.93); }
+  88% { transform: translateY(-1.2%) scale(1, 1.01); }
+  100% { transform: translateY(0) scale(1.04, 0.94); }
+}
+@keyframes adam-fly {
+  0%, 100% { transform: translate(0, -3.5%) rotate(-7deg); }
+  25% { transform: translate(1.2%, -5.2%) rotate(-9deg); }
+  50% { transform: translate(0, -3.2%) rotate(-5.5deg); }
+  75% { transform: translate(-1.2%, -5.2%) rotate(-9deg); }
+}
+@keyframes adam-swim {
+  0%, 100% { transform: translate(-1.2%, -1.6%) rotate(8deg); }
+  25% { transform: translate(0, -3%) rotate(0deg); }
+  50% { transform: translate(1.2%, -1.6%) rotate(-8deg); }
+  75% { transform: translate(0, -0.6%) rotate(0deg); }
+}
+@keyframes adam-sneak {
+  0%, 100% { transform: translate(-1.6%, 1.4%) rotate(-5deg) scale(0.99, 0.96); }
+  25% { transform: translate(-0.8%, 0.4%) rotate(-3deg) scale(1.01, 1.02); }
+  50% { transform: translate(1.6%, 1.4%) rotate(-5deg) scale(0.99, 0.96); }
+  75% { transform: translate(0.8%, 0.4%) rotate(-3deg) scale(1.01, 1.02); }
+}
+@keyframes adam-clap {
+  0%, 100% { transform: scale(1, 1) translateY(0); }
+  25% { transform: scale(1.04, 0.97) translateY(-1%); }
+  50% { transform: scale(0.98, 1.03) translateY(-0.4%); }
+  75% { transform: scale(1.04, 0.97) translateY(-1%); }
+}
+@keyframes adam-cheer {
+  0%, 100% { transform: translateY(0) scale(1, 1) rotate(0deg); }
+  20% { transform: translateY(-6%) scale(0.97, 1.05) rotate(-4deg); }
+  40% { transform: translateY(-1.5%) scale(1.03, 0.97) rotate(4deg); }
+  55% { transform: translateY(-7%) scale(0.97, 1.05) rotate(3deg); }
+  75% { transform: translateY(-1%) scale(1.03, 0.97) rotate(-3deg); }
+}
+@keyframes adam-nod {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  20% { transform: translateY(0.8%) rotate(1deg); }
+  40% { transform: translateY(-0.2%) rotate(-0.4deg); }
+  60% { transform: translateY(0.8%) rotate(1deg); }
+  80% { transform: translateY(-0.2%) rotate(-0.4deg); }
+}
+@keyframes adam-kick {
+  0%, 100% { transform: translateY(0) rotate(0deg) scaleX(1); }
+  25% { transform: translateY(-1.2%) rotate(-6deg) scaleX(1.02); }
+  50% { transform: translateY(-2.2%) rotate(7deg) scaleX(0.98); }
+  75% { transform: translateY(-0.6%) rotate(-3deg) scaleX(1.01); }
+}
+@keyframes adam-stir {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  12.5% { transform: translate(0.4%, 0.3%) rotate(1.4deg) scale(1.01, 0.99); }
+  25% { transform: translate(0.8%, 0) rotate(2.2deg) scale(1, 1); }
+  37.5% { transform: translate(0.4%, -0.3%) rotate(1.4deg) scale(0.99, 1.01); }
+  50% { transform: translate(0, 0) rotate(0deg); }
+  62.5% { transform: translate(-0.4%, 0.3%) rotate(-1.4deg) scale(1.01, 0.99); }
+  75% { transform: translate(-0.8%, 0) rotate(-2.2deg) scale(1, 1); }
+  87.5% { transform: translate(-0.4%, -0.3%) rotate(-1.4deg) scale(0.99, 1.01); }
+}
+@keyframes adam-add_egg {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  25% { transform: translateY(-0.8%) rotate(-1.5deg) scale(1.01, 1.01); }
+  50% { transform: translateY(1.4%) rotate(-3deg) scale(1.02, 0.97); }
+  62% { transform: translateY(1.8%) rotate(-3.6deg) scale(1.02, 0.96); }
+  80% { transform: translateY(0.4%) rotate(-1deg) scale(1, 0.99); }
+}
+@keyframes adam-pour {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+  30% { transform: translate(-0.6%, -0.6%) rotate(-2.6deg) scale(1.01, 1); }
+  55% { transform: translate(-0.9%, -1%) rotate(-3.6deg) scale(1.015, 1.005); }
+  78% { transform: translate(-0.3%, -0.4%) rotate(-1.4deg) scale(1, 1); }
+}
+@keyframes adam-reach {
+  0%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  28% { transform: translate(1.2%, 0.6%) rotate(3.4deg) scale(1.02, 0.97); }
+  58% { transform: translate(1.8%, 0.9%) rotate(4.4deg) scale(1.025, 0.96); }
+  80% { transform: translate(0.6%, 0.2%) rotate(1.6deg) scale(1.005, 0.99); }
+}
+@keyframes adam-blow {
+  0%, 100% { transform: translate(0, 0) rotate(0deg) scale(1, 1); }
+  35% { transform: translate(0.8%, 0.8%) rotate(2.4deg) scale(0.99, 1.01); }
+  55% { transform: translate(1%, 0.4%) rotate(1.6deg) scale(0.985, 1.015); }
+  75% { transform: translate(0.6%, 0.8%) rotate(2.6deg) scale(0.99, 1.01); }
+}
+@keyframes adam-taste {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1, 1); }
+  30% { transform: translateY(0.4%) rotate(-1.6deg) scale(1.01, 0.98); }
+  55% { transform: translateY(0.9%) rotate(-2.6deg) scale(1.015, 0.97); }
+  78% { transform: translateY(0.3%) rotate(-1deg) scale(1, 0.99); }
+}
+@keyframes adam-wipe {
+  0%, 100% { transform: translate(-1.4%, 0.4%) rotate(-2.2deg); }
+  20% { transform: translate(0.6%, 0.8%) rotate(1.6deg) scale(1.01, 0.99); }
+  40% { transform: translate(1.6%, 0.4%) rotate(2.4deg); }
+  60% { transform: translate(-0.4%, 0.8%) rotate(-1.6deg) scale(1.01, 0.99); }
+  80% { transform: translate(-1.5%, 0.4%) rotate(-2.4deg); }
+}
 
 /* The page's Motion option wins over a tool: no background movement and
    no body cycle. */
 body.no-motion .face-sprite[class*="move-"] { animation: none !important; }
+body.no-motion .face-sprite:not([class*="move-"]) { animation: none !important; }
+body.no-motion .face-idle.on { animation: none !important; opacity: 0 !important; }
 .face-shade {
   position: absolute;
   inset: 0;
@@ -888,6 +1047,28 @@ body.no-motion .face-sprite[class*="move-"] { animation: none !important; }
   pointer-events: none;
 }
 .face-layer.on { display: block; }
+
+/* Two mouth layers cross-fade between speech shapes: the new frame fades
+   in over the old one in 70 ms, so the lips move softly instead of
+   popping from one picture to the next. The resting mouth fades out a
+   little slower. */
+#face-viseme, #face-viseme-b {
+  display: block;
+  opacity: 0;
+  transition: opacity 0.07s linear;
+}
+#face-viseme.on, #face-viseme-b.on { display: block; opacity: 1; }
+
+/* In-place breathing: the resting body and its twin (same face, arms a
+   little moved) fade into each other, so the arms and shoulders move
+   while Adam stands still. The head does not move between the pair, so
+   the eye and mouth overlays stay on the face. */
+.face-idle { opacity: 0; }
+.face-idle.on { animation: adam-portrait-breathe 5.2s ease-in-out infinite; }
+@keyframes adam-portrait-breathe {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
 
 .face-teleport {
   position: absolute;
@@ -1425,6 +1606,10 @@ fieldset legend { padding: 0 6px; font-weight: 600; font-size: 0.88rem; }
 .toast.error { border-color: var(--danger); color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
+  .face-sprite:not([class*="move-"]), .face-idle.on {
+    animation: none !important;
+  }
+  .face-idle.on { opacity: 0; }
 }
 
 /* ---------------- fullscreen HoMo Coder ---------------- */
@@ -1663,7 +1848,7 @@ body.head-full .conn { color: #dbe6ff; }
   :root { --chat-size: 1.3rem; --radius: 14px; }
   body { font-size: 1.1rem; }
   .app-header { grid-template-columns: 1fr; padding: 22px 28px 16px; gap: 12px; }
-  .brand h1 { font-size: 2.8rem; }
+  .brand h1 { font-size: 1.5rem; }
   .subtitle { font-size: 1.05rem; }
   .status { font-size: 1.1rem; }
   .toolbar { gap: 12px; }
@@ -1701,7 +1886,7 @@ body.head-full .conn { color: #dbe6ff; }
 @media (orientation: portrait) and (min-height: 1500px) {
   :root { --chat-size: 1.4rem; }
   body { font-size: 1.2rem; }
-  .brand h1 { font-size: 3.4rem; }
+  .brand h1 { font-size: 1.8rem; }
   .log { height: min(56vh, 1000px); min-height: 380px; }
   #msg { min-height: 96px; font-size: 1.35rem; }
 }
@@ -1758,4 +1943,388 @@ body.head-full .conn { color: #dbe6ff; }
 .audio-menu .hint {
   margin: 4px 0 0;
   color: #ffb0b0;
+}
+
+/* ---------------- public site (sepian6.com) ---------------- */
+/* The public page fits the whole screen at any size: the page itself does
+   not scroll, the chat scrolls inside its own box, and the apps open over
+   the page in their own full screen with a Close button back to the chat. */
+body.public-mode {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+body.public-mode .sepian-bar { flex: 0 0 auto; }
+body.public-mode .app-header {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 6px 12px;
+}
+body.public-mode .brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+body.public-mode .brand h1 {
+  font-size: clamp(0.72rem, 2.2vw, 0.9rem);
+  color: #ff315c;
+  text-shadow: 0 0 14px rgba(255, 49, 92, 0.4);
+  white-space: nowrap;
+}
+body.public-mode .brand .subtitle { display: none; }
+body.public-mode .status { margin-left: auto; font-size: 0.78rem; }
+body.public-mode .toolbar {
+  flex: 0 0 auto;
+  width: auto;
+  margin-left: auto;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+body.public-mode .tb { padding: 5px 11px; font-size: 0.82rem; }
+body.public-mode .menu { max-height: calc(100vh - 100px); overflow-y: auto; }
+
+body.public-mode .layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: 8px;
+  align-items: stretch;
+  padding: 8px 10px 10px;
+  margin: 0;
+  max-width: none;
+  overflow: hidden;
+}
+body.public-mode .stage {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  overflow: hidden;
+}
+body.public-mode .stage-tools {
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 0;
+  margin: 0;
+}
+body.public-mode .stage-tools .btn {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+body.public-mode .stage-tools .hint { font-size: 0.72rem; }
+body.public-mode .face-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+body.public-mode .face-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+body.public-mode .face-stack {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+}
+body.public-mode .heard {
+  flex: 0 0 auto;
+  width: min(100%, 520px);
+  padding: 5px 10px;
+}
+body.public-mode .heard-text {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font-size: 0.85rem;
+}
+body.public-mode .face-state { margin: 0; font-size: 0.72rem; }
+body.public-mode .stage-settings { display: none; }
+body.public-mode .attachments {
+  flex: 0 0 auto;
+  max-height: 66px;
+  overflow: auto;
+  padding: 6px 10px;
+}
+body.public-mode .composer {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding: 8px;
+  gap: 5px;
+}
+body.public-mode .composer-label { display: none; }
+body.public-mode #msg {
+  height: 42px;
+  min-height: 42px;
+  padding: 7px 9px;
+  resize: none;
+  font-size: 0.9rem;
+}
+body.public-mode #composer-help { display: none; }
+body.public-mode .btn { padding: 6px 12px; font-size: 0.84rem; }
+body.public-mode .btn.small { padding: 4px 8px; font-size: 0.74rem; }
+body.public-mode .composer-buttons { gap: 5px; }
+body.public-mode .composer-main { gap: 5px; }
+body.public-mode .composer-more {
+  padding-top: 5px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+body.public-mode .conversation {
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+body.public-mode .log {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+body.public-mode .messages { gap: 8px; }
+body.public-mode .msg-body { font-size: 0.92rem; }
+
+/* The chat history bar: its button opens the whole chat. It is shown
+   only on the narrow public page, where the chat shows three lines. */
+.conv-bar { display: none; }
+.conv-bar [hidden] { display: none !important; }
+
+/* Narrow screens (phones, HoMo Phone): the avatar takes the room the chat
+   leaves, the chat shows its newest three lines, and a Full screen button
+   opens the whole history over the page. The state line and the two stage
+   tools share the top row; the message box stays at the bottom. Everything
+   stays inside one screen. */
+@media (max-width: 759px) {
+  body.public-mode .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas:
+      "state"
+      "tools"
+      "face"
+      "chat"
+      "attach"
+      "composer";
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+    gap: 4px 6px;
+    padding: 5px 8px 6px;
+  }
+  body.public-mode .stage { display: contents; }
+  body.public-mode .face-state {
+    grid-area: state;
+    align-self: center;
+    margin: 0;
+    font-size: 0.76rem;
+    text-align: center;
+  }
+  body.public-mode .stage-tools {
+    grid-area: tools;
+    justify-content: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  body.public-mode .stage-tools .btn { padding: 3px 9px; font-size: 0.74rem; }
+  body.public-mode .stage-tools .hint { display: none; }
+  body.public-mode .face-wrap {
+    grid-area: face;
+    min-height: 0;
+    gap: 4px;
+  }
+  body.public-mode .face-stage { min-height: 0; }
+  body.public-mode .stage-settings { display: none; }
+  body.public-mode .heard {
+    max-height: 44px;
+    overflow: hidden;
+    padding: 3px 8px;
+  }
+  body.public-mode .heard-text { font-size: 0.76rem; -webkit-line-clamp: 1; line-clamp: 1; }
+  body.public-mode .quiz-panel {
+    grid-area: chat;
+    align-self: end;
+    z-index: 3;
+    margin: 0;
+  }
+  body.public-mode .conversation {
+    grid-area: chat;
+    gap: 4px;
+    min-height: 0;
+  }
+  body.public-mode .conv-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  body.public-mode .conv-title {
+    margin-right: auto;
+    color: var(--ink-dim);
+    font-size: 0.76rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+  body.public-mode .conv-bar .btn { padding: 3px 9px; font-size: 0.74rem; }
+  /* Three lines of chat. The newest words stay in view at the bottom. */
+  body.public-mode .log {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 0;
+    max-height: 76px;
+    padding: 5px 8px;
+  }
+  body.public-mode .attachments { grid-area: attach; }
+  body.public-mode .composer {
+    grid-area: composer;
+    padding: 6px;
+    gap: 4px;
+  }
+  body.public-mode .composer-main { gap: 4px; }
+  body.public-mode .composer-main .btn { padding: 5px 10px; font-size: 0.8rem; }
+  body.public-mode .composer-more { padding-top: 4px; }
+  /* The connection state becomes a small dot, so Send and Stop stay on the
+     first row. The text stays for screen readers. */
+  body.public-mode .conn {
+    width: 9px;
+    height: 9px;
+    padding: 0;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--ink-dim);
+    font-size: 0;
+    overflow: hidden;
+    flex: 0 0 auto;
+  }
+  body.public-mode .conn[data-state="open"] { background: var(--ok); }
+  body.public-mode .conn[data-state="closed"] { background: var(--danger); }
+
+  /* The whole chat history, over the page. */
+  body.public-mode.chat-full { overflow: hidden; }
+  body.public-mode.chat-full .conversation {
+    position: fixed;
+    inset: 0;
+    z-index: 120;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
+    background: var(--bg);
+    overflow: hidden;
+  }
+  body.public-mode.chat-full .log {
+    flex: 1 1 auto;
+    max-height: none;
+    padding: 10px 12px;
+  }
+}
+/* A short phone screen: two lines of chat and a shorter message box leave
+   more room for the avatar. */
+@media (max-width: 759px) and (max-height: 700px) {
+  body.public-mode .log { max-height: 55px; }
+  body.public-mode #msg { height: 38px; min-height: 38px; }
+}
+@media (max-width: 380px) {
+  body.public-mode .status { display: none; }
+  body.public-mode .stage-tools { gap: 4px; }
+  body.public-mode .stage-tools .btn { padding: 2px 6px; font-size: 0.66rem; }
+}
+
+/* Cartoon mode on the public site: the wide stage band wins over the
+   public page's column layout, so the band runs edge to edge and the chat
+   steps aside, as it does on the owner page. Without this the public page
+   face-stack rule (height 100%, width auto) gave the band zero width. */
+body.public-mode.cartoon-wide .layout {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 10px 0 14px;
+}
+body.public-mode.cartoon-wide .conversation { display: none; }
+body.public-mode.cartoon-wide .stage {
+  border-left: 0;
+  border-right: 0;
+  border-radius: 0;
+  padding: 10px 0 14px;
+}
+body.public-mode.cartoon-wide .stage > :not(.face-wrap) { margin-inline: 14px; }
+body.public-mode.cartoon-wide .face-wrap { width: 100%; }
+body.public-mode.cartoon-wide .face-stack {
+  width: 100%;
+  max-width: 100%;
+  height: clamp(220px, 52vh, 56vw);
+  max-height: none;
+  aspect-ratio: auto;
+  border-radius: 0;
+  margin-inline: auto;
+}
+@media (max-width: 759px) {
+  body.public-mode.cartoon-wide .layout { padding: 6px 0 8px; }
+  body.public-mode.cartoon-wide .stage {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 0 10px;
+  }
+  body.public-mode.cartoon-wide .stage-tools { order: 0; }
+  body.public-mode.cartoon-wide .face-wrap {
+    order: 1;
+    flex: 0 0 auto;
+    max-height: none;
+  }
+  body.public-mode.cartoon-wide .face-stage { height: auto; }
+  body.public-mode.cartoon-wide .attachments { order: 2; }
+  body.public-mode.cartoon-wide .composer { order: 3; }
+}
+
+/* Full-screen public app layer on top of the main page. */
+.public-app-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: #07070c;
+}
+.public-app-overlay[hidden] { display: none !important; }
+.public-app-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 10px;
+  background: #0b0d14;
+  color: #eef2ff;
+  border-bottom: 1px solid #2a3554;
+}
+.public-app-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+  color: #ff315c;
+}
+#public-app-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  background: #050509;
 }

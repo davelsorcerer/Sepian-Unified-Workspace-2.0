@@ -3,8 +3,9 @@
 """hand_mouse.py - your hand becomes the pointer.
 
 Once Sepian's person detector recognises you, pointing at the screen with your
-hand moves the mouse pointer, and closing your hand into a fist clicks. Nobody
-recognised means the hand is ignored: the desk stays under the mouse.
+hand moves the mouse pointer, and closing your hand into a fist clicks. While
+the hand is seen the pointer becomes a red bullseye scope. Nobody recognised
+means the hand is ignored: the desk stays under the mouse.
 
     python plugins/hand_mouse.py                 # run until Ctrl+C
     python plugins/hand_mouse.py --dry-run       # log moves, touch nothing
@@ -52,6 +53,9 @@ FRAME_MARGIN_X = 0.18
 FRAME_MARGIN_Y = 0.16
 SMOOTHING = 0.35            # exponential smoothing, 1.0 = no smoothing
 DEAD_ZONE_PX = 2
+FIST_CONFIRM = 2            # frames a gesture must repeat before it counts
+POINT_CONFIRM = 2
+READ_TIMEOUT = 1.5          # seconds a camera read may take before a reopen
 MIN_HAND_AREA = 0.012       # fraction of the frame
 # Defects shallower than this are contour wobble, not the gap between two
 # separated fingers: a closed fist has to read as closed or it never clicks.
@@ -131,8 +135,16 @@ def hand_point(frame, cv2, np):
 
     Returns (point, gesture, fingers): point is the normalised (x, y) of the
     fingertip, gesture is "point", "fist" or None when no hand is seen, and
-    fingers is how many separated fingers were counted.
+    fingers is how many separated fingers were counted. A bad frame gives no
+    hand instead of stopping the pointer.
     """
+    try:
+        return _find_hand(frame, cv2, np)
+    except Exception:                         # noqa: BLE001
+        return None, None, 0
+
+
+def _find_hand(frame, cv2, np):
     height, width = frame.shape[:2]
     small = cv2.resize(frame, (320, int(320 * height / max(width, 1))))
     blur = cv2.GaussianBlur(small, (5, 5), 0)
@@ -183,8 +195,9 @@ def _read_hand(hand, area, cv2, np, mask, mask_w, mask_h):
         defects = None
     hand_scale = math.sqrt(area)
     if defects is not None:
-        for i in range(defects.shape[0]):
-            _start, _end, _far, distance = defects[i, 0]
+        # OpenCV 4 gives (N, 1, 4); OpenCV 5 gives (N, 4).
+        for row in np.asarray(defects).reshape(-1, 4):
+            _start, _end, _far, distance = (int(value) for value in row)
             depth = distance / 8.0
             if depth > FINGER_DEPTH * hand_scale and depth > FINGER_MIN_PX:
                 fingers += 1
@@ -256,14 +269,27 @@ class HandPointer:
         self.last_move = None
         self.moves = 0
         self.clicks = 0
+        self.gesture = None          # stable gesture after debounce
+        self._seen = None            # gesture seen on this frame
+        self._seen_frames = 0
+        self._fist_target = None     # palm spot when the fist closed
+        self._fist_position = None   # pointer spot when the fist closed
 
     def set_person(self, name: str | None):
         """Called with the recognised name, or None when nobody is known."""
         if name != self.person:
             log(f"person: {name or 'none'}")
         self.person = name
-        if name is None and self.pressed:
+        if name is None:
             self.pressed = False            # never leave the button held
+            self._forget_hand()
+
+    def _forget_hand(self):
+        self.gesture = None
+        self._seen = None
+        self._seen_frames = 0
+        self._fist_target = None
+        self._fist_position = None
 
     def _to_screen(self, point):
         nx, ny = point
@@ -273,36 +299,83 @@ class HandPointer:
         sy = min(1.0, max(0.0, sy))
         return int(round(sx * (self.screen[0] - 1))), int(round(sy * (self.screen[1] - 1)))
 
+    def _stable_gesture(self, gesture):
+        """A gesture counts only after it repeats, so flicker never clicks."""
+        if gesture == self._seen:
+            self._seen_frames += 1
+        else:
+            self._seen = gesture
+            self._seen_frames = 1
+        if self.gesture is None:
+            return gesture                  # first reading: trust it at once
+        if gesture == self.gesture:
+            return self.gesture
+        needed = FIST_CONFIRM if gesture == "fist" else POINT_CONFIRM
+        if self._seen_frames >= needed:
+            return gesture
+        return self.gesture
+
     def update(self, point, gesture) -> dict:
         """One frame of hand data. Returns what the caller should do."""
         action = {"move": None, "click": False, "release": False}
         if self.person is None or point is None or gesture is None:
+            self._forget_hand()
             if self.pressed:
                 self.pressed = False
                 action["release"] = True
             return action
 
         target = self._to_screen(point)
-        if self.position is None or gesture == "fist":
+        stable = self._stable_gesture(gesture)
+        if stable != self.gesture:
+            # A fist closes on the spot: the pointer stays where the fingertip
+            # left it, so the click lands on the target it was pointing at.
+            self.gesture = stable
+            if stable == "fist":
+                self._fist_target = target
+                self._fist_position = self.position or target
+            else:
+                self._fist_target = None
+                self._fist_position = None
+
+        if self.gesture == "fist":
+            # Drag: follow how far the palm moved since the fist closed. The
+            # palm sits away from the fingertip, so never chase it directly.
+            if self._fist_target is not None and self._fist_position is not None:
+                self.position = (
+                    self._fist_position[0] + target[0] - self._fist_target[0],
+                    self._fist_position[1] + target[1] - self._fist_target[1],
+                )
+        elif self.position is None:
             self.position = target
-        else:
+        elif gesture == "point":         # do not chase a palm mid-transition
+            dx = target[0] - self.position[0]
+            dy = target[1] - self.position[1]
+            # Fast moves get less smoothing so the pointer does not lag.
+            span = max(1.0, float(max(self.screen)))
+            factor = min(1.0, self.smoothing + (math.hypot(dx, dy) / span) * 6.0)
+            self.position = (self.position[0] + dx * factor,
+                             self.position[1] + dy * factor)
+
+        moved = None
+        if self.position is not None:
             self.position = (
-                self.position[0] + (target[0] - self.position[0]) * self.smoothing,
-                self.position[1] + (target[1] - self.position[1]) * self.smoothing,
+                min(max(self.position[0], 0), self.screen[0] - 1),
+                min(max(self.position[1], 0), self.screen[1] - 1),
             )
-        moved = (int(round(self.position[0])), int(round(self.position[1])))
-        if self.last_move is None or (
+            moved = (int(round(self.position[0])), int(round(self.position[1])))
+        if moved is not None and (self.last_move is None or (
                 abs(moved[0] - self.last_move[0]) >= DEAD_ZONE_PX or
-                abs(moved[1] - self.last_move[1]) >= DEAD_ZONE_PX):
+                abs(moved[1] - self.last_move[1]) >= DEAD_ZONE_PX)):
             action["move"] = moved
             self.last_move = moved
             self.moves += 1
 
-        if gesture == "fist" and not self.pressed:
+        if self.gesture == "fist" and not self.pressed:
             self.pressed = True
             action["click"] = True
             self.clicks += 1
-        elif gesture == "point" and self.pressed:
+        elif self.gesture == "point" and self.pressed:
             self.pressed = False
             action["release"] = True
         return action
@@ -334,6 +407,138 @@ class X11Pointer:
         self.display.sync()
 
 
+# --------------------------------------------------- bullseye scope cursor
+SCOPE_SIZE = 48              # cursor bitmap, pixels
+SCOPE_RED = (65535, 9000, 9000)
+SCOPE_WHITE = (65535, 65535, 65535)
+SCOPE_LINGER = 1.2           # seconds the scope stays after the hand leaves
+SCOPE_SWEEP = 0.5            # seconds between checks for new windows
+
+
+class ScopeCursor:
+    """Shows the pointer as a red bullseye scope while the hand is detected.
+
+    The X cursor belongs to a window, not to the pointer alone, so the scope
+    cursor is set on every viewable window and put back when the hand leaves.
+    """
+
+    def __init__(self, display_name: str | None = None):
+        from Xlib import X, display
+        self.X = X
+        self.display = display.Display(display_name)
+        self.root = self.display.screen().root
+        self.cursor = self._make_cursor()
+        self.shown = False
+        self.last_seen = 0.0
+        self.last_sweep = 0.0
+        self.marked = {}                 # window id -> window object
+
+    def _paint(self, pixmap, width):
+        X = self.X
+        centre = SCOPE_SIZE // 2
+        gc = pixmap.create_gc(foreground=1, background=0, line_width=width,
+                              cap_style=X.CapRound, join_style=X.JoinRound)
+        radius = 16
+        pixmap.arc(gc, centre - radius, centre - radius,
+                   2 * radius, 2 * radius, 0, 360 * 64)
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            pixmap.line(gc, centre + dx * 6, centre + dy * 6,
+                        centre + dx * 12, centre + dy * 12)
+            pixmap.line(gc, centre + dx * 19, centre + dy * 19,
+                        centre + dx * 21, centre + dy * 21)
+        dot = max(1, width // 2)
+        pixmap.fill_arc(gc, centre - dot, centre - dot,
+                        2 * dot + 1, 2 * dot + 1, 0, 360 * 64)
+        gc.free()
+
+    def _make_cursor(self):
+        size = SCOPE_SIZE
+        source = self.root.create_pixmap(size, size, 1)
+        mask = self.root.create_pixmap(size, size, 1)
+        for pixmap in (source, mask):
+            gc = pixmap.create_gc(foreground=0)
+            pixmap.fill_rectangle(gc, 0, 0, size, size)
+            gc.free()
+        self._paint(mask, 5)             # wide white outline (mask only)
+        self._paint(source, 2)           # red scope lines
+        cursor = source.create_cursor(mask, SCOPE_RED, SCOPE_WHITE,
+                                      size // 2, size // 2)
+        source.free()
+        mask.free()
+        return cursor
+
+    def _set_cursor_on(self, window, force=False):
+        if not force and window.id in self.marked:
+            return
+        try:
+            attrs = window.get_attributes()
+            if attrs.win_class != self.X.InputOutput:
+                return                      # input-only windows refuse cursors
+            window.change_attributes(cursor=self.cursor)
+            self.marked[window.id] = window
+        except Exception:                    # window went away
+            pass
+
+    def _apply_to_windows(self, force=False):
+        pending = [self.root]
+        while pending:
+            window = pending.pop()
+            try:
+                children = window.query_tree().children
+            except Exception:                # window was destroyed
+                continue
+            pending.extend(children)
+            self._set_cursor_on(window, force)
+
+    def _restore(self):
+        for window in list(self.marked.values()):
+            try:
+                window.change_attributes(cursor=0)   # 0 = normal cursor
+            except Exception:
+                pass
+        self.marked.clear()
+
+    def update(self, hand_seen: bool, now: float | None = None) -> None:
+        """Call each frame with True while a hand is seen."""
+        moment = time.time() if now is None else now
+        if hand_seen:
+            self.last_seen = moment
+            if not self.shown:
+                self.shown = True
+                self._apply_to_windows()
+                self.last_sweep = moment
+        elif self.shown and moment - self.last_seen > SCOPE_LINGER:
+            self.shown = False
+            self._restore()
+            self._sync()
+            return
+        if self.shown and moment - self.last_sweep >= SCOPE_SWEEP:
+            self.last_sweep = moment
+            # Re-apply: an app can change its own cursor while we point at it.
+            self._apply_to_windows(force=True)
+        if self.shown:
+            self._sync()
+
+    def _sync(self):
+        try:
+            self.display.sync()
+        except Exception:                    # a window died mid-sweep
+            pass
+
+    def close(self) -> None:
+        try:
+            if self.shown:
+                self.shown = False
+                self._restore()
+                self._sync()
+        except Exception:
+            pass
+        try:
+            self.display.close()
+        except Exception:
+            pass
+
+
 # --------------------------------------------- following the detector
 
 def follow_signal(signal_path: Path = SIGNAL_FILE, seconds: float = 0,
@@ -345,6 +550,7 @@ def follow_signal(signal_path: Path = SIGNAL_FILE, seconds: float = 0,
     this needs no camera and no second reader of the webcam.
     """
     pointer = None if dry_run else X11Pointer()
+    scope = None if dry_run else ScopeCursor()
     hand = HandPointer(screen=pointer.size if pointer else screen)
     log(f"following {signal_path.name}" + (" (dry run)" if dry_run else ""))
     deadline = time.time() + seconds if seconds else None
@@ -373,22 +579,32 @@ def follow_signal(signal_path: Path = SIGNAL_FILE, seconds: float = 0,
                 if spot.get("x") is not None and spot.get("y") is not None:
                     action = hand.update((spot["x"], spot["y"]),
                                          spot.get("gesture"))
-                    if action["move"]:
-                        if dry_run:
-                            log(f"would move to {action['move']}")
-                        else:
-                            pointer.move(*action["move"])
-                    if action["click"]:
-                        if not dry_run:
-                            pointer.press()
-                    if action["release"] and not dry_run:
-                        pointer.release()
+                else:
+                    # The hand left the frame: let go, never hold the button.
+                    action = hand.update(None, None)
+                if action["move"]:
+                    if dry_run:
+                        log(f"would move to {action['move']}")
+                    else:
+                        pointer.move(*action["move"])
+                if action["click"]:
+                    if not dry_run:
+                        pointer.press()
+                if action["release"] and not dry_run:
+                    pointer.release()
+                if scope is not None:
+                    scope.update(name is not None
+                                 and spot.get("x") is not None
+                                 and spot.get("y") is not None
+                                 and spot.get("gesture") is not None)
             time.sleep(delay)
     except KeyboardInterrupt:
         pass
     finally:
         if pointer is not None:
             pointer.release()
+        if scope is not None:
+            scope.close()
     log(f"stopped after {hand.moves} moves and {hand.clicks} clicks")
     return 0
 
@@ -456,7 +672,7 @@ class CameraStalled(Exception):
     """A camera read that never came back."""
 
 
-def _read_with_timeout(capture, timeout: float = 3.0):
+def _read_with_timeout(capture, timeout: float = READ_TIMEOUT):
     """capture.read(), but a wedged V4L2 read cannot hang the pointer."""
     import signal as _signal
 
@@ -540,6 +756,7 @@ def run(camera_index: int = 0, seconds: float = 0, dry_run: bool = False,
 
     # A dry run must work with no display at all, so it touches no X server.
     pointer = None if dry_run else X11Pointer()
+    scope = None if dry_run else ScopeCursor()
     hand = HandPointer(screen=pointer.size if pointer else screen)
     log("hand mouse waiting for the detector to hand over the camera")
     deadline = time.time() + seconds if seconds else None
@@ -555,6 +772,8 @@ def run(camera_index: int = 0, seconds: float = 0, dry_run: bool = False,
                     capture = None
                     hand.set_person(None)
                     log("session over; camera released for the detector")
+                if scope is not None:
+                    scope.update(False)
                 time.sleep(0.5)
                 continue
             if capture is None:
@@ -568,7 +787,7 @@ def run(camera_index: int = 0, seconds: float = 0, dry_run: bool = False,
                 except CameraStalled:
                     capture = None
                 if capture is None:
-                    time.sleep(0.5)      # the detector is still letting go
+                    time.sleep(0.2)      # the detector is still letting go
                     continue
                 log(f"owning the camera for {session['name'] or 'a person'}"
                     f" · {session['left']:.0f}s left")
@@ -584,7 +803,7 @@ def run(camera_index: int = 0, seconds: float = 0, dry_run: bool = False,
                     log("the camera keeps stalling; giving up so the "
                         "detector can have it back")
                     return 1
-                time.sleep(0.5)
+                time.sleep(0.2)
                 continue
             if not ok:
                 time.sleep(0.05)
@@ -606,12 +825,17 @@ def run(camera_index: int = 0, seconds: float = 0, dry_run: bool = False,
                 pointer.release()
             publish_state(cv2, frame, session.get("name"), point, gesture,
                           signal_path)
+            if scope is not None:
+                scope.update(hand.person is not None and point is not None
+                             and gesture is not None)
             time.sleep(delay)
     except KeyboardInterrupt:
         pass
     finally:
         if pointer is not None:
             pointer.release()
+        if scope is not None:
+            scope.close()
         if capture is not None:
             capture.release()
     log(f"stopped after {hand.moves} moves and {hand.clicks} clicks")
@@ -662,9 +886,25 @@ def self_test() -> int:
           action["move"] is not None and action["move"][0] < 1000
           and action["move"][1] < 500, str(action["move"]))
     action = pointer.update((0.5, 0.5), "fist")
+    check("one fist frame does not click yet", action["click"] is False, str(action))
+    action = pointer.update((0.5, 0.5), "fist")
     check("a fist clicks", action["click"] is True, str(action))
+    check("the click stays on the pointed spot", action["move"] is None, str(action))
+    action = pointer.update((0.5, 0.5), "point")
+    check("one open-hand frame does not release yet",
+          action["release"] is False, str(action))
     action = pointer.update((0.5, 0.5), "point")
     check("opening the hand releases the button", action["release"] is True, str(action))
+
+    dragger = HandPointer(screen=(1000, 500), smoothing=1.0)
+    dragger.set_person("David")
+    dragger.update((0.5, 0.5), "point")
+    dragger.update((0.5, 0.5), "fist")
+    dragger.update((0.5, 0.5), "fist")
+    action = dragger.update((0.55, 0.5), "fist")
+    check("holding a fist drags without a jump",
+          action["move"] is not None and action["move"][0] > 520
+          and abs(action["move"][0] - 578) <= 2, str(action["move"]))
 
     stranger = HandPointer(screen=(1000, 500), smoothing=1.0)
     stranger.set_person(None)

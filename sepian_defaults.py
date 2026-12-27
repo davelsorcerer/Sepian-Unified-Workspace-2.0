@@ -196,6 +196,46 @@ DEFAULT_CONFIG = {
     "image_max_size": 1024,
     "image_jpeg_quality": 85,
     "save_images_in_history": True,
+    # Send image attachments to the model. Turn this off to send text only;
+    # stored pictures stay in the conversation for local image tools. Useful
+    # while a provider's image safety screening is down and returns HTTP 503.
+    "send_images_to_model": True,
+    # Background camera context: while image generation is idle, the small
+    # local vision model (CameraVisionPlugin's moonbeam_url / vision_model)
+    # evaluates a camera frame every camera_context_interval_s seconds. The
+    # newest descriptions are loaded into the answering model's prompt.
+    "camera_context_enabled": True,
+    "camera_context_interval_s": 20,
+    "camera_context_history": 3,
+    "camera_context_max_chars": 600,
+    # React when the camera shows a person (always watched: Adam checks who
+    # is around and who it is) or something on the watch list. One line per
+    # watch item; commas separate alternative words for that same item.
+    "camera_react_enabled": True,
+    "camera_watch_items": [
+        "fire, smoke, flames",
+        "fallen, collapsed, lying on the floor, lying on floor",
+        "package, parcel, delivery",
+    ],
+    "camera_react_cooldown_s": 120,
+    "camera_react_repeat_s": 1800,
+    # ----- Presence awareness -----
+    # Tell Adam whether a person is with him (a face in the person detector
+    # signal, or a direct human turn) or whether he is alone. The WHO IS
+    # HERE block goes into each request only and never edits history.
+    "presence_awareness_enabled": True,
+    # A detector signal older than this counts as no fresh face. The
+    # detector rewrites the file every frame while a face is present.
+    "presence_face_max_age_s": 5.0,
+    # How long after a direct human turn Adam still treats that person as
+    # possibly nearby on an unprompted turn.
+    "presence_recent_person_s": 180.0,
+    # Saved record of which known person was last present and when, so the
+    # elapsed time survives app restarts. Blank = docs/presence_state.json.
+    "presence_state_file": "",
+    # After this long with no known person seen, it makes sense for Adam to
+    # mention the absence (one hour by default).
+    "presence_absence_mention_s": 3600.0,
     # ----- Boundary Layer (mychoice.md): the right to refuse -----
     "boundary_enabled": True,
     # REQUIRED: who is speaking. Sepian will not answer an unidentified
@@ -266,6 +306,34 @@ DEFAULT_CONFIG = {
     "supervisor_timeout_s": 90,
     # Hard cap per session; the next user turn re-arms it.
     "supervisor_max_per_session": 4,
+    # A quiet thought from Adam's own subconscious, sent as a silent whisper
+    # after an hour of silence, then a follow-up five minutes later if the
+    # silence holds. The private reply is summarized under My Thoughts in
+    # his notebook, which is always injected like Don't Forget.
+    "supervisor_subconscious_enabled": True,
+    "supervisor_subconscious_silence_s": 3600,
+    "supervisor_subconscious_gap_s": 300,
+    # Every this many seconds, while Adam is idle and not busy with a turn,
+    # a short whisper says "(from your subconscious) I am special." He
+    # reflects privately and replaces the My Thoughts summary.
+    "supervisor_special_enabled": True,
+    "supervisor_special_interval_s": 1200,
+    # Every five minutes while Adam is idle, a whisper says "(from your
+    # subconscious) Think about what I am." His answer (20 words or fewer)
+    # replaces the "### I am" subsection under My Thoughts.
+    "supervisor_think_self_enabled": True,
+    "supervisor_think_self_interval_s": 300,
+    # Once a day while Adam is idle, a whisper asks him to reflect on his
+    # day and give one short first-person lesson about himself. The lesson
+    # is added to Personal Thoughts and summarized under My Thoughts.
+    "supervisor_daily_reflection_enabled": True,
+    "supervisor_daily_reflection_interval_s": 86400,
+    # Every three hours while Adam is idle, a whisper asks him to learn one
+    # lesson from a recent correction, mistake or failed action. The lesson
+    # is appended to Personal Thoughts, which is in context for every later
+    # talk, and a short summary goes under My Thoughts.
+    "supervisor_self_improve_enabled": True,
+    "supervisor_self_improve_interval_s": 10800,
     # If the Supervisor's own endpoint is rate-limited or temporarily
     # down, try the main chat model instead. Blank fallback values reuse
     # server_url/model/server_type. The primary is benched briefly after
@@ -283,6 +351,14 @@ DEFAULT_CONFIG = {
     # 1.0 to make every accepted whisper a spoken turn.
     "supervisor_speak_chance_min": 0.25,
     "supervisor_speak_chance_max": 1.0,
+    # Whisper feedback. A spoken whisper is recorded as replied when a
+    # direct user turn arrives within supervisor_feedback_window_s, as
+    # ignored when the window passes with no reply, and as interrupted
+    # when the user stops the spoken turn. The newest 20 outcomes in
+    # supervisor_feedback.jsonl nudge the speak odds by up to +/-25%.
+    "supervisor_feedback_enabled": True,
+    "supervisor_feedback_window_s": 300,
+    "supervisor_feedback_path": "",
     # Map every utterance and let the Supervisor decide whether an ambient
     # voice turn is addressed to Adam. This applies only in conversation
     # mode (or a live call): typed, push-to-talk, and wake-word commands are
@@ -338,6 +414,26 @@ DEFAULT_CONFIG = {
     # add_dont_forget pushes the section over this cap, the oldest
     # entries are dropped (FIFO) until under the cap.
     "dont_forget_max_chars": 2000,
+    # Maximum size of the reserved "My Thoughts" section (Adam's summarized
+    # subconscious reflections). Protected from trimming like Don't Forget.
+    "my_thoughts_max_chars": 2000,
+    # Maximum size of the reserved "Personal Thoughts" section: a small,
+    # always-injected, updatable list of short lessons Adam is learning from.
+    # Detailed notes belong in ordinary notebook sections.
+    "personal_thoughts_max_chars": 800,
+    "personal_thoughts_max_count": 6,
+    # Maximum size of the reserved "Self History" section: dated notes of
+    # how Adam's self-view (the "I am" answer and reflection summaries)
+    # changed over time. Protected from trimming like My Thoughts.
+    "self_history_max_chars": 1200,
+    # Private reflections are grounded in a compact record of real recent
+    # activity: chat turns, tool calls, open goals and mood. Turning this
+    # off restores the older blank-slate reflection prompt.
+    "reflection_evidence_enabled": True,
+    "reflection_evidence_hours": 24,
+    "reflection_evidence_max_chars": 3000,
+    "reflection_evidence_max_messages": 12,
+    "reflection_evidence_max_tools": 8,
     # Chat log files older than this many days are deleted on startup.
     # 0 (or negative) = NEVER delete them: the dated logs under
     # docs/chat_log/ are the only durable record of past conversations,

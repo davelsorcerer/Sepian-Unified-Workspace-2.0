@@ -83,7 +83,8 @@ class AppLauncherPlugin(SepianPlugin):
     def get_description(self) -> str:
         return (
             "Launches installed desktop applications by name. Finds apps from "
-            "XDG .desktop entries and uses gio/gtk-launch without a shell."
+            "XDG .desktop entries and starts the Exec line without a shell, "
+            "with gio/gtk-launch as a fallback."
         )
 
     def get_commands(self) -> List[str]:
@@ -416,7 +417,40 @@ class AppLauncherPlugin(SepianPlugin):
     # Launching
     # ------------------------------------------------------------------
 
-    def _run_launcher(self, argv: Sequence[str]) -> Tuple[int, str]:
+    def _launch_env(self) -> Dict[str, str]:
+        """Return an environment that can open a window on the user's desktop.
+
+        A systemd user service can start without DISPLAY/XAUTHORITY even when
+        the desktop session has them. Without them a GUI app exits at once,
+        and `gio launch` still exits 0, so the launch looks successful.
+        """
+        env = os.environ.copy()
+        if not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
+            runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+            wayland = os.path.join(runtime, "wayland-0")
+            if os.path.exists(wayland):
+                env["WAYLAND_DISPLAY"] = "wayland-0"
+            else:
+                try:
+                    sockets = sorted(
+                        name for name in os.listdir("/tmp/.X11-unix")
+                        if name.startswith("X") and name[1:].isdigit())
+                except OSError:
+                    sockets = []
+                if sockets:
+                    env["DISPLAY"] = ":" + sockets[0][1:]
+        if not env.get("XAUTHORITY"):
+            runtime = env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+            for candidate in (os.path.join(runtime, "gdm", "Xauthority"),
+                              os.path.join(runtime, "Xauthority"),
+                              os.path.join(Path.home(), ".Xauthority")):
+                if os.path.exists(candidate):
+                    env["XAUTHORITY"] = candidate
+                    break
+        return env
+
+    def _run_launcher(self, argv: Sequence[str], env: Optional[Dict[str, str]] = None
+                      ) -> Tuple[int, str]:
         try:
             proc = subprocess.run(
                 list(argv),
@@ -424,6 +458,7 @@ class AppLauncherPlugin(SepianPlugin):
                 stderr=subprocess.PIPE,
                 text=True,
                 timeout=self.launch_timeout,
+                env=env,
                 start_new_session=True,
             )
         except subprocess.TimeoutExpired:
@@ -444,7 +479,7 @@ class AppLauncherPlugin(SepianPlugin):
         if not (os.path.isabs(executable) and os.access(executable, os.X_OK)) \
                 and not shutil.which(executable):
             return False, f"executable not found: {executable}"
-        env = os.environ.copy()
+        env = dict(self._launch_env())
         env.update(extra_env)
         try:
             subprocess.Popen(
@@ -464,27 +499,11 @@ class AppLauncherPlugin(SepianPlugin):
     def _launch(self, app: DesktopApp, uri: Optional[str] = None
                 ) -> Dict[str, Any]:
         errors: List[str] = []
+        launch_env = self._launch_env()
 
-        gio = shutil.which("gio")
-        if gio:
-            argv = [gio, "launch", app.path]
-            if uri:
-                argv.append(uri)
-            code, detail = self._run_launcher(argv)
-            if code == 0:
-                return {"ok": True, "method": "gio launch"}
-            errors.append(f"gio launch exited {code}" + (f": {detail}" if detail else ""))
-
-        gtk = shutil.which("gtk-launch")
-        if gtk:
-            argv = [gtk, app.desktop_id]
-            if uri:
-                argv.append(uri)
-            code, detail = self._run_launcher(argv)
-            if code == 0:
-                return {"ok": True, "method": "gtk-launch"}
-            errors.append(f"gtk-launch exited {code}" + (f": {detail}" if detail else ""))
-
+        # Start the Exec line first: it detaches at once and reports a real
+        # failure (missing binary, no display). gio launch can wait for the
+        # app to exit or return 0 after the app dies at startup.
         if self.allow_executables:
             started, detail = self._start_via_exec(app, uri)
             if started:
@@ -492,6 +511,26 @@ class AppLauncherPlugin(SepianPlugin):
             errors.append(f"Exec fallback failed: {detail}")
         else:
             errors.append("Exec fallback disabled")
+
+        gio = shutil.which("gio")
+        if gio and (launch_env.get("DISPLAY") or launch_env.get("WAYLAND_DISPLAY")):
+            argv = [gio, "launch", app.path]
+            if uri:
+                argv.append(uri)
+            code, detail = self._run_launcher(argv, env=launch_env)
+            if code == 0:
+                return {"ok": True, "method": "gio launch"}
+            errors.append(f"gio launch exited {code}" + (f": {detail}" if detail else ""))
+
+        gtk = shutil.which("gtk-launch")
+        if gtk and (launch_env.get("DISPLAY") or launch_env.get("WAYLAND_DISPLAY")):
+            argv = [gtk, app.desktop_id]
+            if uri:
+                argv.append(uri)
+            code, detail = self._run_launcher(argv, env=launch_env)
+            if code == 0:
+                return {"ok": True, "method": "gtk-launch"}
+            errors.append(f"gtk-launch exited {code}" + (f": {detail}" if detail else ""))
 
         return {
             "ok": False,

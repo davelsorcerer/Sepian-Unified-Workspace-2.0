@@ -3,10 +3,12 @@
 """phone_plugin.py -- Adam's real telephone line.
 
 Lets Adam use the number the same way David does: place an outbound call,
-read the line's state, hang up, or list the people he may call.
+send a text message, read the line's state, hang up, or list the people
+he may call.
 
 Commands:
   call          args: to, message (optional spoken message first)
+  text          args: to, message (the words to send as an SMS)
   status        configured, number, webhook, recent calls
   hangup        args: sid (optional; the newest active call by default)
   contacts      the owner and the allowed numbers
@@ -51,11 +53,11 @@ class PhonePlugin(SepianPlugin):
 
     def get_description(self) -> str:
         return ("Adam's real telephone number. He can place a call to an "
-                "approved contact and talk on the line, or report the "
-                "number and the recent calls.")
+                "approved contact and talk on the line, send a text "
+                "message, or report the number and the recent calls.")
 
     def get_commands(self) -> List[str]:
-        return ["call", "status", "hangup", "contacts"]
+        return ["call", "status", "hangup", "contacts", "text"]
 
     def get_default_config(self) -> Dict[str, Any]:
         return {"enabled": True}
@@ -95,6 +97,20 @@ class PhonePlugin(SepianPlugin):
                 result["message"] = (
                     f"Calling {result.get('pretty') or to}. The line will "
                     "greet them as Adam.")
+            return result
+        if cmd in ("text", "sms", "send_text"):
+            to = str(args.get("to") or args.get("number") or "").strip()
+            if not to:
+                return {"ok": False, "error": "text needs a number in args.to"}
+            body = str(args.get("message") or args.get("body")
+                       or args.get("text") or "").strip()
+            if not body:
+                return {"ok": False,
+                        "error": "text needs the words to send in args.message"}
+            result = self._phone().send_text(to, body)
+            if result.get("ok"):
+                result["message"] = (f"Text sent to "
+                                     f"{result.get('pretty') or to}.")
             return result
         if cmd in ("status", "state"):
             return self._status()
@@ -136,6 +152,14 @@ class PhonePlugin(SepianPlugin):
             if result.get("ok"):
                 return "I hung up the call."
             return result.get("error") or "There is no call to hang up."
+        match = re.match(r"^(?:text|message|sms)\s+(\+?[\d][\d\s().-]{5,20})(?:\s+(?:and\s+)?(?:say|saying|that)?\s*(.*))?$",
+                         clean, re.IGNORECASE)
+        if match:
+            to, message = match.group(1), (match.group(2) or "").strip()
+            result = self._phone().send_text(to, message)
+            if result.get("ok"):
+                return f"Texting {result.get('pretty') or to}."
+            return result.get("error") or "I could not send that text."
         match = re.match(r"^call\s+(\+?[\d][\d\s().-]{5,20})(?:\s+(?:and\s+)?(?:say|tell them)?\s*(.*))?$",
                          clean, re.IGNORECASE)
         if match:

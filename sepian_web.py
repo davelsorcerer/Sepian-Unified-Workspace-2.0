@@ -21,9 +21,9 @@ asks anyone to type it any more: it is a convenience for the machine's own
 links, not a gate.
 
 The password in `~/sepian_server_mount/web_password` remains the narrower
-owner gate: Settings, Files, the HoMo apps and every API behind them need
-it (entered once per browser, remembered for 12 hours). Chat needs only the
-account.
+owner gate: Settings, Files, the HoMo plugins and every API behind them need
+it (entered once per browser, remembered for a year, even after Sepian
+restarts). Chat needs only the account.
 """
 
 import argparse
@@ -52,14 +52,21 @@ from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, WSMsgType, web
 
 import remote_stt
 import sepian_env
+import sepian_lights
 import sepian_phone
+import sepian_launcher
+import sepian_market
+import sepian_navigation
+import sepian_nav_voice
+import sepian_routing
 import homo_audio
 import homo_memory
 from homo_media import MEDIA_KINDS, media_kind_for, media_mime_for
 import homo_tunes
 from house import get_house
 from sepian_instances import close_instance, list_instances
-from sepian_web_app import SepianWebApp
+from sepian_web_app import (SepianWebApp, UNCENSORED_MODEL,
+                            UNCENSORED_MODEL_URL, uncensored_model_on)
 import sepian_web_accounts as web_accounts
 from sepian_web_browser import BrowseError, fetch_page, open_download
 from sepian_turn_session import NO_ORIGIN, current_turn_origin
@@ -78,13 +85,15 @@ PHONE_WEBHOOK_PATHS = frozenset({
 PROJECT_ROOT = Path(__file__).resolve().parent
 TOKEN_FILE = Path(os.path.expanduser("~/sepian_server_mount/web_token"))
 PASSWORD_FILE = Path(os.path.expanduser("~/sepian_server_mount/web_password"))
+UNLOCK_FILE = Path(os.path.expanduser("~/sepian_server_mount/web_unlocks.json"))
 UNLOCK_COOKIE = "sepian_unlock"
 # Signed-in chat accounts. This is not the owner's password: it only names
 # the visitor and keeps their own conversation.
 ACCOUNT_COOKIE = "sepian_user"
-UNLOCK_SECONDS = 12 * 3600
+UNLOCK_SECONDS = 365 * 24 * 3600
 UNLOCKS = {}
 UNLOCKS_LOCK = threading.Lock()
+UNLOCKS_LOADED = [False]
 UNLOCK_FAILURES = {}
 UNLOCK_FAIL_MAX = 5
 UNLOCK_FAIL_LOCK = 60
@@ -98,7 +107,7 @@ BROWSER_CHUNK = 64 * 1024
 # cleans that card through this server. The browser cannot call Adam directly
 # (other origin, no CORS), and this keeps the page same-origin.
 GPU_MEMORY_URL = os.environ.get("HOMO_MEMORY_GPU_URL",
-                                "http://10.0.0.63:8077").rstrip("/")
+                                "http://10.0.0.12:8077").rstrip("/")
 GPU_MEMORY_TOKEN = os.environ.get("ADAM_IMAGE_TOKEN", "")
 
 # HoMo Pics is a small standalone studio kept beside this project (~/HomoPics)
@@ -116,9 +125,9 @@ _pics_started_at = [0.0]
 LOCAL_HF_HUB = Path(os.path.expanduser("~/.cache/huggingface/hub"))
 LOCAL_WHISPER_CACHE = Path(os.path.expanduser("~/.cache/whisper"))
 # A local chat model needs a context that fits on Adam's 8 GB card: the
-# uncensored 9B runs 100% on the GPU at 16k tokens (6.0 GB). The configured
-# 1,000,000 is meant for the hosted API, which ignores it.
-LOCAL_MAIN_NUM_CTX = 16384
+# uncensored 9B fits 32k tokens (6.0 GB VRAM). The configured 1,000,000 is
+# meant for the hosted API, which ignores it.
+LOCAL_MAIN_NUM_CTX = 32768
 # A cold 7 GB model takes over a minute to load and read the prompt on Adam,
 # so the 60 s first-chunk timeout would abandon a perfectly good turn.
 LOCAL_MAIN_TIMEOUT = 240
@@ -289,6 +298,89 @@ def _lookup_loaded(loaded, name):
     return None
 
 
+def _apply_main_model(app, target, remember=True):
+    """Apply one main-model choice and save it, updating live members."""
+    cfg = app.cfg
+    model = str(target.get("model") or "").strip()
+    url = str(target.get("server_url") or cfg.get("server_url") or "").strip()
+    stype = str(target.get("server_type") or "ollama").strip().lower()
+    current = (cfg.get("model"), cfg.get("server_url"), cfg.get("server_type"))
+    if remember and (model, url, stype) != current:
+        # One level of undo: whatever Sepian used before this switch is
+        # exactly what "Change back" and the Uncensored toggle restore.
+        cfg["main_model_previous"] = {
+            "model": cfg.get("model"),
+            "server_url": cfg.get("server_url"),
+            "server_type": cfg.get("server_type"),
+            "num_ctx": cfg.get("num_ctx"),
+            "disable_model_thinking": cfg.get("disable_model_thinking"),
+            "request_timeout": cfg.get("request_timeout"),
+            "stream_chunk_timeout": cfg.get("stream_chunk_timeout"),
+        }
+    cfg["model"] = model
+    cfg["server_url"] = url
+    cfg["server_type"] = stype
+    if target.get("num_ctx"):
+        cfg["num_ctx"] = int(target["num_ctx"])
+    if "disable_model_thinking" in target:
+        cfg["disable_model_thinking"] = bool(target["disable_model_thinking"])
+    for key in ("request_timeout", "stream_chunk_timeout"):
+        if target.get(key):
+            cfg[key] = int(target[key])
+    app._save_config()
+    # The same live members apply_settings() updates, so the next turn
+    # already uses the new model.
+    app.model_name = cfg["model"]
+    app.server_url = cfg["server_url"]
+    app.server_type = cfg["server_type"]
+    try:
+        app._rebuild_system_prompt()
+    except Exception:
+        pass
+    print(f"[web] main model -> {app.model_name} "
+          f"({app.server_type} @ {app.server_url})", flush=True)
+    try:
+        app.publish({"type": "flags", "flags": app._web_flags()})
+    except Exception:
+        pass
+
+
+def _set_uncensored_model(app, on):
+    """The Uncensored Model toggle: local uncensored model on or back off."""
+    cfg = app.cfg
+    if on:
+        if uncensored_model_on(cfg):
+            return {"ok": True, "on": True, "model": app.model_name,
+                    "server_url": app.server_url,
+                    "message": "Uncensored model is already on."}
+        _apply_main_model(app, {
+            "model": UNCENSORED_MODEL,
+            "server_url": UNCENSORED_MODEL_URL,
+            "server_type": "ollama",
+            "num_ctx": LOCAL_MAIN_NUM_CTX,
+            "disable_model_thinking": True,
+            "request_timeout": LOCAL_MAIN_TIMEOUT,
+            "stream_chunk_timeout": LOCAL_MAIN_TIMEOUT,
+        }, remember=True)
+        return {"ok": True, "on": True, "model": app.model_name,
+                "server_url": app.server_url, "server_type": app.server_type,
+                "message": "Uncensored model on: " + app.model_name + "."}
+    if not uncensored_model_on(cfg):
+        return {"ok": True, "on": False, "model": app.model_name,
+                "server_url": app.server_url,
+                "message": "Standard model is already on."}
+    previous = cfg.get("main_model_previous")
+    if not isinstance(previous, dict) or not previous.get("model"):
+        return {"ok": False,
+                "error": "No previous main model saved to switch back to."}
+    target = dict(previous)
+    cfg.pop("main_model_previous", None)
+    _apply_main_model(app, target, remember=False)
+    return {"ok": True, "on": False, "model": app.model_name,
+            "server_url": app.server_url, "server_type": app.server_type,
+            "message": "Back to " + app.model_name + "."}
+
+
 async def _models_snapshot(app):
     """Assemble the model menu from the live config and the model boxes."""
     cfg = dict(getattr(app, "cfg", None) or {})
@@ -321,15 +413,20 @@ async def _models_snapshot(app):
             "local", "", box="this box", device="CPU")]})
 
     whisper_items = []
+    stt_url = str(cfg.get("stt_url") or "").strip()
     whisper_model = str(cfg.get("whisper_model") or "")
     if whisper_model:
         path = LOCAL_WHISPER_CACHE / (whisper_model + ".pt")
         detail = "local Whisper cache, browser-voice fallback"
         if path.exists():
             detail += " · " + _human_size(path.stat().st_size)
+        # When a speech-to-text server is set up, only that model is active.
+        # The local Whisper is a standby fallback for that server and must
+        # not show up in "Active now" beside it.
         whisper_items.append(_model_item(
             whisper_model, str(path), detail,
-            "active" if _local_whisper_loaded() else "fallback", "ok",
+            "active" if (_local_whisper_loaded() and not stt_url)
+            else "fallback", "ok",
             box="this box", device="CPU"))
 
     headers = {}
@@ -475,7 +572,10 @@ async def _models_snapshot(app):
         for item in group["items"]:
             if item.get("state") != "active":
                 continue
-            key = (item["name"].lower(),
+            name_key = item["name"].strip().lower()
+            if name_key.endswith(":latest"):
+                name_key = name_key[:-7]
+            key = (name_key,
                    (item.get("box") or item["location"]).lower())
             if key in seen:          # the same model under a role and Ollama
                 continue
@@ -1351,11 +1451,35 @@ def _account_for(request):
     return web_accounts.session_account(cookie)
 
 
+def _account_chat(account):
+    """The chat id for an account: its house's chat, or its own chat.
+
+    Every house, including Home, has one shared chat saved in its own file.
+    The Home house chat is separate from the computer's local chat. An
+    account with no house (or whose house is no longer set up) keeps its
+    personal saved chat.
+    """
+    if not account:
+        return ""
+    house_id = str(account.get("house") or "").strip()
+    if not house_id and account.get("key"):
+        saved = web_accounts.get_account(account.get("key"))
+        house_id = str((saved or {}).get("house") or "").strip()
+    if house_id and sepian_lights.get_house(house_id) is not None:
+        key = web_accounts.house_chat_key(house_id)
+        if key:
+            return key
+    return web_accounts.chat_key(account.get("key"))
+
+
 def _connection_chat(request, value=None):
     """The chat a request belongs to.
 
-    A signed-in account owns one conversation everywhere it signs in, so a
-    phone and a laptop are the same chat and it is saved between visits.
+    A signed-in account uses the saved chat of its house. Every house,
+    including Home, has one shared saved chat; the Home house chat is kept
+    apart from the computer's local chat. An account with no house keeps
+    its own saved chat. The house comes from the account record, never
+    from the request.
 
     Eva2's own connections all share one conversation -- the machine's own,
     kept in the default chat -- so a second local tab continues the chat
@@ -1368,7 +1492,7 @@ def _connection_chat(request, value=None):
 
     account = _account_for(request)
     if account:
-        key = web_accounts.chat_key(account.get("key"))
+        key = _account_chat(account)
         if key:
             return key
     if _from_this_machine(request):
@@ -1431,16 +1555,48 @@ def _password():
     return password
 
 
+def _load_unlocks_locked():
+    """Load saved unlock sessions once, so a restart keeps them valid."""
+    if UNLOCKS_LOADED[0]:
+        return
+    UNLOCKS_LOADED[0] = True
+    try:
+        raw = json.loads(UNLOCK_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    if not isinstance(raw, dict):
+        return
+    now = time.time()
+    for token, expires in raw.items():
+        if (isinstance(token, str) and token
+                and isinstance(expires, (int, float)) and expires > now):
+            UNLOCKS[token] = float(expires)
+
+
+def _save_unlocks_locked():
+    """Write the unlock sessions for the next server start."""
+    try:
+        UNLOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+        temp = UNLOCK_FILE.with_name(UNLOCK_FILE.name + ".tmp")
+        temp.write_text(json.dumps(UNLOCKS), encoding="utf-8")
+        os.chmod(temp, 0o600)
+        os.replace(temp, UNLOCK_FILE)
+    except Exception as exc:
+        print(f"[web] could not save unlock sessions: {exc}", flush=True)
+
+
 def _unlocked(session):
     """Whether a cookie came from a correct password, and is still fresh."""
     if not session:
         return False
     with UNLOCKS_LOCK:
+        _load_unlocks_locked()
         expires = UNLOCKS.get(session)
         if expires is None:
             return False
         if expires < time.time():
             UNLOCKS.pop(session, None)
+            _save_unlocks_locked()
             return False
     return True
 
@@ -1448,7 +1604,13 @@ def _unlocked(session):
 def _unlock_session():
     session = secrets.token_urlsafe(24)
     with UNLOCKS_LOCK:
-        UNLOCKS[session] = time.time() + UNLOCK_SECONDS
+        _load_unlocks_locked()
+        now = time.time()
+        for token in [key for key, expires in UNLOCKS.items()
+                      if expires < now]:
+            UNLOCKS.pop(token, None)
+        UNLOCKS[session] = now + UNLOCK_SECONDS
+        _save_unlocks_locked()
     return session
 
 
@@ -1487,10 +1649,67 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     # own connections keep working without one.
     account_required = not allow_no_auth
 
+    # Public site (sepian6.com) and owner site (ds.sepian6.com) share this
+    # server and are told apart by the Host header that cloudflared sends.
+    # The public site has no sign-in and no owner controls. The owner site
+    # asks for the owner password once, then opens everything.
+    PUBLIC_HOSTS = {"sepian6.com", "www.sepian6.com"}
+    OWNER_HOST = "ds.sepian6.com"
+
+    def request_mode(request):
+        host = (request.headers.get("Host") or "").split(":")[0]
+        host = host.strip().lower()
+        if host in PUBLIC_HOSTS:
+            return "public"
+        if host == OWNER_HOST:
+            return "owner"
+        return "default"
+
+    # Pages and APIs that the public site may use: chat and the browser-only
+    # HoMo plugins (Browser, Tunes, Gary and Write). Everything else answers
+    # 404 there and is hidden in the UI.
+    PUBLIC_PATHS = {
+        "/", "/index.html", "/ws", "/api/state", "/api/send",
+        "/api/voice", "/api/tts", "/api/say", "/api/wide",
+        "/api/cartoon/abc", "/api/cartoon/end", "/api/cartoon/prop",
+        "/api/cartoon/character",
+        "/api/attach", "/api/attach/clear", "/api/paste-image",
+        "/api/clientlog", "/api/face/asset", "/api/house",
+        "/api/house/file", "/manifest.webmanifest", "/sw.js",
+        "/downloads",
+        "/tape-measure",
+        "/computational-life.md",
+        "/sepian-owner.apk",
+        # HoMo Market: the public list of Sepian's own Android apps.
+        "/api/market/list",
+        # Plugins that run fully in the browser.
+        "/tunes", "/api/tunes/search", "/api/tunes/play",
+        "/api/tunes/stream",
+        "/homo", "/api/webbrowse", "/api/webbrowse/download",
+        "/gary",
+        # HoMo Write, a browser-only document editor.
+        "/write", "/write/",
+    }
+
+    def public_open(request):
+        path = request.path
+        if path.startswith("/static/"):
+            return True
+        if path == "/write" or path.startswith("/write/"):
+            return True
+        if path in PUBLIC_PATHS:
+            return True
+        return phone_public(request)
+
     # Adam's telephone line.  One bridge for the whole process: call
     # sessions, the outbound rate limit and the clip cache live in it.
     phone = sepian_phone.PhoneBridge(app)
     app.phone = phone
+
+    # Lights houses: the account's house picks which helper gets the Lights
+    # menu actions. Home is the local network of this computer.
+    lights = sepian_lights.LightsService(app)
+    app.lights = lights
 
     def phone_public(request):
         """True for Twilio's webhooks and signed audio clips only."""
@@ -1526,7 +1745,7 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
         manager = getattr(app, "plugin_manager", None)
         if manager is None or not hasattr(manager, "get_plugin"):
             return
-        for name in ("SelfDevPlugin", "ApprovedShellPlugin"):
+        for name in ("SelfDevPlugin", "ApprovedShellPlugin", "TaxPlugin"):
             plugin = manager.get_plugin(name)
             if plugin is not None:
                 plugin.web_gate = turn_allows_power
@@ -1542,7 +1761,8 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     memory_path = WEB_DIR / "memory.html"
     blink_path = WEB_DIR / "blink.html"
     wyze_path = WEB_DIR / "wyze.html"
-    tape_measure_path = WEB_DIR / "tape-measure.html"
+    downloads_path = WEB_DIR / "downloads.html"
+    owner_apk_path = PROJECT_ROOT / "android" / "Owner" / "dist" / "SepianOwner.apk"
 
     def unlocked(request):
         if not password_required:
@@ -1573,6 +1793,48 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     @web.middleware
     async def password_gate(request, handler):
         """Chat stays open; everything else asks for the password."""
+        mode = request_mode(request)
+        if mode == "public":
+            path = request.path
+            if path in ("/unlock", "/login", "/account"):
+                if request.method in ("GET", "HEAD"):
+                    raise web.HTTPFound("/")
+                return web.json_response(
+                    {"ok": False, "error": "not found"}, status=404)
+            if public_open(request):
+                return await handler(request)
+            if (request.method in ("GET", "HEAD")
+                    and "text/html" in request.headers.get("Accept", "")):
+                return web.Response(
+                    status=404, content_type="text/html",
+                    text="<!doctype html><meta charset=utf-8>"
+                         "<title>Not found</title>"
+                         "<p>This page is not on the public Sepian site. "
+                         "<a href=\"/\">Go to Sepian</a></p>")
+            return web.json_response(
+                {"ok": False, "error": "not found"}, status=404)
+        if mode == "owner":
+            if authorized(request) or phone_public(request):
+                return await handler(request)
+            path = request.path
+            if (path in ("/unlock", "/login", "/sepian-owner.apk",
+                         "/downloads", "/tape-measure",
+                         "/computational-life.md", "/api/market/list")
+                    or path.startswith("/static/")
+                    or path in ("/manifest.webmanifest", "/sw.js")):
+                return await handler(request)
+            if request.path == "/ws":
+                print(f"[web] ws refused (owner auth) host={request.headers.get('Host')} "
+                      f"origin={request.headers.get('Origin')} "
+                      f"token_cookie={bool(request.cookies.get('sepian_token'))} "
+                      f"unlock_cookie={bool(request.cookies.get(UNLOCK_COOKIE))}",
+                      flush=True)
+            if (request.method in ("GET", "HEAD")
+                    and "text/html" in request.headers.get("Accept", "")):
+                raise web.HTTPFound(
+                    "/unlock?next=" + quote(request.rel_url.path_qs, safe=""))
+            return web.json_response({"ok": False, "error": "locked",
+                                      "needs_password": True}, status=401)
         if (not password_required or authorized(request)
                 or chat_open(request) or phone_public(request)):
             return await handler(request)
@@ -1597,16 +1859,21 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     # sign-in page itself, the owner's token and password forms, and the
     # assets those pages need.
     ACCOUNT_FREE = {"/login", "/unlock", "/account",
-                    # The public download page for the Tape Measure app, and
-                    # the APK under /static/ that it links to.
-                    "/tape-measure",
+                    # The public downloads page for the Sepian Android apps.
+                    "/downloads", "/tape-measure", "/computational-life.md",
                     "/manifest.webmanifest", "/sw.js",
                     # The page's own sign-in dialog talks to these, so they
                     # must stay open to a visitor who has no account yet.
                     "/api/account", "/api/account/register",
-                    "/api/account/login", "/api/account/logout"}
+                    "/api/account/login", "/api/account/logout",
+                    # House helpers have no account cookie. They prove
+                    # themselves with the house token inside the request.
+                    "/api/lights/helper/poll",
+                    "/api/lights/helper/reply"}
 
     def needs_account(request):
+        if request_mode(request) != "default":
+            return False
         if not account_required or _from_this_machine(request):
             return False
         if phone_public(request):
@@ -1641,14 +1908,23 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     # what decides whether a visitor gets this far at all.
     CHAT_OPEN = {
         "/ws", "/api/state", "/api/send", "/api/voice", "/api/tts",
-        "/api/say", "/api/wide",
+        "/api/say", "/api/wide", "/api/cartoon/abc", "/api/cartoon/end",
+        "/api/cartoon/prop", "/api/cartoon/character",
         "/api/attach", "/api/attach/clear", "/api/paste-image",
+        "/api/camera/phone/frame", "/api/camera/phone/stop",
         "/api/clientlog", "/api/face/asset", "/api/house",
         "/api/house/file",
         # Accounts are a chat identity, not the owner's password: a visitor
         # must be able to sign up and in without it.
         "/api/account", "/api/account/register", "/api/account/login",
         "/api/account/logout",
+        # Lights menu for signed-in accounts. The handlers look the house up
+        # from the account session and only run Lights actions there; the
+        # helper routes below check the house token themselves.
+        "/api/lights/state", "/api/lights/action",
+        "/api/lights/house", "/api/lights/house/setup",
+        "/api/lights/house/helper.py",
+        "/api/lights/helper/poll", "/api/lights/helper/reply",
     }
 
     def chat_open(request):
@@ -1658,7 +1934,9 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             return True
         if path.startswith("/static/"):
             return True
-        if path in ("/login", "/unlock", "/account", "/tape-measure",
+        if path in ("/login", "/unlock", "/account", "/downloads",
+                    "/tape-measure", "/sepian-owner.apk",
+                    "/computational-life.md",
                     "/manifest.webmanifest", "/sw.js"):
             return True
         return path in CHAT_OPEN
@@ -1666,8 +1944,17 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
     def guard(request):
         if authorized(request) or chat_open(request):
             return None
+        if request_mode(request) == "public" and public_open(request):
+            return None
         return web.json_response({"ok": False, "error": "locked",
                                   "needs_password": True}, status=401)
+
+    def cartoon_plugin():
+        """The loaded cartoon plugin, or None when it failed to load."""
+        manager = getattr(app, "plugin_manager", None)
+        if manager is None or not hasattr(manager, "get_plugin"):
+            return None
+        return manager.get_plugin("CartoonPlugin")
 
     def camera_plugin():
         """The loaded camera plugin, or None when it is not configured."""
@@ -1770,7 +2057,15 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
         resp.headers["Cache-Control"] = "no-cache"
         return resp
 
-    def index_response():
+    def index_response(mode="default"):
+        if mode == "public":
+            html = index_path.read_text(encoding="utf-8")
+            inject = '<script>window.SEPIAN_MODE="public";</script>'
+            html = html.replace("<head>", "<head>\n" + inject, 1)
+            resp = web.Response(body=html, content_type="text/html",
+                                charset="utf-8")
+            resp.headers["Cache-Control"] = "no-cache"
+            return resp
         return page_response(index_path)
 
     async def index(request):
@@ -1779,7 +2074,7 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
                 supplied, token):
             supplied = ""             # a stale link is simply ignored
         if token_required and supplied:
-            resp = index_response()
+            resp = index_response(request_mode(request))
             resp.set_cookie("sepian_token", token, httponly=True,
                             samesite="Lax", path="/")
             # A token is the stronger secret, so it also opens the plugins
@@ -1790,7 +2085,7 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             return resp
         # Whoever the account gate let through may see the chat page:
         # a signed-in account, or this machine itself.
-        return index_response()
+        return index_response(request_mode(request))
 
     async def homo(request):
         """The HoMo Browser shell, behind the same token as Sepian."""
@@ -1803,7 +2098,8 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             resp.set_cookie("sepian_token", token, httponly=True,
                             samesite="Lax", path="/")
             return resp
-        if token_required and not authorized(request):
+        if (token_required and not authorized(request)
+                and request_mode(request) != "public"):
             return owner_gate(request)
         return page_response(homo_path)
 
@@ -1942,6 +2238,49 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
                                 samesite="Lax", path="/")
         return response
 
+    async def gary_game(request):
+        """HoMo Gary - one self-contained HTML game, playable in a browser."""
+        if (token_required and not authorized(request)
+                and request_mode(request) != "public"):
+            return owner_gate(request)
+        try:
+            body = (PROJECT_ROOT / "plugins" /
+                    "gary_the_crystal_grabber.html").read_bytes()
+        except OSError:
+            return web.Response(status=404, text="HoMo Gary is missing.")
+        return web.Response(body=body, content_type="text/html",
+                            charset="utf-8",
+                            headers={"Cache-Control": "no-cache"})
+
+    write_dir = WEB_DIR / "write"
+
+    async def homo_write_root(request):
+        """Send /write to /write/ so the page's relative assets resolve."""
+        raise web.HTTPFound("/write/")
+
+    async def homo_write(request):
+        """HoMo Write - a browser-only document editor, open to the public site."""
+        if (token_required and not authorized(request)
+                and request_mode(request) != "public"):
+            return owner_gate(request)
+        base = write_dir.resolve()
+        tail = (request.match_info.get("tail") or "").lstrip("/")
+        if not tail:
+            tail = "index.html"
+        target = (base / tail).resolve()
+        try:
+            target.relative_to(base)
+        except ValueError:
+            raise web.HTTPNotFound()
+        if not target.is_file():
+            raise web.HTTPNotFound()
+        headers = {"Cache-Control": "no-cache"}
+        if target.name == "index.html":
+            return web.Response(body=target.read_bytes(),
+                                content_type="text/html", charset="utf-8",
+                                headers=headers)
+        return web.FileResponse(target, headers=headers)
+
     async def tunes(request):
         """The HoMo Tunes music player, behind the same token as Sepian."""
         supplied = request.query.get("t")
@@ -1953,7 +2292,8 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             resp.set_cookie("sepian_token", token, httponly=True,
                             samesite="Lax", path="/")
             return resp
-        if token_required and not authorized(request):
+        if (token_required and not authorized(request)
+                and request_mode(request) != "public"):
             return owner_gate(request)
         return page_response(tunes_path)
 
@@ -2078,12 +2418,13 @@ def build_app(app: SepianWebApp, hub: EventHub, token: str, allow_no_auth: bool)
             font-weight:600; color:#0b0d12; background:#7aa2ff; border:0;
             border-radius:.5rem; cursor:pointer; }}
   .err {{ color:#ff9a9a; font-weight:600; }}
+  a {{ color:#7aa2ff; }}
   code {{ font-size:.9em; color:#c9d3f5; }}
 </style>
 <main>
 <h1>This part of Sepian is gated</h1>
 <p>Chatting, the microphone and the replies stay open. Settings, Files and the
-other HoMo apps need the password saved on this computer in
+other HoMo plugins need the password saved on this computer in
 <code>~/sepian_server_mount/web_password</code>.</p>
 {note}
 <form method=post action="/unlock">
@@ -2093,6 +2434,7 @@ other HoMo apps need the password saved on this computer in
          autocapitalize=none autocorrect=off spellcheck=false autofocus>
   <button type=submit>Unlock</button>
 </form>
+<p>Sepian Android apps: <a href="/downloads">Open the Downloads page</a>.</p>
 </main>
 </html>""")
 
@@ -2110,9 +2452,40 @@ other HoMo apps need the password saved on this computer in
         note = (f'<p class="err" role="alert">{escape(error)}</p>'
                 if error else "")
         if account:
+            house = None
+            house_id = str(account.get("house") or "").strip()
+            if house_id:
+                house = sepian_lights.get_house(house_id)
+            if house:
+                house_html = (
+                    f'<p>Lights house: <strong>{escape(house["name"])}'
+                    f'</strong>.</p>')
+                if house.get("remote"):
+                    house_html += (
+                        '<p>To connect the lights at this house, download '
+                        '<a href="/api/lights/house/helper.py">wiz_helper.py</a> '
+                        'and run it on a device there with house '
+                        f'<code>{escape(house["id"])}</code> and token '
+                        f'<code>{escape(house.get("token") or "")}</code>.'
+                        '</p>')
+            else:
+                house_html = f"""
+<p>Your account has no lights house yet. Name your house below to create
+it and save its chat. You can also <a href="{escape(next_url)}">skip for
+now</a>.</p>
+<form method=post action="/account">
+  <input type=hidden name=next value="{escape(next_url)}">
+  <label for=house_name>House name</label>
+  <input id=house_name name=house_name maxlength=40 autocomplete=off
+         placeholder="Cabin" required>
+  <button type=submit name=action value=create_house>Create house</button>
+</form>"""
             body = f"""
 <p>Signed in as <strong>{escape(account.get('name') or '')}</strong>.
 Your conversation is saved under this account, and Sepian knows your name.</p>
+{note}
+{house_html}
+<p><a href="{escape(next_url)}">Continue to Sepian</a></p>
 <form method=post action="/account">
   <input type=hidden name=next value="{escape(next_url)}">
   <button type=submit name=action value=logout class=secondary>Sign out</button>
@@ -2163,6 +2536,8 @@ not open the settings or files pages.</p>
   button.secondary {{ color:#e7e9f0; background:#252a38;
                       border:1px solid #3a4154; }}
   .err {{ color:#ff9a9a; font-weight:600; }}
+  a {{ color:#7aa2ff; }}
+  code {{ color:#c9d3f5; word-break:break-all; }}
 </style>
 <main>
 <h1>Sign in to Sepian</h1>
@@ -2211,11 +2586,35 @@ not open the settings or files pages.</p>
         return resp
 
     def account_sign_in(account):
+        record = web_accounts.get_account(account.get("key")) or account
         resp = web.json_response({
             "ok": True, "name": account["name"],
-            "chat": web_accounts.chat_key(account["key"]),
+            "chat": _account_chat(record),
         })
         return set_account_cookie(resp, account)
+
+    def create_account_house(account, name):
+        """Create a house for a signed-in account that has none yet."""
+        if not isinstance(account, dict) or not account.get("key"):
+            raise web_accounts.AccountError("Sign in to create a house.")
+        key = str(account.get("key")).strip()
+        fresh = web_accounts.get_account(key)
+        if fresh is None:
+            raise web_accounts.AccountError("Sign in to create a house.")
+        existing = str(fresh.get("house") or "").strip()
+        if existing and sepian_lights.get_house(existing) is not None:
+            raise sepian_lights.LightsError(
+                "Your account already has a house.")
+        house = sepian_lights.create_house(name)
+        try:
+            updated = web_accounts.set_account_house(key, house["id"])
+        except Exception:
+            try:
+                sepian_lights.delete_house(house["id"])
+            except Exception:
+                pass
+            raise
+        return house, updated
 
     def account_client(request):
         """Throttle sign-ins per real client, not per local proxy.
@@ -2247,6 +2646,16 @@ not open the settings or files pages.</p>
                     str(data.get("user") or ""), next_url)
             user = str(data.get("user") or "")
             password = str(data.get("password") or "")
+            if action == "create_house":
+                account = _account_for(request)
+                try:
+                    create_account_house(account, data.get("house_name"))
+                except (web_accounts.AccountError,
+                        sepian_lights.LightsError) as exc:
+                    return account_page(400, str(exc), "", next_url,
+                                        account=account)
+                raise web.HTTPSeeOther(
+                    "/account?next=" + quote(next_url, safe=""))
             try:
                 if action == "create":
                     found = web_accounts.register(user, password)
@@ -2259,7 +2668,10 @@ not open the settings or files pages.</p>
                 await asyncio.sleep(0.3)
                 return account_page(403, str(exc), user, next_url)
             _unlock_cleared(client)
-            resp = web.HTTPSeeOther(next_url)
+            # A new account has no house yet: show the house step first.
+            target = ("/account?next=" + quote(next_url, safe="")
+                      if action == "create" else next_url)
+            resp = web.HTTPSeeOther(target)
             set_account_cookie(resp, found)
             raise resp
         return account_page(200, "", "", next_url,
@@ -2267,11 +2679,14 @@ not open the settings or files pages.</p>
 
     async def api_account(request):
         account = _account_for(request)
+        house_id = str((account or {}).get("house") or "").strip()
+        house = sepian_lights.get_house(house_id) if house_id else None
         return web.json_response({
             "ok": True,
             "name": (account or {}).get("name") or "",
-            "chat": (web_accounts.chat_key(account.get("key"))
-                     if account else ""),
+            "chat": _account_chat(account) if account else "",
+            "house": house["id"] if house else "",
+            "house_name": house["name"] if house else "",
         })
 
     async def api_account_register(request):
@@ -2334,12 +2749,345 @@ not open the settings or files pages.</p>
         resp.del_cookie(ACCOUNT_COOKIE, path="/")
         return resp
 
+    # ---- lights houses and helpers ---------------------------------------
+
+    def lights_house_payload(house_id):
+        house = sepian_lights.get_house(house_id) if house_id else None
+        if house is None:
+            return None
+        if house_id == sepian_lights.HOME_ID:
+            devices = lights.home_devices()
+            return {
+                "id": house["id"],
+                "name": house["name"],
+                "remote": False,
+                "online": True,
+                "bulbs_count": len(devices),
+                "bulbs": [str(d.get("name") or d.get("ip") or "")
+                          for d in devices][:32],
+                "can_beat": True,
+            }
+        devices = house.get("devices") or []
+        return {
+            "id": house["id"],
+            "name": house["name"],
+            "remote": True,
+            "online": lights.helper_online(house["id"]),
+            "bulbs_count": len(devices),
+            "bulbs": [str(d.get("name") or d.get("ip") or "")
+                      for d in devices][:32],
+            "can_beat": False,
+        }
+
+    async def api_lights_state(request):
+        """The signed-in account's house, or Home for this computer."""
+        bad = guard(request)
+        if bad:
+            return bad
+        account = _account_for(request)
+        if account:
+            house_id, error = sepian_lights.action_house(account, False)
+            return web.json_response({
+                "ok": True,
+                "house": lights_house_payload(house_id) if house_id else None,
+                "account": account.get("name") or "",
+                "owner": False,
+                "can_create_house": not bool(house_id),
+                "message": error,
+            })
+        owner = bool(_from_this_machine(request) or authorized(request))
+        if owner:
+            house_id, error = sepian_lights.action_house(None, True)
+            return web.json_response({
+                "ok": True,
+                "house": lights_house_payload(house_id),
+                "account": "",
+                "owner": True,
+                "message": error,
+            })
+        return web.json_response({
+            "ok": True, "house": None, "account": "", "owner": False,
+            "message": "Sign in to use the lights.",
+        })
+
+    async def api_lights_action(request):
+        """Run one Lights menu action in the account's own house only."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        name = str(data.get("name") or "").strip()
+        if name not in sepian_lights.LIGHT_ACTIONS:
+            return web.json_response(
+                {"ok": False, "error": "Unknown lights action."}, status=400)
+        account = _account_for(request)
+        if account:
+            house_id, error = sepian_lights.action_house(account, False)
+            if not house_id:
+                return web.json_response(
+                    {"ok": False, "error": error}, status=403)
+        else:
+            owner = bool(_from_this_machine(request) or authorized(request))
+            house_id, error = sepian_lights.action_house(None, owner)
+            if not house_id:
+                return web.json_response(
+                    {"ok": False, "error": error}, status=403)
+        house = sepian_lights.get_house(house_id)
+        if house is None:
+            return web.json_response(
+                {"ok": False, "error": "That house is not set up."},
+                status=403)
+        if house_id == sepian_lights.HOME_ID:
+            # Home keeps the existing plugins and local WizPlugin devices.
+            result = _dispatch(app, name, dict(data, name=name))
+        else:
+            result = lights.perform_remote_action(house_id, name, data)
+        if not isinstance(result, dict):
+            result = {"ok": bool(result)}
+        return web.json_response({
+            "ok": True,
+            "house": {"id": house["id"], "name": house["name"]},
+            "result": result,
+        })
+
+    async def api_lights_helper_poll(request):
+        """Long-poll for one house helper. Auth is the house token."""
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        house_id = str(data.get("house") or "").strip()
+        token = str(data.get("token") or "")
+        devices = data.get("devices")
+        try:
+            commands = await lights.helper_poll(
+                house_id, token, devices if isinstance(devices, list) else None)
+        except sepian_lights.LightsError:
+            return web.json_response(
+                {"ok": False, "error": "Invalid house or helper token."},
+                status=403)
+        return web.json_response({"ok": True, "commands": commands})
+
+    async def api_lights_helper_reply(request):
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        try:
+            lights.helper_reply(str(data.get("house") or "").strip(),
+                                str(data.get("token") or ""), data)
+        except sepian_lights.LightsError:
+            return web.json_response(
+                {"ok": False, "error": "Invalid house or helper token."},
+                status=403)
+        return web.json_response({"ok": True})
+
+    async def api_lights_houses(request):
+        """Owner-only: manage houses, helper tokens and account houses."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if request.method == "POST":
+            if not same_origin(request):
+                return web.json_response(
+                    {"ok": False, "error": "bad origin"}, status=403)
+            try:
+                data = await request.json()
+            except Exception:
+                data = {}
+            data = data if isinstance(data, dict) else {}
+            action = str(data.get("action") or "").strip().lower()
+            try:
+                if action == "create":
+                    house = sepian_lights.create_house(data.get("name"))
+                    return web.json_response({"ok": True, "house": house})
+                if action == "rotate":
+                    house = sepian_lights.rotate_token(data.get("id"))
+                    return web.json_response({"ok": True, "house": house})
+                if action == "delete":
+                    house_id = str(data.get("id") or "").strip()
+                    lights.delete_house(house_id)
+                    cleared = web_accounts.clear_house(house_id)
+                    chat_key = web_accounts.house_chat_key(house_id)
+                    if chat_key:
+                        forget = getattr(app, "forget_chat", None)
+                        try:
+                            if callable(forget):
+                                forget(chat_key)
+                            else:
+                                web_accounts.delete_chat(chat_key)
+                        except Exception as exc:
+                            print(f"[web] could not remove house chat: {exc}",
+                                  flush=True)
+                    return web.json_response(
+                        {"ok": True, "cleared_accounts": cleared})
+                if action == "discover":
+                    result = await lights.discover(data.get("id"))
+                    return web.json_response(
+                        result if isinstance(result, dict)
+                        else {"ok": False, "error": "Discovery failed."})
+            except sepian_lights.LightsError as exc:
+                return web.json_response(
+                    {"ok": False, "error": str(exc)}, status=400)
+            return web.json_response(
+                {"ok": False, "error": "Unknown houses action."}, status=400)
+        houses = []
+        for house in sepian_lights.list_houses():
+            if house["id"] == sepian_lights.HOME_ID:
+                houses.append({
+                    "id": house["id"], "name": house["name"],
+                    "remote": False, "online": True, "token": "",
+                    "devices": lights.home_devices(),
+                })
+            else:
+                houses.append({
+                    "id": house["id"], "name": house["name"],
+                    "remote": True,
+                    "online": lights.helper_online(house["id"]),
+                    "token": house.get("token") or "",
+                    "devices": house.get("devices") or [],
+                })
+        return web.json_response(
+            {"ok": True, "houses": houses,
+             "accounts": web_accounts.list_accounts()},
+            dumps=lambda o: json.dumps(o, default=str))
+
+    async def api_accounts_house(request):
+        """Owner-only: choose the lights house for one account."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        key = str(data.get("key") or "").strip()
+        house_id = str(data.get("house") or "").strip()
+        if web_accounts.get_account(key) is None:
+            return web.json_response(
+                {"ok": False, "error": "No account with that name."},
+                status=404)
+        if house_id and sepian_lights.get_house(house_id) is None:
+            return web.json_response(
+                {"ok": False, "error": "That house is not set up."},
+                status=400)
+        try:
+            updated = web_accounts.set_account_house(key, house_id)
+        except web_accounts.AccountError as exc:
+            return web.json_response(
+                {"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "account": updated})
+
+    async def api_lights_house(request):
+        """Signed-in account with no house: create one and own it."""
+        if not same_origin(request):
+            return web.json_response(
+                {"ok": False, "error": "bad origin"}, status=403)
+        account = _account_for(request)
+        if not account:
+            return web.json_response(
+                {"ok": False, "error": "Sign in to create a house."},
+                status=401)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        try:
+            house, updated = create_account_house(account, data.get("name"))
+        except (web_accounts.AccountError,
+                sepian_lights.LightsError) as exc:
+            return web.json_response(
+                {"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({
+            "ok": True,
+            "house": lights_house_payload(house["id"]),
+            "chat": _account_chat(updated),
+            "account": updated.get("name") or "",
+        })
+
+    async def api_lights_house_setup(request):
+        """Setup details for the signed-in account's own remote house."""
+        account = _account_for(request)
+        if not account:
+            return web.json_response(
+                {"ok": False, "error": "Sign in to set up a house."},
+                status=401)
+        house_id, error = sepian_lights.action_house(account, False)
+        if not house_id:
+            return web.json_response(
+                {"ok": False, "error": error}, status=403)
+        house = sepian_lights.get_house(house_id)
+        if house is None or house_id == sepian_lights.HOME_ID:
+            return web.json_response({"ok": True, "house": None})
+        return web.json_response({
+            "ok": True,
+            "house": {
+                "id": house["id"], "name": house["name"],
+                "remote": True, "token": house.get("token") or "",
+            },
+        })
+
+    def helper_script_response():
+        try:
+            text = sepian_lights.HELPER_SCRIPT.read_text(encoding="utf-8")
+        except OSError:
+            return web.json_response(
+                {"ok": False, "error": "The helper script is missing."},
+                status=404)
+        return web.Response(
+            text=text, content_type="text/x-python",
+            headers={
+                "Content-Disposition": 'attachment; filename="wiz_helper.py"',
+                "Cache-Control": "no-store",
+            })
+
+    async def api_lights_house_helper(request):
+        """Signed-in account with a remote house: download its helper."""
+        account = _account_for(request)
+        if not account:
+            return web.json_response(
+                {"ok": False, "error": "Sign in to download the helper."},
+                status=401)
+        house_id, _error = sepian_lights.action_house(account, False)
+        if not house_id or house_id == sepian_lights.HOME_ID:
+            return web.json_response(
+                {"ok": False, "error": "Your account has no remote house."},
+                status=403)
+        return helper_script_response()
+
+    async def api_lights_helper_script(request):
+        """Owner-only download of wiz_helper.py for a house device."""
+        bad = guard(request)
+        if bad:
+            return bad
+        return helper_script_response()
+
     async def ws_handler(request):
         if not (authorized(request) or chat_open(request)):
+            print(f"[web] ws refused (401) host={request.headers.get('Host')} "
+                  f"origin={request.headers.get('Origin')}", flush=True)
             return web.Response(status=401)
         if not same_origin(request):
+            print(f"[web] ws refused (403 origin) host={request.headers.get('Host')} "
+                  f"origin={request.headers.get('Origin')}", flush=True)
             return web.Response(status=403)
         chat_id = _connection_chat(request, request.query.get("chat"))
+        print(f"[web] ws open host={request.headers.get('Host')} "
+              f"origin={request.headers.get('Origin')}", flush=True)
         ws = web.WebSocketResponse(heartbeat=25, max_msg_size=8 * 1024 * 1024)
         await ws.prepare(request)
         queue = asyncio.Queue()
@@ -2358,6 +3106,7 @@ not open the settings or files pages.</p>
             # unauthenticated chat page gets the state but not the config.
             await ws.send_str(json.dumps(
                 {"type": "state", "state": app.snapshot(chat_id),
+                 "chat": chat_id,
                  "settings": (app.settings_snapshot()
                               if authorized(request) else None)},
                 default=str))
@@ -2399,7 +3148,7 @@ not open the settings or files pages.</p>
         chat_id = _connection_chat(request, request.query.get("chat"))
         account = _account_for(request)
         return web.json_response(
-            {"ok": True, "state": app.snapshot(chat_id),
+            {"ok": True, "state": app.snapshot(chat_id), "chat": chat_id,
              "account": ({"name": account["name"]} if account else None),
              "settings": (app.settings_snapshot()
                           if authorized(request) else None)},
@@ -2536,7 +3285,10 @@ not open the settings or files pages.</p>
             return web.json_response(
                 {"ok": False, "active": False,
                  "error": "CameraVisionPlugin is not loaded"}, status=503)
-        return web.json_response({"ok": True, "active": plugin.preview_active()})
+        phone = bool(plugin.phone_active())
+        return web.json_response({"ok": True, "active": plugin.preview_active(),
+                                  "phone": phone,
+                                  "source": "phone" if phone else "usb"})
 
     async def api_camera_start(request):
         bad = guard(request)
@@ -2568,6 +3320,44 @@ not open the settings or files pages.</p>
         result = await asyncio.to_thread(plugin.stop_preview)
         return web.json_response(result)
 
+    async def api_camera_phone_frame(request):
+        """A live JPEG frame from the phone's (or laptop's) browser camera."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        plugin = camera_plugin()
+        if plugin is None:
+            return web.json_response(
+                {"ok": False, "error": "CameraVisionPlugin is not loaded"},
+                status=503)
+        data = await request.read()
+        if not data:
+            return web.json_response({"ok": False, "error": "empty frame"},
+                                     status=400)
+        if len(data) > 4 * 1024 * 1024:
+            return web.json_response({"ok": False, "error": "frame too large"},
+                                     status=413)
+        result = plugin.set_phone_frame(data)
+        return web.json_response(result, status=200 if result.get("ok") else 400)
+
+    async def api_camera_phone_stop(request):
+        """Stop using the shared browser camera; the USB camera takes over."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        plugin = camera_plugin()
+        if plugin is None:
+            return web.json_response(
+                {"ok": False, "error": "CameraVisionPlugin is not loaded"},
+                status=503)
+        return web.json_response(plugin.clear_phone_frames())
+
     async def api_camera_stream(request):
         """Same-origin MJPEG stream for the browser preview dialog."""
         bad = guard(request)
@@ -2591,11 +3381,18 @@ not open the settings or files pages.</p>
         response.content_type = "multipart/x-mixed-replace; boundary=frame"
         await response.prepare(request)
         try:
+            last_frame = None
             while plugin.preview_active():
                 frame = await asyncio.to_thread(plugin.preview_jpeg)
                 if not frame:
                     await asyncio.sleep(0.08)
                     continue
+                if frame == last_frame:
+                    # A shared phone frame changes about once a second; do
+                    # not send the same JPEG again while it is unchanged.
+                    await asyncio.sleep(0.08)
+                    continue
+                last_frame = frame
                 await response.write(
                     b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
                     + str(len(frame)).encode("ascii") + b"\r\n\r\n"
@@ -2732,6 +3529,7 @@ not open the settings or files pages.</p>
                     status=400)
             target = dict(previous)
             app.cfg.pop("main_model_previous", None)
+            _apply_main_model(app, target, remember=False)
         else:
             model = str(data.get("model") or "").strip()
             url = str(data.get("url") or "").strip()
@@ -2761,42 +3559,7 @@ not open the settings or files pages.</p>
                     seconds = 0
                 if seconds > 0:
                     target[key] = seconds
-            current = (app.cfg.get("model"), app.cfg.get("server_url"),
-                       app.cfg.get("server_type"))
-            if (model, url, stype) != current:
-                # One level of undo: whatever Sepian used before this switch
-                # is exactly what "Change back" restores.
-                app.cfg["main_model_previous"] = {
-                    "model": app.cfg.get("model"),
-                    "server_url": app.cfg.get("server_url"),
-                    "server_type": app.cfg.get("server_type"),
-                    "num_ctx": app.cfg.get("num_ctx"),
-                    "disable_model_thinking":
-                        app.cfg.get("disable_model_thinking"),
-                    "request_timeout": app.cfg.get("request_timeout"),
-                    "stream_chunk_timeout":
-                        app.cfg.get("stream_chunk_timeout"),
-                }
-        app.cfg["model"] = target["model"]
-        app.cfg["server_url"] = (target.get("server_url")
-                                 or app.cfg.get("server_url"))
-        app.cfg["server_type"] = target.get("server_type") or "ollama"
-        if target.get("num_ctx"):
-            app.cfg["num_ctx"] = target["num_ctx"]
-        if "disable_model_thinking" in target:
-            app.cfg["disable_model_thinking"] = bool(
-                target["disable_model_thinking"])
-        for key in ("request_timeout", "stream_chunk_timeout"):
-            if target.get(key):
-                app.cfg[key] = int(target[key])
-        app._save_config()
-        # The same live members apply_settings() updates, so the next turn
-        # already uses the new model.
-        app.model_name = app.cfg["model"]
-        app.server_url = app.cfg["server_url"]
-        app.server_type = app.cfg["server_type"]
-        print(f"[web] main model -> {app.model_name} "
-              f"({app.server_type} @ {app.server_url})", flush=True)
+            _apply_main_model(app, target, remember=True)
         return web.json_response({
             "ok": True,
             "model": app.model_name,
@@ -2844,7 +3607,11 @@ not open the settings or files pages.</p>
         chat_id = _connection_chat(request, data.get("chat"))
         account = _account_for(request)
         user = str((account or {}).get("name") or "")
-        app.root.after(0, app.submit_text, text, origin, chat_id, user)
+        mode = request_mode(request)
+        public = mode == "public"
+        owner = mode == "owner"
+        app.root.after(0, app.submit_text, text, origin, chat_id, user,
+                       public, owner)
         return web.json_response({"ok": True, "chat": chat_id,
                                   "user": user})
 
@@ -2970,6 +3737,95 @@ not open the settings or files pages.</p>
         state = set_wide(bool(on))
         return web.json_response({"ok": True, "wide": bool(state)})
 
+    async def api_cartoon_prop(request):
+        """Serve a prop picture Adam made, looked up by its registered name."""
+        bad = guard(request)
+        if bad:
+            return bad
+        plugin = cartoon_plugin()
+        lookup = getattr(plugin, "prop_image_path", None) if plugin else None
+        path = lookup(request.query.get("name")) if callable(lookup) else None
+        if not path:
+            return web.json_response(
+                {"ok": False, "error": "no such prop picture"}, status=404)
+        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    async def api_cartoon_character(request):
+        """Serve a character picture Adam made, by its registered name."""
+        bad = guard(request)
+        if bad:
+            return bad
+        plugin = cartoon_plugin()
+        lookup = getattr(plugin, "character_image_path", None) if plugin else None
+        path = lookup(request.query.get("name")) if callable(lookup) else None
+        if not path:
+            return web.json_response(
+                {"ok": False, "error": "no such character picture"},
+                status=404)
+        return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    async def api_cartoon_abc(request):
+        """Start the ready-made 15-minute ABC cartoon on the stage."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        head = getattr(app, "head", None)
+        play = getattr(head, "play_script", None)
+        if not callable(play):
+            return web.json_response(
+                {"ok": False, "error": "this display has no cartoon stage"},
+                status=501)
+        try:
+            from plugins.cartoon_plugin import (ABC_SHOW_SECONDS,
+                                                ABC_SHOW_TITLE,
+                                                abc_show_steps)
+            steps = abc_show_steps()
+        except Exception as e:
+            print(f"[web] ABC cartoon could not be built: {e}", flush=True)
+            return web.json_response(
+                {"ok": False, "error": "the ABC cartoon is not ready"},
+                status=500)
+        try:
+            started = play(steps, hold_reply=False)
+        except TypeError:
+            started = play(steps)
+        except Exception as e:
+            print(f"[web] ABC cartoon failed to start: {e}", flush=True)
+            return web.json_response(
+                {"ok": False, "error": "the ABC cartoon could not start"},
+                status=500)
+        if not started:
+            return web.json_response(
+                {"ok": False, "error": "the cartoon stage refused the show"},
+                status=500)
+        set_wide = getattr(head, "set_wide", None)
+        wide = bool(set_wide(True)) if callable(set_wide) else False
+        print(f"[web] ABC cartoon: {len(steps)} steps, "
+              f"{ABC_SHOW_SECONDS:.0f}s", flush=True)
+        return web.json_response({
+            "ok": True, "title": ABC_SHOW_TITLE, "steps": len(steps),
+            "seconds": ABC_SHOW_SECONDS, "wide": wide})
+
+    async def api_cartoon_end(request):
+        """A cartoon finished: clear its props and characters away."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        head = getattr(app, "head", None)
+        end = getattr(head, "end_cartoon", None)
+        if callable(end):
+            try:
+                end()
+            except Exception as e:
+                print(f"[web] cartoon end clear failed: {e}", flush=True)
+        return web.json_response({"ok": True, "cleared": True})
+
     async def api_clientlog(request):
         """One-line diagnostics from the page.
 
@@ -3006,12 +3862,23 @@ not open the settings or files pages.</p>
         # clips. Keep them ambient so the Conversation Supervisor decides
         # whether Adam was addressed, exactly like the host microphone in
         # conversation mode. The one-shot Talk button remains direct.
-        mode = str(request.query.get("mode") or "").strip().lower()
-        direct = mode != "conversation"
+        # mode=wake is phone wake mode: the server ignores clips without the
+        # wake word and sends clips with it as direct commands.
+        voice_mode = str(request.query.get("mode") or "").strip().lower()
+        direct = voice_mode != "conversation"
+        wake = voice_mode == "wake"
         loop = asyncio.get_running_loop()
         origin = request.cookies.get(UNLOCK_COOKIE) or ""
+        # The page sends its own chat so a spoken turn lands in the same
+        # transcript that connection is watching. Older pages send none.
+        asked = str(request.query.get("chat") or "").strip()
+        chat = _connection_chat(request, asked) if asked else ""
+        mode = request_mode(request)
+        public = mode == "public"
+        owner = mode == "owner"
         result = await loop.run_in_executor(
-            None, app.transcribe_voice, data, direct, origin)
+            None, app.transcribe_voice, data, direct, origin, public, owner,
+            chat, wake)
         return web.json_response(result)
 
     async def api_approve(request):
@@ -4284,16 +5151,242 @@ not open the settings or files pages.</p>
             content_type="application/manifest+json",
             headers={"Cache-Control": "no-cache"})
 
-    async def tape_measure(request):
-        """The public download page for the Tape Measure Android app.
+    async def downloads_page(request):
+        """The one public downloads page for the Sepian Android apps.
 
-        No token, no password and no account: the page and the APK beside it
-        are meant for anyone the address reaches.
+        No token, no password and no account: the page and the APK files it
+        links to are meant for anyone the address reaches.
         """
+        if not downloads_path.is_file():
+            return web.Response(status=404, content_type="text/plain",
+                                text="The downloads page is not built yet.")
         return web.Response(
-            body=tape_measure_path.read_bytes(),
+            body=downloads_path.read_bytes(),
             content_type="text/html",
             headers={"Cache-Control": "no-cache"})
+
+    async def old_downloads_page(request):
+        """Old /tape-measure links go to the one downloads page."""
+        raise web.HTTPMovedPermanently("/downloads")
+
+    async def computational_life_argument(request):
+        """The computational life grant argument, public with the downloads page."""
+        path = Path(__file__).resolve().parent / "docs" / "computational-life-grant-argument.md"
+        if not path.is_file():
+            return web.Response(status=404, content_type="text/plain",
+                                text="The grant argument is not written yet.")
+        how = ("attachment" if request.query.get("download") else "inline")
+        return web.Response(
+            body=path.read_bytes(),
+            content_type="text/markdown",
+            charset="utf-8",
+            headers={
+                "Content-Disposition": how
+                + '; filename="computational-life-grant-argument.md"',
+                "Cache-Control": "no-cache",
+            })
+
+    async def api_launcher_state(request):
+        """The HoMo Phone launcher settings (owner site only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        return web.json_response(await asyncio.to_thread(sepian_launcher.state))
+
+    async def api_launcher_set(request):
+        """Change the owner launcher: rotation, screen, dock and colors."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            return web.json_response(
+                {"ok": False, "error": "a JSON object is needed"},
+                status=400)
+        updates = data.get("config") if isinstance(data.get("config"), dict) else data
+        try:
+            config = await asyncio.to_thread(sepian_launcher.save_config, updates)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        return web.json_response({"ok": True, "config": config})
+
+    async def api_location_set(request):
+        """The HoMo Phone app shares its GPS position here (owner only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        try:
+            loc = await asyncio.to_thread(sepian_navigation.save_location, data)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)},
+                                     status=400)
+        return web.json_response({"ok": True, "location": loc})
+
+    async def api_navigation_state(request):
+        """The phone's GPS fix and any directions request (owner only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        return web.json_response(
+            await asyncio.to_thread(sepian_navigation.state))
+
+    async def nav_page(request):
+        """Adam's own navigation screen on the phone (owner site only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        try:
+            sepian_navigation.note_guide_opened(
+                request.headers.get("User-Agent", ""))
+        except Exception:
+            pass
+        path = WEB_DIR / "nav.html"
+        if not path.is_file():
+            return web.Response(status=404, content_type="text/plain",
+                                text="The navigation screen is not built yet.")
+        return web.Response(body=path.read_bytes(), content_type="text/html",
+                            headers={"Cache-Control": "no-cache"})
+
+    async def api_navigation_active(request):
+        """The route the phone should be guiding (owner only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        try:
+            sepian_navigation.note_guide_route_fetch()
+        except Exception:
+            pass
+        return web.json_response(
+            await asyncio.to_thread(sepian_navigation.active_navigation))
+
+    async def api_navigation_config(request):
+        """The Mapbox token the phone map needs (owner only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        return web.json_response({"ok": True,
+                                  "mapbox_token": sepian_routing.token(),
+                                  "style": sepian_routing.MAP_STYLE})
+
+    async def api_navigation_voice(request):
+        """One line of the directions in Adam's own voice, as an MP3."""
+        bad = guard(request)
+        if bad:
+            return bad
+        text = str(request.query.get("t") or "")[:240]
+        if not text.strip():
+            return web.json_response({"ok": False, "error": "t is needed"},
+                                     status=400)
+        try:
+            data, mime = await asyncio.to_thread(sepian_nav_voice.clip, text)
+        except Exception as exc:
+            return web.json_response(
+                {"ok": False, "error": f"no voice clip: {exc}"}, status=503)
+        return web.Response(body=data, content_type=mime, headers={
+            "Cache-Control": "private, max-age=86400"})
+
+    async def api_navigation_reroute(request):
+        """A new route from the phone's new position to the same place."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        active = await asyncio.to_thread(sepian_navigation.active_navigation)
+        route = sepian_navigation.clean_route(active.get("route")) if active else None
+        if not route:
+            return web.json_response(
+                {"ok": False, "error": "no route is running"}, status=409)
+        dest = route.get("destination") or {}
+        lat = data.get("lat") if isinstance(data, dict) else None
+        lon = data.get("lon") if isinstance(data, dict) else None
+
+        def work():
+            fresh = sepian_routing.build_route(
+                to=str(dest.get("name") or ""), lat=dest.get("lat"),
+                lon=dest.get("lon"), mode=route.get("mode") or "drive",
+                origin=(float(lat), float(lon)))
+            # Only the route changes. No new pending request, so the
+            # launcher does not open the navigation screen again.
+            sepian_navigation.set_active_route(fresh)
+            sepian_nav_voice.warm(sepian_routing.say_lines(fresh))
+            return fresh
+
+        try:
+            fresh = await asyncio.to_thread(work)
+        except sepian_routing.NoToken:
+            print("[NAV] reroute: no Mapbox token", flush=True)
+            return web.json_response(
+                {"ok": False, "error": "no Mapbox token"}, status=503)
+        except Exception as exc:
+            print("[NAV] reroute failed: " + str(exc), flush=True)
+            return web.json_response({"ok": False, "error": str(exc)},
+                                     status=502)
+        print("[NAV] reroute ok from " + str(lat) + "," + str(lon)
+              + " steps=" + str(len(fresh.get("steps") or [])), flush=True)
+        return web.json_response({"ok": True, "route": fresh})
+
+    async def api_market_list(request):
+        """HoMo Market: search the list of Sepian apps. No sign-in needed."""
+        query = str(request.query.get("q") or "")[:120]
+        try:
+            offset = int(request.query.get("offset") or 0)
+        except ValueError:
+            offset = 0
+        try:
+            limit = int(request.query.get("limit") or 40)
+        except ValueError:
+            limit = 40
+        data = await asyncio.to_thread(
+            sepian_market.search, query, offset, limit)
+        return web.json_response(data, headers={"Cache-Control": "no-cache"})
+
+    async def api_navigation_ack(request):
+        """The phone reports it opened (or could not open) directions."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        rid = data.get("id") if isinstance(data, dict) else ""
+        opened = bool(data.get("ok", True)) if isinstance(data, dict) else True
+        return web.json_response(await asyncio.to_thread(
+            sepian_navigation.acknowledge_navigation, rid, opened))
+
+    async def owner_apk(request):
+        """The HoMo Phone Android app, linked from the owner unlock page."""
+        if not owner_apk_path.is_file():
+            return web.Response(status=404, content_type="text/plain",
+                                text="The owner app is not built yet.")
+        resp = web.FileResponse(owner_apk_path)
+        resp.headers["Content-Type"] = "application/vnd.android.package-archive"
+        resp.headers["Content-Disposition"] = (
+            'attachment; filename="SepianOwner.apk"')
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
 
     async def service_worker(request):
         """Served from the root so its scope covers the whole app."""
@@ -4305,6 +5398,10 @@ not open the settings or files pages.</p>
 
     server.router.add_get("/", index)
     server.router.add_get("/homo", homo)
+    server.router.add_get("/gary", gary_game)
+    server.router.add_get("/write", homo_write_root)
+    server.router.add_get("/write/", homo_write)
+    server.router.add_get("/write/{tail:.*}", homo_write)
     server.router.add_get("/files", file_roller)
     server.router.add_get("/coder", coder)
     server.router.add_get("/vision", vision)
@@ -4314,7 +5411,10 @@ not open the settings or files pages.</p>
     server.router.add_route("*", "/pics/{tail:.*}", pics)
     server.router.add_get("/blink", blink_page)
     server.router.add_get("/wyze", wyze_page)
-    server.router.add_get("/tape-measure", tape_measure)
+    server.router.add_get("/downloads", downloads_page)
+    server.router.add_get("/tape-measure", old_downloads_page)
+    server.router.add_get("/computational-life.md", computational_life_argument)
+    server.router.add_get("/sepian-owner.apk", owner_apk)
     server.router.add_get("/phone", phone_page)
     server.router.add_post("/phone/voice", phone_voice)
     server.router.add_post("/phone/turn", phone_turn)
@@ -4329,6 +5429,19 @@ not open the settings or files pages.</p>
     server.router.add_post("/api/phone/contacts", api_phone_contacts)
     server.router.add_get("/api/phone/contact.vcf", api_phone_vcf)
     server.router.add_get("/api/phone/recording", api_phone_recording)
+    server.router.add_get("/api/launcher", api_launcher_state)
+    server.router.add_post("/api/launcher", api_launcher_set)
+    server.router.add_post("/api/location", api_location_set)
+    server.router.add_get("/api/navigation", api_navigation_state)
+    server.router.add_post("/api/navigation/ack", api_navigation_ack)
+    server.router.add_get("/nav", nav_page)
+    server.router.add_get("/api/navigation/active", api_navigation_active)
+    server.router.add_get("/api/navigation/config", api_navigation_config)
+    server.router.add_get("/api/navigation/voice", api_navigation_voice)
+    server.router.add_post("/api/navigation/reroute", api_navigation_reroute)
+    server.router.add_get("/api/market/list", api_market_list)
+    if os.environ.get("SEPIAN_MARKET_WARM", "1") != "0":
+        sepian_market.warm()
     server.router.add_get("/login", login)
     server.router.add_get("/manifest.webmanifest", manifest)
     server.router.add_get("/sw.js", service_worker)
@@ -4339,6 +5452,34 @@ not open the settings or files pages.</p>
     server.router.add_post("/api/account/register", api_account_register)
     server.router.add_post("/api/account/login", api_account_login)
     server.router.add_post("/api/account/logout", api_account_logout)
+    server.router.add_get("/api/lights/state", api_lights_state)
+    server.router.add_post("/api/lights/action", api_lights_action)
+    server.router.add_post("/api/lights/house", api_lights_house)
+    server.router.add_get("/api/lights/house/setup", api_lights_house_setup)
+    server.router.add_get("/api/lights/house/helper.py",
+                          api_lights_house_helper)
+    server.router.add_post("/api/lights/helper/poll", api_lights_helper_poll)
+    server.router.add_post("/api/lights/helper/reply", api_lights_helper_reply)
+    server.router.add_get("/api/lights/houses", api_lights_houses)
+    server.router.add_post("/api/lights/houses", api_lights_houses)
+    server.router.add_get("/api/lights/helper/script",
+                          api_lights_helper_script)
+    server.router.add_post("/api/accounts/house", api_accounts_house)
+    async def static_apk(request):
+        """An APK under /static, sent as an Android package with its .apk name."""
+        name = request.match_info.get("name", "")
+        base = WEB_DIR.resolve()
+        path = (base / name).resolve()
+        if path.parent != base or path.suffix != ".apk" or not path.is_file():
+            return web.Response(status=404, text="Not found")
+        resp = web.FileResponse(path)
+        resp.headers["Content-Type"] = "application/vnd.android.package-archive"
+        resp.headers["Content-Disposition"] = (
+            'attachment; filename="' + path.name + '"')
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    server.router.add_get("/static/{name:[^/]+[.]apk}", static_apk)
     server.router.add_static("/static", WEB_DIR, show_index=False)
     server.router.add_get("/ws", ws_handler)
     server.router.add_get("/api/state", api_state)
@@ -4353,6 +5494,8 @@ not open the settings or files pages.</p>
     server.router.add_get("/api/camera/stream", api_camera_stream)
     server.router.add_post("/api/camera/start", api_camera_start)
     server.router.add_post("/api/camera/stop", api_camera_stop)
+    server.router.add_post("/api/camera/phone/frame", api_camera_phone_frame)
+    server.router.add_post("/api/camera/phone/stop", api_camera_phone_stop)
     server.router.add_get("/api/diagnostics", api_diagnostics)
     server.router.add_get("/api/memory", api_memory)
     server.router.add_post("/api/memory", api_memory)
@@ -4371,6 +5514,10 @@ not open the settings or files pages.</p>
     server.router.add_get("/api/tts", api_tts)
     server.router.add_post("/api/say", api_say)
     server.router.add_post("/api/wide", api_wide)
+    server.router.add_post("/api/cartoon/abc", api_cartoon_abc)
+    server.router.add_post("/api/cartoon/end", api_cartoon_end)
+    server.router.add_get("/api/cartoon/prop", api_cartoon_prop)
+    server.router.add_get("/api/cartoon/character", api_cartoon_character)
     server.router.add_post("/api/paste-image", api_paste_image)
     server.router.add_post("/api/attach/clear", api_attach_clear)
     server.router.add_post("/api/approvals", api_approve)
@@ -4441,6 +5588,10 @@ not open the settings or files pages.</p>
         session = app.get(BROWSER_SESSION)
         if session is not None:
             await session.close()
+        try:
+            lights.close()
+        except Exception:
+            pass
 
     server.on_startup.append(browser_startup)
     server.on_cleanup.append(browser_cleanup)
@@ -4696,6 +5847,8 @@ def _dispatch(app, name, data):
         # The composer button: put the Supervisor's background ticks and the
         # responsibilities reminder back on after a model-box render.
         return app._generation_over()
+    if name == "uncensored":
+        return _set_uncensored_model(app, bool(data.get("on")))
     simple = {
         "test_connection": "_test_connection",
         "test_model": "_test_model",

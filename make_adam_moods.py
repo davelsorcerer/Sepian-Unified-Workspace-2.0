@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import os
 
+from PIL import ImageOps
+
 import make_adam_body as body
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,6 +71,16 @@ COMBOS = {
     "bow": [
         ("bowA.png", "arms_down", None, {"bow": 0.0}),
         ("bowB.png", "arms_down", None, {"bow": 0.85}),
+    ],
+    # Nodding: a quick agreement nod. The head and shoulders dip toward the
+    # viewer and come straight back up, then he holds the neutral pose for
+    # the rest of the short run.
+    "nod": [
+        ("1-up.png", "arms_down", None, {"bow": 0.0}),
+        ("2-down.png", "arms_down", None, {"bow": 0.20}),
+        ("3-down.png", "arms_down", None, {"bow": 0.38}),
+        ("4-up.png", "arms_down", None, {"bow": 0.18}),
+        ("5-up.png", "arms_down", None, {"bow": 0.0}),
     ],
     # The feeling set. Each frame carries its own face, so the combo is a
     # still run: the browser hides the shared mouth/eye overlays and plays
@@ -173,6 +185,29 @@ COMBOS = {
     "take_off_keys": [("1-take_off_keys.png", "arms_out", None)],
     "put_down_staff": [("1-put_down_staff.png", "arms_out", None)],
     "take_off_speedo": [("1-take_off_speedo.png", "arms_out", None)],
+    # Turning: the body and head turn to look left, hold the turn for a
+    # moment, then the normal body returns. turn_right is the same art
+    # mirrored, so both sides match exactly.
+    "turn_left": [
+        ("1-front.png", "arms_down", None, {}),
+        ("2-turning.png", "arms_down", None, {"turn": -0.55}),
+        ("3-turned.png", "arms_down", None, {"turn": -0.95}),
+    ],
+    "turn_right": [
+        ("1-front.png", "arms_down", None, {}),
+        ("2-turning.png", "arms_down", None,
+         {"turn": -0.55, "mirror": True}),
+        ("3-turned.png", "arms_down", None,
+         {"turn": -0.95, "mirror": True}),
+    ],
+    # Walking: six frames sample one full stride on the spot. The legs
+    # alternate a raised step, the arms swing opposite them, and the upper
+    # body rides a little up on each passing step.
+    "walk": [
+        ("%d-walk.png" % (index + 1), "arms_down", None,
+         {"walk": (index + 0.5) / 6.0})
+        for index in range(6)
+    ],
 }
 
 # shakehead/ is a held body plus three head-and-shoulder overlays. Its
@@ -186,10 +221,18 @@ SHAKEHEAD_TURNS = {
 
 
 def frame(pose, expression=None, **options):
-    """One full resting frame in `pose`, wearing `expression`."""
+    """One full resting frame in `pose`, wearing `expression`.
+
+    `mirror` flips the finished frame left to right; it is used for
+    turn_right, which shares the turn_left renders.
+    """
+    flip = bool(options.pop("mirror", False))
     figure = body.Figure(pose=pose, expression=expression, **options)
     body.sparks(figure.img, seed=sum(ord(c) for c in pose) % 997)
-    return figure.draw()
+    image = figure.draw()
+    if flip:
+        image = ImageOps.mirror(image)
+    return image
 
 
 def build(out_dir, only=None):

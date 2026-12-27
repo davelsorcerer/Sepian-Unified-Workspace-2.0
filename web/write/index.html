@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HoMo Write</title>
+<link rel="stylesheet" href="styles.css">
+<style id="printStyle"></style>
+</head>
+<body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+  <symbol id="i-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/></symbol>
+  <symbol id="i-cut" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M9 12h6"/><path d="M9 16h6"/></symbol>
+  <symbol id="i-align-left" viewBox="0 0 24 24"><line x1="21" x2="3" y1="6" y2="6"/><line x1="15" x2="3" y1="12" y2="12"/><line x1="17" x2="3" y1="18" y2="18"/></symbol>
+  <symbol id="i-align-center" viewBox="0 0 24 24"><line x1="21" x2="3" y1="6" y2="6"/><line x1="17" x2="7" y1="12" y2="12"/><line x1="19" x2="5" y1="18" y2="18"/></symbol>
+  <symbol id="i-align-right" viewBox="0 0 24 24"><line x1="21" x2="3" y1="6" y2="6"/><line x1="21" x2="9" y1="12" y2="12"/><line x1="21" x2="7" y1="18" y2="18"/></symbol>
+  <symbol id="i-align-justify" viewBox="0 0 24 24"><line x1="21" x2="3" y1="6" y2="6"/><line x1="21" x2="3" y1="12" y2="12"/><line x1="21" x2="3" y1="18" y2="18"/></symbol>
+  <symbol id="i-list-ul" viewBox="0 0 24 24"><line x1="8" x2="21" y1="6" y2="6"/><line x1="8" x2="21" y1="12" y2="12"/><line x1="8" x2="21" y1="18" y2="18"/><line x1="3" x2="3.01" y1="6" y2="6"/><line x1="3" x2="3.01" y1="12" y2="12"/><line x1="3" x2="3.01" y1="18" y2="18"/></symbol>
+  <symbol id="i-list-ol" viewBox="0 0 24 24"><line x1="10" x2="21" y1="6" y2="6"/><line x1="10" x2="21" y1="12" y2="12"/><line x1="10" x2="21" y1="18" y2="18"/><path d="M4 6h1v4"/><path d="M4 10h2"/><path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1"/></symbol>
+  <symbol id="i-indent" viewBox="0 0 24 24"><polyline points="3 8 7 12 3 16"/><line x1="21" x2="11" y1="6" y2="6"/><line x1="21" x2="11" y1="12" y2="12"/><line x1="21" x2="11" y1="18" y2="18"/></symbol>
+  <symbol id="i-outdent" viewBox="0 0 24 24"><polyline points="7 8 3 12 7 16"/><line x1="21" x2="11" y1="6" y2="6"/><line x1="21" x2="11" y1="12" y2="12"/><line x1="21" x2="11" y1="18" y2="18"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M12 3v18"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></symbol>
+  <symbol id="i-page-break" viewBox="0 0 24 24"><path d="M3 3h18"/><path d="M3 21h18"/><path d="M3 12h18" stroke-dasharray="3 3"/></symbol>
+  <symbol id="i-line" viewBox="0 0 24 24"><line x1="4" x2="20" y1="12" y2="12"/></symbol>
+  <symbol id="i-print" viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h8"/></symbol>
+</svg>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="mark" aria-hidden="true">H</span>
+    <span class="brand-name">HoMo Write</span>
+  </div>
+  <input id="docTitle" class="doc-title" value="Untitled document" aria-label="Document title" spellcheck="false" autocomplete="off">
+  <div class="top-actions">
+    <button class="tb" id="btnNew" type="button" title="New document"><svg class="ic"><use href="#i-plus"/></svg><span>New</span></button>
+    <button class="tb" id="btnOpen" type="button" title="Open an HTML or text file"><svg class="ic"><use href="#i-folder"/></svg><span>Open</span></button>
+    <button class="tb primary" id="btnSave" type="button" title="Download as HTML file (Ctrl+S)"><svg class="ic"><use href="#i-save"/></svg><span>Save</span></button>
+    <button class="tb" id="btnExportDoc" type="button" title="Export a Word document (.doc)"><svg class="ic"><use href="#i-download"/></svg><span>Word .doc</span></button>
+    <button class="tb" id="btnPrint" type="button" title="Print (Ctrl+P)"><svg class="ic"><use href="#i-print"/></svg><span>Print</span></button>
+    <button class="tb icon-only" id="btnTheme" type="button" title="Switch light and dark theme" aria-label="Switch light and dark theme">
+      <svg class="ic ic-moon"><use href="#i-moon"/></svg><svg class="ic ic-sun"><use href="#i-sun"/></svg>
+    </button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist" aria-label="Ribbon tabs">
+  <button class="tab active" data-tab="home" role="tab" aria-selected="true" type="button">Home</button>
+  <button class="tab" data-tab="insert" role="tab" aria-selected="false" type="button">Insert</button>
+  <button class="tab" data-tab="layout" role="tab" aria-selected="false" type="button">Layout</button>
+  <button class="tab" data-tab="review" role="tab" aria-selected="false" type="button">Review</button>
+  <button class="tab" data-tab="templates" role="tab" aria-selected="false" type="button">Templates</button>
+</nav>
+
+<div class="ribbon" id="ribbon">
+<section class="ribbon-panel active" data-panel="home" aria-label="Home">
+  <div class="group">
+    <div class="group-row">
+      <button class="rbtn" data-cmd="undo" type="button" title="Undo (Ctrl+Z)"><svg class="ic"><use href="#i-undo"/></svg></button>
+      <button class="rbtn" data-cmd="redo" type="button" title="Redo (Ctrl+Y)"><svg class="ic"><use href="#i-redo"/></svg></button>
+      <span class="vsep"></span>
+      <button class="rbtn" data-cmd="cut" type="button" title="Cut (Ctrl+X)"><svg class="ic"><use href="#i-cut"/></svg></button>
+      <button class="rbtn" data-cmd="copy" type="button" title="Copy (Ctrl+C)"><svg class="ic"><use href="#i-copy"/></svg></button>
+      <button class="rbtn" id="btnPaste" type="button" title="Paste as plain text (Ctrl+V also works)"><svg class="ic"><use href="#i-paste"/></svg></button>
+    </div>
+    <div class="group-label">Clipboard</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <select id="fontFamily" class="sel sel-font" title="Font" aria-label="Font family">
+        <option value="Arial">Arial</option>
+        <option value="Calibri">Calibri</option>
+        <option value="Cambria">Cambria</option>
+        <option value="Georgia">Georgia</option>
+        <option value="Times New Roman">Times New Roman</option>
+        <option value="Garamond">Garamond</option>
+        <option value="Verdana">Verdana</option>
+        <option value="Tahoma">Tahoma</option>
+        <option value="Trebuchet MS">Trebuchet MS</option>
+        <option value="Segoe UI">Segoe UI</option>
+        <option value="Comic Sans MS">Comic Sans MS</option>
+        <option value="Courier New">Courier New</option>
+        <option value="Impact">Impact</option>
+      </select>
+      <select id="fontSize" class="sel sel-size" title="Font size" aria-label="Font size">
+        <option value="8pt">8</option>
+        <option value="9pt">9</option>
+        <option value="10pt">10</option>
+        <option value="11pt">11</option>
+        <option value="12pt" selected>12</option>
+        <option value="14pt">14</option>
+        <option value="16pt">16</option>
+        <option value="18pt">18</option>
+        <option value="20pt">20</option>
+        <option value="24pt">24</option>
+        <option value="28pt">28</option>
+        <option value="32pt">32</option>
+        <option value="36pt">36</option>
+        <option value="48pt">48</option>
+        <option value="72pt">72</option>
+      </select>
+      <span class="vsep"></span>
+      <button class="rbtn toggle" data-cmd="bold" type="button" title="Bold (Ctrl+B)" aria-pressed="false"><b>B</b></button>
+      <button class="rbtn toggle" data-cmd="italic" type="button" title="Italic (Ctrl+I)" aria-pressed="false"><i>I</i></button>
+      <button class="rbtn toggle" data-cmd="underline" type="button" title="Underline (Ctrl+U)" aria-pressed="false"><u>U</u></button>
+      <button class="rbtn toggle" data-cmd="strikeThrough" type="button" title="Strikethrough" aria-pressed="false"><s>S</s></button>
+      <span class="vsep"></span>
+      <label class="color-btn" title="Text color"><span class="color-glyph">A</span><span class="color-bar" id="foreSwatch" style="background:#1f2937"></span><input type="color" id="foreColor" value="#1f2937" aria-label="Text color"></label>
+      <label class="color-btn" title="Highlight color"><span class="color-glyph" style="background:#fff176; border-radius:3px; padding:0 3px">A</span><span class="color-bar" id="hiliteSwatch" style="background:#fff176"></span><input type="color" id="hiliteColor" value="#fff176" aria-label="Highlight color"></label>
+      <button class="rbtn" id="btnClearFormat" type="button" title="Clear formatting"><span class="txt-ic">Tx</span></button>
+    </div>
+    <div class="group-label">Font</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <select id="blockFormat" class="sel" title="Paragraph style" aria-label="Paragraph style">
+        <option value="p">Paragraph</option>
+        <option value="h1">Heading 1</option>
+        <option value="h2">Heading 2</option>
+        <option value="h3">Heading 3</option>
+        <option value="blockquote">Quote</option>
+        <option value="pre">Code</option>
+      </select>
+      <span class="vsep"></span>
+      <button class="rbtn toggle" data-cmd="justifyLeft" type="button" title="Align left" aria-pressed="false"><svg class="ic"><use href="#i-align-left"/></svg></button>
+      <button class="rbtn toggle" data-cmd="justifyCenter" type="button" title="Center" aria-pressed="false"><svg class="ic"><use href="#i-align-center"/></svg></button>
+      <button class="rbtn toggle" data-cmd="justifyRight" type="button" title="Align right" aria-pressed="false"><svg class="ic"><use href="#i-align-right"/></svg></button>
+      <button class="rbtn toggle" data-cmd="justifyFull" type="button" title="Justify" aria-pressed="false"><svg class="ic"><use href="#i-align-justify"/></svg></button>
+      <span class="vsep"></span>
+      <button class="rbtn toggle" data-cmd="insertUnorderedList" type="button" title="Bulleted list" aria-pressed="false"><svg class="ic"><use href="#i-list-ul"/></svg></button>
+      <button class="rbtn toggle" data-cmd="insertOrderedList" type="button" title="Numbered list" aria-pressed="false"><svg class="ic"><use href="#i-list-ol"/></svg></button>
+      <button class="rbtn" data-cmd="outdent" type="button" title="Decrease indent"><svg class="ic"><use href="#i-outdent"/></svg></button>
+      <button class="rbtn" data-cmd="indent" type="button" title="Increase indent"><svg class="ic"><use href="#i-indent"/></svg></button>
+    </div>
+    <div class="group-label">Paragraph</div>
+  </div>
+</section>
+
+<section class="ribbon-panel" data-panel="insert" aria-label="Insert">
+  <div class="group">
+    <div class="group-row">
+      <label class="mini-field">Rows <input type="number" id="tblRows" min="1" max="20" value="3"></label>
+      <label class="mini-field">Columns <input type="number" id="tblCols" min="1" max="12" value="3"></label>
+      <button class="rbtn wide" id="btnInsertTable" type="button"><svg class="ic"><use href="#i-table"/></svg><span>Insert table</span></button>
+    </div>
+    <div class="group-label">Table</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <button class="rbtn wide" id="btnInsertImage" type="button"><svg class="ic"><use href="#i-image"/></svg><span>Image</span></button>
+      <button class="rbtn wide" id="btnInsertLink" type="button"><svg class="ic"><use href="#i-link"/></svg><span>Link</span></button>
+      <button class="rbtn wide" id="btnInsertDate" type="button"><svg class="ic"><use href="#i-calendar"/></svg><span>Date</span></button>
+    </div>
+    <div class="group-label">Media &amp; links</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <button class="rbtn wide" id="btnInsertBreak" type="button"><svg class="ic"><use href="#i-page-break"/></svg><span>Page break</span></button>
+      <button class="rbtn wide" id="btnInsertHr" type="button"><svg class="ic"><use href="#i-line"/></svg><span>Line</span></button>
+      <select id="symbolSelect" class="sel" title="Special symbol" aria-label="Insert symbol">
+        <option value="">Symbol…</option>
+        <option value="—">— Em dash</option>
+        <option value="–">– En dash</option>
+        <option value="•">• Bullet</option>
+        <option value="©">© Copyright</option>
+        <option value="®">® Registered</option>
+        <option value="™">™ Trademark</option>
+        <option value="°">° Degree</option>
+        <option value="±">± Plus or minus</option>
+        <option value="×">× Multiply</option>
+        <option value="÷">÷ Divide</option>
+        <option value="€">€ Euro</option>
+        <option value="£">£ Pound</option>
+        <option value="¥">¥ Yen</option>
+        <option value="✓">✓ Check mark</option>
+        <option value="→">→ Arrow</option>
+        <option value="“ ”">“ ” Quotation marks</option>
+        <option value="…">… Ellipsis</option>
+      </select>
+    </div>
+    <div class="group-label">Insert</div>
+  </div>
+</section>
+<section class="ribbon-panel" data-panel="layout" aria-label="Layout">
+  <div class="group">
+    <div class="group-row">
+      <select id="pageSize" class="sel" title="Page size" aria-label="Page size">
+        <option value="letter">Letter (8.5 × 11 in)</option>
+        <option value="a4">A4 (210 × 297 mm)</option>
+        <option value="legal">Legal (8.5 × 14 in)</option>
+        <option value="a5">A5 (148 × 210 mm)</option>
+      </select>
+      <select id="orientation" class="sel" title="Orientation" aria-label="Orientation">
+        <option value="portrait">Portrait</option>
+        <option value="landscape">Landscape</option>
+      </select>
+    </div>
+    <div class="group-label">Page</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <select id="margin" class="sel" title="Page margins" aria-label="Page margins">
+        <option value="1">Normal (1 in)</option>
+        <option value="0.75">Moderate (0.75 in)</option>
+        <option value="0.5">Narrow (0.5 in)</option>
+        <option value="1.5">Wide (1.5 in)</option>
+      </select>
+    </div>
+    <div class="group-label">Margins</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <select id="lineSpacing" class="sel" title="Line spacing" aria-label="Line spacing">
+        <option value="1">Line spacing: 1.0</option>
+        <option value="1.15">Line spacing: 1.15</option>
+        <option value="1.5">Line spacing: 1.5</option>
+        <option value="2">Line spacing: 2.0</option>
+      </select>
+      <select id="paraSpacing" class="sel" title="Space between paragraphs" aria-label="Space between paragraphs">
+        <option value="0">Paragraph gap: None</option>
+        <option value="6">Paragraph gap: Small</option>
+        <option value="10">Paragraph gap: Medium</option>
+        <option value="16">Paragraph gap: Large</option>
+      </select>
+    </div>
+    <div class="group-label">Spacing</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <span class="hint-inline">Page size, margins and spacing apply to the screen and to print.</span>
+    </div>
+    <div class="group-label">Tip</div>
+  </div>
+</section>
+
+<section class="ribbon-panel" data-panel="review" aria-label="Review">
+  <div class="group">
+    <div class="group-row">
+      <button class="rbtn wide toggle active" id="btnSpell" type="button" aria-pressed="true"><svg class="ic"><use href="#i-check"/></svg><span id="spellLabel">Spell check: On</span></button>
+      <button class="rbtn wide primary" id="btnGrammar" type="button"><svg class="ic"><use href="#i-sparkles"/></svg><span>Check grammar</span></button>
+    </div>
+    <div class="group-label">Proofing</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <button class="rbtn wide" id="btnStats" type="button"><svg class="ic"><use href="#i-file"/></svg><span>Word count</span></button>
+      <button class="rbtn wide" id="btnFind" type="button"><svg class="ic"><use href="#i-search"/></svg><span>Find &amp; replace</span></button>
+    </div>
+    <div class="group-label">Tools</div>
+  </div>
+  <div class="group">
+    <div class="group-row">
+      <span class="hint-inline">Spell check marks misspelled words while you type. Grammar check finds common mistakes and offers one-click fixes.</span>
+    </div>
+    <div class="group-label">How it works</div>
+  </div>
+</section>
+
+<section class="ribbon-panel templates-panel" data-panel="templates" aria-label="Templates">
+  <div class="template-strip" id="templateStrip"></div>
+</section>
+</div>
+
+<div class="find-bar hidden" id="findBar" role="search" aria-label="Find and replace">
+  <input id="findInput" type="search" placeholder="Find" aria-label="Find" spellcheck="false">
+  <input id="replaceInput" type="text" placeholder="Replace with" aria-label="Replace with" spellcheck="false">
+  <label class="check"><input type="checkbox" id="matchCase"> Match case</label>
+  <button class="small primary" id="btnFindNext" type="button">Find next</button>
+  <button class="small" id="btnReplace" type="button">Replace</button>
+  <button class="small" id="btnReplaceAll" type="button">Replace all</button>
+  <button class="icon-close" id="btnFindClose" type="button" aria-label="Close find bar"><svg class="ic"><use href="#i-x"/></svg></button>
+</div>
+
+<main class="workspace">
+  <div class="page-wrap">
+    <div class="paper" id="paper">
+      <div id="editor" class="editor" contenteditable="true" spellcheck="true" data-placeholder="Start typing here, or open a template from the Templates tab."></div>
+    </div>
+  </div>
+
+  <aside class="side-panel hidden" id="sidePanel" aria-label="Review panel">
+    <div class="side-head">
+      <h2 id="sideTitle">Review</h2>
+      <button id="btnCloseSide" class="icon-close" type="button" aria-label="Close review panel"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="stats-grid">
+      <div class="stat"><div class="stat-num" id="sWords">0</div><div class="stat-label">Words</div></div>
+      <div class="stat"><div class="stat-num" id="sChars">0</div><div class="stat-label">Characters</div></div>
+      <div class="stat"><div class="stat-num" id="sSentences">0</div><div class="stat-label">Sentences</div></div>
+      <div class="stat"><div class="stat-num" id="sRead">—</div><div class="stat-label">Reading time</div></div>
+    </div>
+    <div class="side-section">
+      <div class="side-row">
+        <h3>Grammar &amp; spelling</h3>
+        <button id="btnFixAll" class="small hidden" type="button">Fix all</button>
+      </div>
+      <p class="hint" id="checkHint">Click “Check grammar” to look for common mistakes.</p>
+      <ul class="issue-list" id="issueList"></ul>
+    </div>
+  </aside>
+</main>
+
+<footer class="statusbar">
+  <span id="statWords">0 words</span><span class="dot">·</span>
+  <span id="statChars">0 characters</span><span class="dot">·</span>
+  <span id="statRead">0 min read</span>
+  <span class="spacer"></span>
+  <span id="saveState" class="save-state saved">Saved</span>
+  <label class="zoom-label">Zoom
+    <select id="zoomSelect" aria-label="Zoom">
+      <option value="75">75%</option>
+      <option value="90">90%</option>
+      <option value="100" selected>100%</option>
+      <option value="110">110%</option>
+      <option value="125">125%</option>
+      <option value="150">150%</option>
+    </select>
+  </label>
+</footer>
+
+<input type="file" id="fileOpen" hidden accept=".html,.htm,.txt,.md,text/html,text/plain">
+<input type="file" id="fileImage" hidden accept="image/*">
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="templates.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -167,6 +167,18 @@ check(r["acted"] is False and not injected,
 check(r["reason"] == "user said they were finished",
       "but the reason is kept for the log", r)
 
+# A declined evaluation still starts the cooldown, so a 60 s tick does
+# not ask the model again on every wake while the room is silent.
+sup, llm, injected, _, clock = make(
+    json.dumps({"act": False, "urgency": 0, "whisper": "",
+                "reason": "nothing useful yet"}))
+clock.advance(2000)
+sup.tick()
+clock.advance(60)
+r = sup.tick()
+check(llm.calls == 1 and "cooldown" in r.get("skipped", ""),
+      "a declined evaluation is throttled by the cooldown", (llm.calls, r))
+
 print("Supervisor: malformed replies are silence, not a guess")
 
 for label, reply in [

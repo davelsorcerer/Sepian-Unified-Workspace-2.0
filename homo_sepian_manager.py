@@ -42,9 +42,9 @@ PERSON_SIGNAL = Path(os.environ.get(
 PREVIEW_FILE = Path(os.environ.get(
     "SEPIAN_PREVIEW_FILE",
     os.path.expanduser("~/Sepian-Unified-Workspace/sepian_camera_preview.png")))
-IMAGE_SERVER = ("10.0.0.63", 8077)
-WHISPER_SERVER = ("10.0.0.63", 8078)
-OLLAMA_SERVER = ("10.0.0.63", 11434)
+IMAGE_SERVER = ("10.0.0.12", 8077)
+WHISPER_SERVER = ("10.0.0.12", 8078)
+OLLAMA_SERVER = ("10.0.0.12", 11434)
 
 BG = "#12151c"
 PANEL = "#1a1f2a"

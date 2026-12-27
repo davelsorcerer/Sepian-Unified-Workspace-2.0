@@ -107,6 +107,21 @@
     "</span>",
   ].join("");
 
+  /* The public site has no owner settings page, so no Settings button. */
+  const publicSite = window.SEPIAN_MODE === "public"
+    || location.hostname === "sepian6.com"
+    || location.hostname === "www.sepian6.com";
+  if (publicSite) {
+    const settings = bar.querySelector(".lb-settings");
+    if (settings) settings.remove();
+  }
+  /* A public app runs inside the main page's full-screen layer, which has
+     its own bar and Close button. Do not add a second bar in the frame. */
+  if (publicSite && window.top !== window) {
+    document.body.classList.add("sepian-bar-page");
+    return;
+  }
+
   const where = bar.querySelector(".lb-where");
   const time = bar.querySelector(".lb-time");
   const date = bar.querySelector(".lb-date");

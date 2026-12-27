@@ -62,6 +62,10 @@ class AppCore:
         self._shutting_down = False
         self.cancel_event = threading.Event()
         self.messages = []
+        # Presence awareness: when a direct human turn last arrived, and
+        # the name attached to it. Read by _company_context_note().
+        self._last_person_ts = 0.0
+        self._last_person_name = ""
         # Messages loaded from an older history file have no send time.
         # Remember those objects so a later save does not relabel them
         # with today's time merely because the list is rewritten.
@@ -79,6 +83,8 @@ class AppCore:
         self._conversation_pending = False
         self._conversation_queue = []
         self._conversation_decision = None
+        # Spoken prompt held while a silent background run is cancelled.
+        self._pending_voice_prompt = None
         # Set while a peer-relay follow-up turn runs, so a "NOTHING TO
         # ADD" verdict is dropped silently instead of spoken to David.
         self._relay_followup = False
@@ -194,7 +200,10 @@ class AppCore:
             inject=self._supervisor_inject,
             notify=self._supervisor_notify,
             speak=self._supervisor_speak,
-            resume=self._supervisor_resume)
+            resume=self._supervisor_resume,
+            subconscious=self._supervisor_subconscious,
+            busy_provider=lambda: bool(getattr(self, "_turn_active", False)),
+            mood_update=self.emotion_engine.update_emotion)
         self.supervisor.start()
 
         # Generation switch. Plugin work runs on worker threads, so only the
@@ -310,6 +319,23 @@ class AppCore:
                 print(f"[Sepian] MemoryPlugin not loaded: {_mp_err}")
         else:
             print("[Sepian] MemoryPlugin not available")
+
+        # KnowledgePlugin: indexed study volumes (self, people, projects)
+        # stored under docs/knowledge/ and searched on demand. Their notes
+        # are never loaded into the automatic context.
+        self._knowledge_plugin = None
+        try:
+            from knowledge import KnowledgePlugin
+            self._knowledge_plugin = KnowledgePlugin(
+                cfg_provider=lambda: self.cfg)
+            self.plugin_manager.register(self._knowledge_plugin)
+            try:
+                self._knowledge_plugin._store().ensure()
+            except Exception as _kn_err:
+                print(f"[Sepian] Knowledge volumes init failed: {_kn_err}")
+            print("[Sepian] KnowledgePlugin: registered")
+        except Exception as _kn_err:
+            print(f"[Sepian] KnowledgePlugin not loaded: {_kn_err}")
 
         # All static prompt content (persona, tool format, plugin
         # routing, memory tools, dev workflow, available commands,
@@ -481,6 +507,30 @@ class AppCore:
         self._last_pump = time.time()
         self.master.after(10000, self._ui_tick)
         threading.Thread(target=self._ui_watchdog, daemon=True).start()
+        # Optional one-time startup thought cycle (set the env var for one
+        # launch). Scheduled here, after __init__ has built system_prompt
+        # and tts, and through master.after so the delay is honoured.
+        try:
+            if os.environ.get("SEPIAN_TRIGGER_THOUGHTS_ONCE", "").strip() \
+                    .lower() in ("1", "true", "yes"):
+                self.master.after(
+                    5000, self.supervisor.trigger_all_thoughts_once)
+        except Exception as _trig_err:
+            print(f"[SUPERVISOR] startup thought trigger failed: "
+                  f"{_trig_err}", flush=True)
+        # Background camera context: a small local vision model watches the
+        # camera while image generation is idle; the newest description is
+        # loaded into the answering model's system prompt.
+        self.camera_context = None
+        try:
+            from camera_context import CameraContext
+            self.camera_context = CameraContext(self)
+            self.camera_context.start()
+            print("[CameraContext] background evaluation "
+                  f"{'on' if self.cfg.get('camera_context_enabled', True) else 'off'}",
+                  flush=True)
+        except Exception as _cc_err:
+            print(f"[CameraContext] not started: {_cc_err}", flush=True)
 
     def _ui_tick(self):
         """Self-rescheduling main-loop heartbeat (see __init__)."""
@@ -649,8 +699,28 @@ class AppCore:
     def _on_tts_audio_event(self, event, duration=0.0, playback_start_time=None):
         print(f"[DEBUG] TTS Event: {event}, Duration: {duration}s, playback_start: {playback_start_time}", flush=True)
         if event == "start":
+            # Mouth the text that is actually playing now. A reply can be
+            # spoken as several parts, and the full reply was the head's
+            # text from the start; using the TTS part keeps every sound on
+            # its own audio.
+            track = None
             try:
-                self.head.start_lip_sync(duration, playback_start_time)
+                tts = getattr(self, "tts", None)
+                text = ""
+                if tts is not None:
+                    with tts.current_text_lock:
+                        text = tts.current_text
+                    track = getattr(tts, "_current_viseme_track", None)
+                if text:
+                    self.head.set_tts_text(text)
+            except Exception as e:
+                print(f"[DEBUG] Lip sync text error: {e}", flush=True)
+            try:
+                if track:
+                    self.head.start_lip_sync(duration, playback_start_time,
+                                             viseme_seq=track)
+                else:
+                    self.head.start_lip_sync(duration, playback_start_time)
             except Exception as e:
                 print(f"[DEBUG] Lip sync start error: {e}", flush=True)
         elif event == "reply_end":
@@ -1397,6 +1467,11 @@ class AppCore:
             if getattr(self, "desktop_avatar", None) is not None:
                 self.desktop_avatar.close()
                 self.desktop_avatar = None
+        except Exception:
+            pass
+        try:
+            if getattr(self, "camera_context", None) is not None:
+                self.camera_context.stop()
         except Exception:
             pass
         self.cancel_event.set()

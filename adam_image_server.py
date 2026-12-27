@@ -81,6 +81,12 @@ DEFAULT_REDRAW_MODEL = DEFAULT_MODEL
 DEFAULT_POSE_MODEL = "Lykon/dreamshaper-8"
 DEFAULT_POSE_CONTROL = "lllyasviel/control_v11p_sd15_openpose"
 DEFAULT_MOTION_ADAPTER = "guoyww/animatediff-motion-adapter-v1-5-2"
+# The video UNet plus motion adapter is ~5 GB in fp32, and the 16-frame
+# activations peak above 1 GB even with sliced VAE encode and max attention
+# slicing. Whole-component offload measured 7.3+ GB in use on this 8 GB
+# card, so require 8.5 GB free before choosing it; below that stream blocks
+# from system RAM with sequential offload.
+VIDEO_MODEL_OFFLOAD_MIN_FREE_GB = 8.5
 
 # Reentrant: _img2img / _img2img cache handling calls _pipeline while already
 # holding it, and a plain Lock deadlocked the whole server on the first edit.
@@ -91,6 +97,12 @@ _INFLIGHT = threading.Lock()
 # Empty while pipelines fit on the card; "model" or "sequential" once a
 # retry has proved they do not, so the next request starts where it ended.
 OFFLOAD_MODE = ""
+# Same idea for AnimateDiff, kept apart because its fp32 UNet plus motion
+# adapter has its own placement rules and must not pin image jobs.
+VIDEO_OFFLOAD_MODE = ""
+# "auto" (half the heads per pass) is faster than "max"; an OOM retry drops
+# to "max" when even sequential offload ran short.
+VIDEO_ATTENTION_SLICE = "auto"
 _CACHE = {}            # family -> pipeline
 _ACTIVE = {"family": None, "model": None}
 TOKEN = ""
@@ -582,6 +594,7 @@ def _video_pipeline(model, adapter):
     segment is the last generated frame repeated, so the motion continues
     from where the first one stopped instead of restarting from noise.
     """
+    global VIDEO_OFFLOAD_MODE, VIDEO_ATTENTION_SLICE
     import diffusers
     key = ("video", model, adapter)
     with _LOCK:
@@ -598,6 +611,10 @@ def _video_pipeline(model, adapter):
         pipe = diffusers.AnimateDiffVideoToVideoPipeline.from_pretrained(
             model, motion_adapter=motion, torch_dtype=dtype,
             safety_checker=None, use_safetensors=True)
+        # Loading from disk can take minutes on a cold cache, long enough
+        # for a stray Ollama call to reload a model into VRAM. Evict again
+        # right before measuring free memory so placement sees the card.
+        _evict_ollama()
         try:
             free_vram = _torch().cuda.mem_get_info()[0]
         except Exception:
@@ -605,22 +622,50 @@ def _video_pipeline(model, adapter):
         # AnimateDiff's fp32 UNet plus motion adapter is already ~5 GB, and
         # keeping a component resident for its whole forward pass peaked at
         # 7.4 GB on an 8 GB card before activations. Cards under 11 GB
-        # therefore stream one block at a time: slower, but it fits.
+        # cannot hold the whole pipeline. Prefer whole-component offload
+        # (one component on the GPU at a time, much faster than streaming
+        # every block) when the card has enough free memory; otherwise fall
+        # back to sequential offload. A previous OOM retry pins OFFLOAD_MODE
+        # so the retry starts at the placement that fit.
         try:
             total_vram = _torch().cuda.mem_get_info()[1]
         except Exception:
             total_vram = 0
-        if device == "cuda" and (not total_vram or total_vram < 11 * 1024 ** 3):
-            print(f"[image] AnimateDiff will stream blocks from system RAM "
-                  f"({free_vram / 1024 ** 3:.1f} GB free of "
-                  f"{total_vram / 1024 ** 3:.1f} GB)", flush=True)
-            pipe.enable_sequential_cpu_offload()
-        else:
+        if device != "cuda":
+            mode = "cpu"
             pipe.to(device)
+        elif VIDEO_OFFLOAD_MODE in ("model", "sequential"):
+            mode = VIDEO_OFFLOAD_MODE
+            _apply(pipe, mode)
+        elif total_vram and total_vram >= 11 * 1024 ** 3:
+            mode = ""
+            pipe.to(device)
+        elif (free_vram / 1024 ** 3) >= VIDEO_MODEL_OFFLOAD_MIN_FREE_GB:
+            mode = "model"
+            _apply(pipe, mode)
+        else:
+            mode = "sequential"
+            _apply(pipe, mode)
+        print(f"[image] AnimateDiff placement: {OFFLOAD_LABEL.get(mode, mode)} "
+              f"({free_vram / 1024 ** 3:.1f} GB free of "
+              f"{total_vram / 1024 ** 3:.1f} GB)", flush=True)
+        pipe._adam_placement = mode
+        # AnimateDiffVideoToVideoPipeline has no enable_vae_slicing() /
+        # enable_vae_tiling() helpers (calling them raised AttributeError,
+        # which the old try block hid, so neither ran). Without VAE encode
+        # slicing, 16 frames at 384 px need ~6.3 GB of activations just to
+        # encode the starting still and OOM on an 8 GB card. Set the flags
+        # the shared AutoencoderKL actually checks, and use max attention
+        # slicing because fp32 SDPA on Pascal has no flash kernel.
+        vae = getattr(pipe, "vae", None)
+        if vae is not None:
+            try:
+                vae.use_slicing = True
+                vae.use_tiling = True
+            except Exception:
+                pass
         try:
-            pipe.enable_vae_slicing()
-            pipe.enable_vae_tiling()
-            pipe.enable_attention_slicing()
+            pipe.enable_attention_slicing(VIDEO_ATTENTION_SLICE)
         except Exception:
             pass
         pipe.set_progress_bar_config(disable=True)
@@ -675,8 +720,13 @@ def _crossfade_frames(first, second, count):
     return first[:-overlap] + blended + second[overlap:]
 
 
-def _encode_mp4(frames, fps):
-    """Encode PIL frames to an H.264 MP4 with ffmpeg."""
+def _encode_mp4(frames, fps, interpolate=1):
+    """Encode PIL frames to an H.264 MP4 with ffmpeg.
+
+    `interpolate` > 1 adds motion-compensated in-between frames with
+    ffmpeg's minterpolate filter, smoothing an 8 fps clip to 16 or 24 fps
+    without running the diffusion model again. It costs only CPU time.
+    """
     import shutil
     import subprocess
     import tempfile
@@ -686,6 +736,11 @@ def _encode_mp4(frames, fps):
     if not frames:
         raise RuntimeError("no frames were generated")
     fps = max(4, min(30, int(fps or 8)))
+    try:
+        interpolate = max(1, min(4, int(interpolate or 1)))
+    except (TypeError, ValueError):
+        interpolate = 1
+    out_fps = fps * interpolate
     with tempfile.TemporaryDirectory(prefix="adam_video_") as tmp:
         for index, frame in enumerate(frames):
             frame.convert("RGB").save(
@@ -695,6 +750,13 @@ def _encode_mp4(frames, fps):
             ffmpeg, "-y", "-loglevel", "error",
             "-framerate", str(fps),
             "-i", os.path.join(tmp, "frame_%05d.png"),
+        ]
+        if interpolate > 1:
+            command += [
+                "-vf", (f"minterpolate=fps={out_fps}:mi_mode=mci:"
+                        "mc_mode=aobmc:vsbmc=1"),
+            ]
+        command += [
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
             "-pix_fmt", "yuv420p", "-movflags", "+faststart",
             out_path,
@@ -711,6 +773,8 @@ def _animate(request):
     """Animate a picture, continue it once, crossfade and return one MP4."""
     from PIL import Image
     torch = _torch()
+    # Also called on OOM retries, so clear Ollama again before loading.
+    _evict_ollama()
     prompt = str(request.get("prompt") or "").strip()
     if not prompt:
         raise ValueError("a prompt is required")
@@ -741,7 +805,16 @@ def _animate(request):
         request.get("strength") or 0.8)))
     strength_two = max(0.3, min(0.95, float(
         request.get("continue_strength") or 0.6)))
-    segments = 1 if str(request.get("segments") or "2").strip() == "1" else 2
+    try:
+        segments = int(request.get("segments") or 2)
+    except (TypeError, ValueError):
+        segments = 2
+    segments = max(1, min(4, segments))
+    try:
+        interpolate = max(1, min(4, int(
+            request.get("interpolate") or 1)))
+    except (TypeError, ValueError):
+        interpolate = 1
     crossfade = max(0, min(frames // 2, int(
         request.get("crossfade") if request.get("crossfade") is not None else 4)))
     seed = request.get("seed")
@@ -759,6 +832,8 @@ def _animate(request):
     device, _dtype = _device()
     pipe = _video_pipeline(model, adapter)
     started = time.time()
+
+    _evict_ollama()
 
     def segment(init_frames, strength):
         # A CPU generator is valid for CUDA pipelines and still works when
@@ -779,14 +854,25 @@ def _animate(request):
         )
         return [frame.convert("RGB") for frame in result.frames[0]]
 
-    first = segment([source] * frames, strength_one)
-    all_frames = first
-    if segments >= 2 and first:
-        second = segment([first[-1]] * frames, strength_two)
-        all_frames = _crossfade_frames(first, second, crossfade)
+    all_frames = []
+    for index in range(segments):
+        init = ([source] * frames if index == 0
+                else [all_frames[-1]] * frames)
+        strength = strength_one if index == 0 else strength_two
+        part = segment(init, strength)
+        if not all_frames:
+            all_frames = part
+        elif part:
+            all_frames = _crossfade_frames(all_frames, part, crossfade)
 
-    video = _encode_mp4(all_frames, fps)
+    video = _encode_mp4(all_frames, fps, interpolate=interpolate)
+    out_fps = fps * interpolate
+    seconds = round(time.time() - started, 2)
     _LAST_USE["at"] = time.time()
+    print(f"[image] video {len(all_frames)} frames at {out_fps} fps "
+          f"({segments} segment(s), {target[0]}x{target[1]}, "
+          f"steps={steps}, interpolate={interpolate}) in {seconds}s",
+          flush=True)
     return {
         "ok": True,
         "video": base64.b64encode(video).decode("ascii"),
@@ -794,14 +880,16 @@ def _animate(request):
         "width": target[0],
         "height": target[1],
         "frames": len(all_frames),
-        "fps": fps,
+        "fps": out_fps,
+        "source_fps": fps,
+        "interpolate": interpolate,
         "segments": segments,
         "crossfade": crossfade,
         "model": model,
         "motion_adapter": adapter,
         "device": device,
         "seed": seed,
-        "seconds": round(time.time() - started, 2),
+        "seconds": seconds,
     }
 
 
@@ -1325,17 +1413,20 @@ def memory_optimize(unload_models=True):
     is free, exactly like the idle unloader, so a cleanup request can never
     pull a pipeline out from under a render that is still running.
     """
-    global OFFLOAD_MODE
+    global OFFLOAD_MODE, VIDEO_OFFLOAD_MODE, VIDEO_ATTENTION_SLICE
     before = memory_snapshot()
     resident = sorted(str(key) for key in _CACHE)
     actions = []
     released = []
     vram_returned = None
     busy = bool(before["busy"])
-    if not busy and OFFLOAD_MODE:
+    if not busy and (OFFLOAD_MODE or VIDEO_OFFLOAD_MODE
+                     or VIDEO_ATTENTION_SLICE != "auto"):
         # The last job streamed from system RAM because the card was full;
         # with the pipelines released the next one can use the card fully.
         OFFLOAD_MODE = ""
+        VIDEO_OFFLOAD_MODE = ""
+        VIDEO_ATTENTION_SLICE = "auto"
         actions.append({"id": "offload", "ok": True, "changed": True,
                         "label": "CPU offload",
                         "detail": "Cleared the offload escalation, so the "
@@ -1466,30 +1557,58 @@ class Handler(BaseHTTPRequestHandler):
         and the run then dies on the last allocation instead of finishing
         slower. The retry is identical work with CPU offload forced on.
         """
-        global OFFLOAD_MODE
+        global OFFLOAD_MODE, VIDEO_OFFLOAD_MODE, VIDEO_ATTENTION_SLICE
+        is_video = work is _animate
+        video_previous = ""
         try:
             return work(request)
         except Exception as exc:
             if "out of memory" not in str(exc).lower():
                 raise
-            print("[image] out of memory; retrying with more CPU offload",
-                  flush=True)
-            # The traceback keeps the failed frame (and the pipeline held in
-            # its locals) alive, so the card is never actually freed and the
-            # retry dies on memory that only looks available.
-            traceback.clear_frames(exc.__traceback__)
-            _drop_cached_pipelines()
-            # Escalate one rung: a fully resident pipeline that OOMed gets
-            # model offload, one that still does not fit streams block by
-            # block. Sequential is the bottom rung; below it the card has no
-            # room for even a single block.
+            # Remember where the failed video pipeline was placed before
+            # the cache is dropped; the image and video modes are separate
+            # so a video retry never forces every later image job to stream.
+            if is_video:
+                with _LOCK:
+                    for key, cached in _CACHE.items():
+                        if isinstance(key, tuple) and key[:1] == ("video",):
+                            video_previous = getattr(
+                                cached, "_adam_placement", "")
+                            break
+        # The except block has ended, so Python dropped the exception and
+        # its traceback. Only now can the failed pipeline's tensors really
+        # be collected; clearing frames while still inside except kept the
+        # pipeline on the card and made the retry load into 2 GB of VRAM.
+        print("[image] out of memory; retrying with more CPU offload",
+              flush=True)
+        _drop_cached_pipelines()
+        try:
+            free_after_drop = _free_vram_gb()
+            if free_after_drop is not None:
+                print(f"[image] after OOM cleanup: {free_after_drop:.1f} GB "
+                      "VRAM free", flush=True)
+        except Exception:
+            pass
+        # Escalate one rung: a fully resident pipeline that OOMed gets
+        # model offload, one that still does not fit streams block by
+        # block. Sequential is the bottom rung; below it the card has no
+        # room for even a single block.
+        if is_video:
+            if video_previous in ("model", "sequential"):
+                VIDEO_OFFLOAD_MODE = "sequential"
+                VIDEO_ATTENTION_SLICE = "max"
+            else:
+                VIDEO_OFFLOAD_MODE = "model"
+            retry_mode = (f"{VIDEO_OFFLOAD_MODE} "
+                          f"(attention slice {VIDEO_ATTENTION_SLICE})")
+        else:
             OFFLOAD_MODE = ("sequential"
                             if OFFLOAD_MODE in ("model", "sequential")
                             else "model")
-            print(f"[image] retrying with {OFFLOAD_MODE} CPU offload",
-                  flush=True)
-            time.sleep(1.5)
-            return work(request)
+            retry_mode = OFFLOAD_MODE
+        print(f"[image] retrying with {retry_mode} CPU offload", flush=True)
+        time.sleep(1.5)
+        return work(request)
 
     def _reply(self, code, payload):
         body = json.dumps(payload).encode("utf-8")

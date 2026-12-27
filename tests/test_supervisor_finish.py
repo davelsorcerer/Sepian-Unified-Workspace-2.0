@@ -71,6 +71,17 @@ def main():
             "a sign-off hands the turn back",
         "Anything else?":
             "a closing question hands the turn back",
+        "Goodbye, David. Take care, and I'll be here when you get home.":
+            "a goodbye with an 'I'll be here' sign-off",
+        "You're welcome, David. I'll be here whenever you need.":
+            "a thank-you sign-off hands the turn back",
+        "Thank you, David. I'm liking the upgrades \u2014 they're helping "
+        "me feel more like myself. I'll be here whenever you're ready to "
+        "pick it back up. Enjoy your break.":
+            "the production reply that got answered twice",
+        "I understand, David. I'll know when those descriptions start "
+        "coming through. I'll be here waiting.":
+            "a status note with an 'I'll be here waiting' close",
     }
     for text, why in finished.items():
         check(not sup.stopped_unfinished(text), f"not unfinished ({why})",

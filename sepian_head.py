@@ -805,14 +805,18 @@ class VisualHead:
             else:
                 print(f"[HEAD] Unknown expression: {expression}", flush=True)
 
-    def start_lip_sync(self, duration_seconds=0.0, playback_start_time=None):
+    def start_lip_sync(self, duration_seconds=0.0, playback_start_time=None,
+                       viseme_seq=None):
         with self._tts_text_lock:
             text = self._tts_text
         target_ms = duration_seconds * 1000.0 if duration_seconds > 0 else None
         # Use the actual playback start time if provided, otherwise fall back to now
         start_time = playback_start_time if playback_start_time is not None else time.time()
         with self._state_lock:
-            self._viseme_seq = text_to_viseme_sequence(text, target_ms)
+            if viseme_seq:
+                self._viseme_seq = list(viseme_seq)
+            else:
+                self._viseme_seq = text_to_viseme_sequence(text, target_ms)
             self._viseme_idx = 0
             self._viseme_start = start_time
             self._lip_sync_active = True
@@ -849,13 +853,18 @@ class VisualHead:
         elapsed_ms = (now - start) * 1000.0
 
         if duration > 0 and elapsed_ms >= duration * 1000.0:
-            return seq[-1][0] if seq else None
+            return None
 
         total_seq_ms = sum(d for _, d in seq)
         if total_seq_ms <= 0:
             return seq[0][0] if seq else None
 
-        position_ms = elapsed_ms % total_seq_ms
+        # Past the end of the fitted track the mouth rests closed instead
+        # of freezing open on the last viseme.
+        if elapsed_ms >= total_seq_ms:
+            return None
+
+        position_ms = elapsed_ms
 
         cumulative = 0
         for i, (viseme, dur) in enumerate(seq):
@@ -866,7 +875,7 @@ class VisualHead:
                         self._viseme_idx = i
                 return viseme
 
-        return seq[-1][0] if seq else None
+        return None
 
     def update_animation(self):
         if not self.images or self.layer_overlay is None: return

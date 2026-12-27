@@ -57,11 +57,13 @@ class HoMoTunesPageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, 200)
         text = await response.text()
         self.assertIn("<title>HoMo Tunes</title>", text)
-        self.assertIn("/static/tunes.js?v=2", text)
-        self.assertIn("/static/tunes.css?v=1", text)
+        self.assertIn("/static/tunes.js?v=4", text)
+        self.assertIn("/static/tunes-playlists.js?v=1", text)
+        self.assertIn("/static/tunes.css?v=2", text)
         self.assertIn("sepian_token", response.cookies)
 
-        for path in ("/static/tunes.js?v=2", "/static/tunes.css?v=1",
+        for path in ("/static/tunes.js?v=4", "/static/tunes-playlists.js?v=1",
+                     "/static/tunes.css?v=2",
                      "/static/tunes-mark.svg", "/static/tunes-mark.png"):
             asset = await self.client.get(path)
             self.assertEqual(asset.status, 200, path)

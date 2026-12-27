@@ -25,7 +25,7 @@ LETTER_TO_VISEME = {
     'o': 'O', 'u': 'U',
     'f': 'F', 'v': 'F',
     'k': 'K', 'g': 'K', 'c': 'K',
-    'l': 'L', 'n': 'L', 'd': 'L', 't': 'L',
+    'l': 'L', 'n': 'K', 'd': 'K', 't': 'K',
     'm': 'M', 'b': 'M', 'p': 'M',
     's': 'S', 'z': 'S', 'x': 'S',
     'h': 'SH', 'w': 'U', 'r': 'R',
@@ -63,16 +63,134 @@ def parse_source_volume(pactl_output):
     return int(m.group(1)) if m else None
 
 
+# Letter groups that make one mouth shape in speech. The scan tries the
+# list in order, so longer groups ("ough") win over shorter ones ("ou").
+_WORD_RULES = (
+    ("ough", ("O",)), ("augh", ("O",)),
+    ("tion", ("SH", "AEI", "K")), ("sion", ("SH", "AEI", "K")),
+    ("igh", ("AEI",)),
+    ("sh", ("SH",)), ("ch", ("SH",)), ("th", ("TH",)), ("ph", ("F",)),
+    ("wh", ("U",)), ("gh", ()), ("ck", ("K",)), ("qu", ("K", "U")),
+    ("ee", ("E",)), ("ea", ("E",)), ("ie", ("E",)), ("ei", ("E",)),
+    ("ey", ("E",)),
+    ("oo", ("U",)), ("ou", ("U",)), ("ue", ("U",)), ("ew", ("U",)),
+    ("ui", ("U",)),
+    ("ai", ("AEI",)), ("ay", ("AEI",)),
+    ("oa", ("O",)), ("oe", ("O",)), ("ow", ("O",)), ("au", ("O",)),
+    ("aw", ("O",)), ("oi", ("O",)), ("oy", ("O",)),
+    ("ar", ("AEI", "R")), ("or", ("O", "R")),
+    ("er", ("E", "R")), ("ir", ("E", "R")), ("ur", ("E", "R")),
+)
+# A held vowel is longer than a consonant closure in normal speech (~150
+# words per minute). These lengths are scaled to the real audio length
+# when the TTS manager reports it.
+_VOWEL_MS = {"AEI": 110, "O": 105, "U": 105, "E": 95}
+_CONSONANT_MS = {"F": 65, "K": 55, "L": 55, "M": 65, "S": 65,
+                 "SH": 70, "TH": 70, "R": 55}
+_WORD_GAP_MS = 35
+_PUNCT_PAUSE_MS = {".": 300, "!": 300, "?": 300, "\u2026": 300,
+                   ",": 170, ";": 170, ":": 170, "\u2014": 170,
+                   "-": 60, "\n": 300, "\t": 35}
+_VOWELS = "aeiouy"
+
+
+def _word_visemes(word):
+    """Mouth shapes for one word, the way the word is said.
+
+    A double consonant moves the mouth once, a digraph or vowel group makes
+    one held shape, and a silent final "e" is skipped. The shapes are the
+    viseme keys the head art loads.
+    """
+    if (len(word) > 2 and word.endswith("e")
+            and word[-2] not in _VOWELS and not word.endswith("le")
+            and any(c in _VOWELS for c in word[:-1])):
+        word = word[:-1]
+    out = []
+    i = 0
+    prev = ""
+    while i < len(word):
+        ch = word[i]
+        if ch == "'":
+            i += 1
+            continue
+        if ch == prev and ch not in _VOWELS:
+            i += 1
+            continue
+        matched = False
+        for letters, shapes in _WORD_RULES:
+            if word.startswith(letters, i):
+                for shape in shapes:
+                    out.append((shape, _VOWEL_MS.get(shape)
+                                or _CONSONANT_MS.get(shape, 60)))
+                prev = letters[-1]
+                i += len(letters)
+                matched = True
+                break
+        if matched:
+            continue
+        prev = ch
+        i += 1
+        if ch == "c":
+            shape = "S" if (i < len(word) and word[i] in "eiy") else "K"
+        elif ch == "h":
+            shape = "AEI"          # a breath opens the mouth
+        elif ch == "x":
+            out.append(("K", 55))
+            out.append(("S", 65))
+            continue
+        else:
+            shape = LETTER_TO_VISEME.get(ch)
+        if shape is None:
+            continue
+        out.append((shape, _VOWEL_MS.get(shape)
+                    or _CONSONANT_MS.get(shape, 55)))
+    # Two letters with the same shape hold one mouth move, without a
+    # flicker in and out of the same frame.
+    merged = []
+    for shape, ms in out:
+        if merged and merged[-1][0] == shape:
+            merged[-1] = (shape, min(170, merged[-1][1] + ms))
+        else:
+            merged.append((shape, ms))
+    return merged
+
+
 def text_to_viseme_sequence(text, target_duration_ms=None):
-    text = text.lower()
+    """Speech-like (viseme, ms) steps for a line of natural language.
+
+    Words move through their sounds, not their letters: digraphs and
+    vowel groups make one shape, a comma or full stop closes the mouth
+    for a pause, and a word gap shows the closed mouth briefly. When
+    target_duration_ms is given (the TTS clip length), the whole track
+    is scaled to fit so the lips stop with the audio.
+    """
+    text = str(text or "").lower()
     raw_sequence = []
+    word = ""
+
+    def flush_word():
+        nonlocal word
+        if word:
+            raw_sequence.extend(_word_visemes(word))
+            word = ""
+
     for ch in text:
-        if ch in LETTER_TO_VISEME:
-            viseme = LETTER_TO_VISEME[ch]
-            dur = 80 if ch in 'aeiouy' else 60
-            raw_sequence.append((viseme, dur))
+        if ch.isalpha() or ch == "'":
+            word += ch
+            continue
+        flush_word()
+        if ch in _PUNCT_PAUSE_MS:
+            pause = _PUNCT_PAUSE_MS[ch]
+            if raw_sequence and raw_sequence[-1][0] is None:
+                raw_sequence[-1] = (None, raw_sequence[-1][1] + pause)
+            else:
+                raw_sequence.append((None, pause))
+        elif ch.isspace():
+            if raw_sequence and raw_sequence[-1][0] is not None:
+                raw_sequence.append((None, _WORD_GAP_MS))
         else:
             raw_sequence.append((None, 40))
+    flush_word()
     if not raw_sequence:
         return []
     if target_duration_ms is None or target_duration_ms <= 0:
@@ -83,8 +201,60 @@ def text_to_viseme_sequence(text, target_duration_ms=None):
     scale = target_duration_ms / total_raw
     scaled = []
     for viseme, dur in raw_sequence:
-        scaled.append((viseme, max(20, int(dur * scale))))
+        scaled.append((viseme, max(18, int(round(dur * scale)))))
     return scaled
+
+
+def _append_timed(out, viseme, ms):
+    if ms <= 0:
+        return
+    if out and out[-1][0] == viseme:
+        if viseme is None:
+            out[-1] = (None, out[-1][1] + ms)
+        else:
+            out[-1] = (viseme, min(170, out[-1][1] + ms))
+    else:
+        out.append((viseme, ms))
+
+
+def visemes_from_word_boundaries(word_boundaries, target_duration_ms=None):
+    """Mouth track timed to the real word offsets of a TTS clip.
+
+    word_boundaries is [(offset_ms, duration_ms, word), ...] from the TTS
+    engine. Each word's mouth shapes fill that word's real audio span, and
+    the gaps between words and the leading/trailing silence close the mouth.
+    Returns [] when no usable word boundary exists.
+    """
+    timed = []
+    cursor = 0.0
+    for offset_ms, duration_ms, word in word_boundaries or []:
+        try:
+            off = max(0.0, float(offset_ms))
+            dur = max(0.0, float(duration_ms))
+        except (TypeError, ValueError):
+            continue
+        clean = re.sub(r"[^a-z']+", "", str(word or "").lower())
+        shapes = _word_visemes(clean) if clean else []
+        if not shapes:
+            continue
+        if off > cursor + 12:
+            _append_timed(timed, None, int(round(off - cursor)))
+        raw_total = sum(ms for _, ms in shapes) or 1
+        scale = (dur / raw_total) if dur > 0 else 1.0
+        for shape, ms in shapes:
+            _append_timed(timed, shape, max(15, int(round(ms * scale))))
+        cursor = max(cursor, off + (dur if dur > 0 else raw_total * scale))
+    if not timed:
+        return []
+    if target_duration_ms and target_duration_ms > 0:
+        if cursor < target_duration_ms - 15:
+            _append_timed(timed, None, int(round(target_duration_ms - cursor)))
+        total = sum(ms for _, ms in timed)
+        if total > 0 and abs(total - target_duration_ms) > 1:
+            scale = float(target_duration_ms) / total
+            timed = [(v, max(1, int(round(ms * scale)))) for v, ms in timed]
+    return timed
+
 
 class TTSManager:
     def __init__(self, voice="en-GB-RyanNeural", backend="auto", debug=True, echo_suppression=True, audio_latency_offset=0.0):
@@ -112,6 +282,11 @@ class TTSManager:
         self._last_prosody = None
         self.current_text = ""
         self.current_text_lock = threading.Lock()
+        # Real word timings from the TTS engine, keyed by the spoken text,
+        # so the mouth track can follow the audio's own word clock.
+        self._boundary_lock = threading.Lock()
+        self._word_boundaries = {}
+        self._current_viseme_track = None
         self._speaking_listeners = []
         self._last_duration = 0.0
         # A streamed reply arrives as several fragments. A "run" is one
@@ -188,6 +363,10 @@ class TTSManager:
     def speak(self, text, on_start=None, on_end=None, blocking=False, part=False):
         if not text: return
         clean = re.sub(r"<tool_call>.*?</tool_call>", "", text, flags=re.DOTALL).strip()
+        # A legacy expression tag is a face instruction, not words. Drop
+        # the whole tag and its mood word so TTS never says them aloud.
+        clean = re.sub(r"<\s*expression\b[^>]*>.*?(?:<\s*/\s*expression\s*>|$)",
+                       "", clean, flags=re.DOTALL | re.IGNORECASE).strip()
         if not clean: return
         if part:
             # One fragment of a longer reply: keep the hooks the first
@@ -398,6 +577,11 @@ class TTSManager:
             except Exception as e:
                 print(f"[TTS] prefetch failed: {e}")
                 return
+            # Make sure the boundary table has this text's word timings.
+            try:
+                self.viseme_track(nxt, audio[1] if audio else 0.0)
+            except Exception:
+                pass
             if not audio or not audio[0]:
                 return
             with self._run_lock:
@@ -411,6 +595,27 @@ class TTSManager:
                 self._ready_audio = None
                 return ready[1]
         return None
+
+    def viseme_track(self, text, duration_seconds=0.0):
+        """(viseme, ms) mouth track for one utterance.
+
+        Uses the TTS engine's real word offsets when they were captured
+        for this text, so the lips follow the audio's own word clock. Falls
+        back to the text-derived track fitted to the clip length.
+        """
+        try:
+            target_ms = (float(duration_seconds) * 1000.0
+                         if duration_seconds and duration_seconds > 0
+                         else None)
+        except (TypeError, ValueError):
+            target_ms = None
+        with self._boundary_lock:
+            words = list(self._word_boundaries.get(text) or [])
+        if words:
+            track = visemes_from_word_boundaries(words, target_ms)
+            if track:
+                return track
+        return text_to_viseme_sequence(text, target_ms)
 
     def _generate_audio(self, text):
         backend = self._active_backend
@@ -466,6 +671,10 @@ class TTSManager:
                   f"not speaking", flush=True)
             return
         print(f"[TTS] Audio generated in {time.time()-t0:.2f}s. File: {audio_file}", flush=True)
+        try:
+            self._current_viseme_track = self.viseme_track(text, duration)
+        except Exception:
+            self._current_viseme_track = None
         
         playback_start = time.time() + self.audio_latency_offset
         # Inside a reply run the speaking state is run-level: it opens with
@@ -484,6 +693,7 @@ class TTSManager:
         
         print(f"[TTS] Playback subprocess returned at {time.time():.2f}", flush=True)
         self._fire_speaking("end", duration)
+        self._current_viseme_track = None
         try: os.unlink(audio_file)
         except: pass
 
@@ -512,29 +722,75 @@ class TTSManager:
 
     def _generate_mp3(self, text):
         if EDGE_TTS_AVAILABLE:
+            mp3_file = None
             try:
                 prosody = self._mood_prosody() or {}
                 if prosody and self.debug:
                     print(f"[TTS] Mood prosody: {prosody}", flush=True)
 
-                async def _generate():
-                    communicate = edge_tts.Communicate(text[:3000], self.voice,
-                                                      **prosody)
-                    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-                        return tf.name, communicate
+                # Microsoft's service often drops the socket before the
+                # first audio chunk (close code 1006). edge-tts 7.4.x
+                # detects and retries that; 4 retries cover the bursts
+                # seen on en-GB-RyanNeural. The kwargs only exist in
+                # 7.4.1+, so an older install still gets plain speech.
+                retry = {}
+                try:
+                    import inspect
+                    params = inspect.signature(edge_tts.Communicate).parameters
+                    if "max_retries" in params:
+                        retry = {"max_retries": 4, "retry_delay": 1.0}
+                    if "boundary" in params:
+                        retry["boundary"] = "WordBoundary"
+                except Exception:
+                    pass
+                boundary_on = retry.get("boundary") == "WordBoundary"
+                communicate = edge_tts.Communicate(text[:3000], self.voice,
+                                                  **prosody, **retry)
+                mp3_file = tempfile.mktemp(suffix=".mp3")
+                words = []
+
+                async def _stream():
+                    with open(mp3_file, "wb") as fh:
+                        async for chunk in communicate.stream():
+                            kind = chunk.get("type")
+                            if kind == "audio":
+                                fh.write(chunk.get("data") or b"")
+                            elif kind == "WordBoundary":
+                                # offsets are in 100-nanosecond ticks
+                                words.append((
+                                    int(chunk.get("offset") or 0) / 10000.0,
+                                    int(chunk.get("duration") or 0) / 10000.0,
+                                    str(chunk.get("text") or "")))
                 loop = asyncio.new_event_loop()
                 try:
                     asyncio.set_event_loop(loop)
-                    mp3_file, communicate = loop.run_until_complete(_generate())
-                    loop.run_until_complete(communicate.save(mp3_file))
-                    return mp3_file
+                    if boundary_on and hasattr(communicate, "stream"):
+                        loop.run_until_complete(_stream())
+                    else:
+                        loop.run_until_complete(communicate.save(mp3_file))
                 finally:
                     try: loop.close()
                     except: pass
+                if not os.path.exists(mp3_file) or os.path.getsize(mp3_file) <= 0:
+                    return None
+                with self._boundary_lock:
+                    if words:
+                        self._word_boundaries[text] = list(words)
+                        while len(self._word_boundaries) > 32:
+                            self._word_boundaries.pop(
+                                next(iter(self._word_boundaries)))
+                    else:
+                        self._word_boundaries.pop(text, None)
+                return mp3_file
             except Exception as e:
-                print(f"[TTS] edge-tts error: {e}")
+                print(f"[TTS] edge-tts error: {e}", flush=True)
+                if mp3_file:
+                    try: os.unlink(mp3_file)
+                    except Exception: pass
         # Fallback: local espeak-ng, for when edge-tts is missing or the
         # handshake fails again.
+        with self._boundary_lock:
+            self._word_boundaries.pop(text, None)
         return self._generate_wav_espeak(text)
 
     def _generate_wav_espeak(self, text):
@@ -1598,7 +1854,12 @@ class VoiceManager:
         if not speech_started:
             return None
 
-        frames_buffer = list(self._drain_frames())
+        # Keep the first audio chunks in the pending queue instead of
+        # ignoring them for the speech test: when the user starts with
+        # "Adam, ..." right as capture begins, those chunks hold the name.
+        # The trimming below must see them, or the first word is cut off.
+        pending = list(self._drain_frames())
+        frames_buffer = []
         silent_chunks = 0
         start_time = time.time()
 
@@ -1611,7 +1872,11 @@ class VoiceManager:
                 return None
 
             with self._frames_lock:
-                chunk_data = self._current_frames.pop(0) if self._current_frames else None
+                if pending:
+                    chunk_data = pending.pop(0)
+                else:
+                    chunk_data = (self._current_frames.pop(0)
+                                  if self._current_frames else None)
 
             if chunk_data is None:
                 time.sleep(0.02)
@@ -1769,4 +2034,14 @@ class VoiceManager:
                 if len(self._current_frames) >= n: return True
             if self._stop_event.is_set(): return False
             time.sleep(0.05)
+        return False
+
+
+def contains_wake_word(text, config=None):
+    """True when the wake word is in text, using the VoiceManager rules."""
+    try:
+        vm = VoiceManager.__new__(VoiceManager)
+        vm.config = config if isinstance(config, dict) else {}
+        return bool(vm._contains_wake(text))
+    except Exception:
         return False

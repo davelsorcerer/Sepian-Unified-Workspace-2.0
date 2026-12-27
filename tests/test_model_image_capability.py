@@ -105,6 +105,14 @@ class ModelImageCapabilityTests(unittest.TestCase):
         app.cfg = {"supports_vision": "false"}
         self.assertFalse(app._model_accepts_images())
 
+        app.model_name = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        app.cfg = {"send_images_to_model": False}
+        self.assertFalse(app._model_accepts_images())
+        app.cfg = {"send_images_to_model": "false"}
+        self.assertFalse(app._model_accepts_images())
+        app.cfg = {"send_images_to_model": True}
+        self.assertTrue(app._model_accepts_images())
+
     def test_dream_reflection_does_not_encode_or_send_an_image_to_text_model(self):
         class DreamApp:
             server_url = "https://integrate.api.nvidia.com/v1"

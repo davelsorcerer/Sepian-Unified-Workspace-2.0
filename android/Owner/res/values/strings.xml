@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">HoMo Phone</string>
+    <string name="browser_name">HoMo Phone Browser</string>
+    <string name="market_name">HoMo Market</string>
+    <string name="tunes_name">HoMo Tunes</string>
+    <string name="vision_name">HoMo Vision</string>
+    <string name="write_name">HoMo Write</string>
+    <string name="wallpaper_name">Adam — live wallpaper</string>
+    <string name="wallpaper_description">Adam as your live wallpaper. He breathes, blinks and smiles when you tap him. The colors follow the owner launcher.</string>
+    <string name="lock_notify_title">Adam is your lock screen</string>
+    <string name="lock_notify_text">Listening for Adam. The Adam lock screen wakes when he answers. Tap to open HoMo Phone.</string>
+    <string name="wake_ongoing_text">Listening for Adam. Wake mode is on.</string>
+    <string name="wake_notify_title">Adam is speaking</string>
+    <string name="wake_notify_text">Tap to open HoMo Phone</string>
+    <string name="device_admin_label">HoMo Phone lock control</string>
+    <string name="device_admin_description">Lets HoMo Phone turn the screen off and lock the phone. It cannot erase anything.</string>
+</resources>

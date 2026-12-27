@@ -166,6 +166,14 @@ Differences worth knowing:
 - **Talk** records with the microphone of the device viewing the page;
   **Computer mic** toggles the listening loop on the machine running Sepian,
   which uses that machine's microphone — the two are deliberately separate.
+- **Photo** takes a still with the camera of the device viewing the page and
+  attaches it to the next message. **Let Adam see live** in that dialog posts
+  one JPEG frame a second to `/api/camera/phone/frame`, so a phone can be the
+  camera for Adam's camera vision (`describe_camera`, `send_snapshot` and
+  the background CAMERA VIEW). While fresh frames arrive, CameraVisionPlugin
+  uses them instead of the USB camera; 15 seconds after sharing stops, the
+  USB camera takes over again. The camera preview dialog shows the shared
+  frames too.
 - the first load needs the token printed at startup, also stored in
   `~/sepian_server_mount/web_token`; the page keeps it in a cookie. A device
   that lost the `?t=` link (typo, new browser, cleared cookies) can open
@@ -395,10 +403,19 @@ handed to the emotion engine's `apply_stability_noise`, so the existing
 roadmap phase 3, wired to machinery that already existed.
 
 **Sentiment → trust.** Each accepted turn is folded into the speaker's
-record (roadmap phase 1): valence moves affinity slowly (0.05/turn), and
-trust trails affinity back toward neutral. A rude message dents a
-friendship, it does not erase it. Peer-relayed words are scored against
-the **peer's own** name, so one bad node cannot drag down David's score.
+record (roadmap phase 1). Valence in `0.35..0.65` is treated as noise
+(flat talk, misspelled words, misread text) and moves nothing. Warmth
+moves affinity at `0.05/turn`; coldness moves it at only `0.01/turn`, so
+distrust is slow and needs repeated clear hostility. Trust trails
+affinity back toward neutral. A rude message dents a friendship, it does
+not erase it. Peer-relayed words are scored against the **peer's own**
+name, so one bad node cannot drag down David's score.
+
+**Adam knows his refusals.** A refusal is spoken by the gate without a
+model call, and the plain refusal sentence is saved in the conversation.
+While someone is refused today, each request carries a `BOUNDARY STATE`
+prompt block naming them, so Adam does not deny or forget a refusal he
+already made.
 
 **Face recognition (local).** The person detector is now a face
 recognizer too. It trains an OpenCV LBPH model from
@@ -504,6 +521,7 @@ conversation for Adam to act on.
 ```
 supervisor.py      Supervisor — the dossier, the decision, the conversation map, the whisper
 tests/test_supervisor.py   the decision path, with a fake clock and no network
+tests/test_supervisor_mood_feedback.py  mood-driven odds, urgency mood, whisper feedback
 tests/test_conversation_supervisor.py  the rolling map and ambient addressee gate
 ```
 
@@ -512,6 +530,37 @@ whisper is appended to the conversation as a `[supervisor]` system
 message, and `/supervisor` in chat shows the state and the last decision.
 On some accepted whispers Adam also takes the floor and speaks (below);
 the rest wait quietly in context for his next reply.
+
+**Private reflections use real evidence.** The quiet reflection turns
+(`Think about what I am`, the daily reflection, the subconscious
+thoughts) include a short `YOUR RECENT ACTIVITY` block: the last day's
+answered turns and tool calls from the dated chat log, open goals with
+their last failures, the current mood, and the last inner whisper. This
+keeps the reflection about what Adam actually did, instead of a blank
+slate. Set `reflection_evidence_enabled` to `false` to turn it off; the
+window and caps are `reflection_evidence_hours` (24),
+`reflection_evidence_max_chars` (3000), `reflection_evidence_max_messages`
+(12) and `reflection_evidence_max_tools` (8).
+
+**He keeps improving himself.** Every `supervisor_self_improve_interval_s`
+(10800 s, three hours) of idle time a `self_improvement` whisper asks
+Adam to review his recent activity for a correction, a mistake or a
+failed action and to write one short lesson for `Personal Thoughts`
+(also saved under `My Thoughts`). `Personal Thoughts` is always in the
+prompt, so the lesson is used in later talks. Set
+`supervisor_self_improve_enabled` to `false` to turn it off. In chat,
+Adam is also told to append a lesson at once when David corrects him.
+In Dev Mode the same self-improvement habit tells him to fix small
+weaknesses in his own code with `SelfDevPlugin` and a focused test;
+every edit still waits for David's approval.
+
+**His self-view keeps a dated history.** The notebook's reserved
+`Self History` section records how the `### I am` answer and the
+`My Thoughts` summary changed over time. A new line is added only when
+the text changes; the oldest lines drop at `self_history_max_chars`
+(1200). It is always injected into the prompt next to `My Thoughts` and
+`Personal Thoughts`, so Adam can see how his self-view changed and that
+older entries are older views, not current facts.
 
 ```
 /supervisor        state: silence clock, cooldown, whispers this session
@@ -524,11 +573,12 @@ while *Chance of speaking first…* asks for the two percentages and
 writes the odds. Changes apply on the next tick — no restart, because
 the loop re-reads the config every time it wakes.
 
-**What it knows.** Four things, assembled per tick and passed to the
+**What it knows.** Five things, assembled per tick and passed to the
 model as a JSON dossier: the silence (`minutes_since_user` and the last
 thing said), the **open loops** scraped from the notebook — lines marked
 `- [ ]` or containing *pending / blocked / still need / waiting on* — the
-emotion engine's `stability`/`valence` with a trend, and machine health
+emotion engine's `stability`/`valence` with a trend plus `arousal`,
+`curiosity` and `trust` when present, open goals, and machine health
 from `/proc/meminfo`, `getloadavg()` and `df`-equivalent disk usage, all
 without a subprocess. Nothing else leaves the app.
 
@@ -655,16 +705,45 @@ conversation-mode behaviour where every transcribed turn is treated as a
 direct request.
 
 **Sometimes he says it, sometimes he only notes it.** An `act: true` is
-not automatically a spoken turn: for each accepted whisper the odds are
-drawn fresh, uniformly between `supervisor_speak_chance_min` (0.25 — one
-time in four) and `supervisor_speak_chance_max` (1.0 — every time), and
-a second draw decides. When it lands, Adam generates the turn himself —
-the whisper is in context as `[supervisor] …`, plus one line saying that
+not automatically a spoken turn: for each accepted whisper the base odds
+are drawn fresh, uniformly between `supervisor_speak_chance_min` (0.25 —
+one time in four) and `supervisor_speak_chance_max` (1.0 — every time),
+and a second draw decides. When it lands, Adam generates the turn himself
+— the whisper is in context as `[supervisor] …`, plus one line saying that
 nobody asked — and the reply is streamed and spoken like any other. A
 reply already in flight wins, so an unprompted whisper never barges into
 an answer someone is waiting for. Set both bounds to `1.0` to make every
 accepted whisper a turn, or to `0.25` for a steady one-in-four; the
 silence, cooldown and per-session cap still apply on top.
+
+**Initiative follows his mood.** The base odds are scaled before the
+second draw: high `curiosity` and high `trust` raise them, low
+`stability` (stress) lowers them, and a high `urgency` whisper nudges them
+up a little. Missing mood values are neutral. The scaled odds are clamped
+back inside the configured min/max bounds, so those bounds stay hard
+limits. A high-urgency whisper also feeds back into the emotion engine:
+above urgency 0.5 it spikes `arousal` (up to +0.35) and dents `stability`
+(up to -0.20), so an alarm actually feels like one. The engine setter is
+wired through the new `mood_update` hook on `Supervisor`. The idle
+subconscious thoughts (think-self, special, daily reflection) keep their
+own timers and never reset the whisper cooldown, so a curious Adam can
+still take the floor while he is reflecting. The cooldown also covers a
+declined or failed evaluation, so the model is asked at most once per
+cooldown.
+
+**Whisper feedback is recorded and learned from.** Each spoken whisper is
+watched for its outcome. A direct user turn inside
+`supervisor_feedback_window_s` (300 s) records `replied`; the window
+passing with no reply records `ignored`; stopping the spoken turn through
+push-to-talk, Stop or Esc records `interrupted`; `helpful` and `annoying`
+are accepted for an explicit judgement. Each row is appended to
+`docs/supervisor_feedback.jsonl` (`supervisor_feedback_path` overrides)
+with the whisper, kind, urgency and short context. The newest 20 rows move
+the speak odds by at most +/-25%: `replied`/`helpful` raise them,
+`ignored`/`interrupted`/`annoying` lower them, and fewer than two rows or
+a balanced record stays neutral. `/supervisor` shows the mood factor, the
+feedback factor and the counts. Set `supervisor_feedback_enabled` to
+`false` to turn recording and learning off.
 
 ## Desktop control (mouse and keyboard)
 
@@ -843,6 +922,17 @@ owner and the saved contacts may be dialled — the plugin cannot be
 argued into a premium number — and outbound calls are capped at 10 an
 hour. The callee hears Adam's greeting (and an optional message) and can
 talk back through the same loop.
+
+**Text messages.** Adam can send an SMS with the `PhonePlugin.text` tool
+("text David that the news is on"), as `{"to": "+15195551234",
+"message": "..."}`. It uses the same Twilio number, the same allow-list
+and a cap of 20 texts an hour (`SEPIAN_PHONE_MAX_TEXTS_PER_HOUR`). Texts
+cost about $0.01 each. A number bought for voice can also send SMS; if
+Twilio reports that the number cannot, buy a number with SMS support.
+US numbers that text US phones need Twilio's A2P 10DLC registration
+(first message error 30034) — a Canadian number does not. Sent texts are
+logged in `~/sepian_server_mount/phone_texts.jsonl`. Inbound replies are
+not handled yet.
 
 Call metadata, voicemail ids and each call's last utterance are appended
 to `~/sepian_server_mount/phone_calls.jsonl` (mode 0600) and announced in
@@ -1076,3 +1166,7 @@ Environment="OLLAMA_KEEP_ALIVE=24h"
 EOF
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

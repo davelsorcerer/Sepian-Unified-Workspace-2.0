@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>HoMo Phone Navigation</title>
+<link href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" rel="stylesheet">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  :root{--bg:#0d1117;--card:#161c26;--text:#f2f5f9;--dim:#9aa7b6;--accent:#4da3ff}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font:16px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+  #map{position:absolute;inset:0;z-index:1;background:#e8eef3}
+  .leaflet-container{background:#e8eef3}
+  #banner{position:absolute;left:0;right:0;top:0;padding:10px 16px 12px;
+    background:linear-gradient(#0d1117f5,#0d1117e0);z-index:1000}
+  #brand{font-size:11px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;
+    color:#7fb8f5;margin-bottom:6px}
+  #turnRow{display:flex;gap:14px;align-items:center}
+  #arrow{font-size:44px;line-height:1;min-width:48px;text-align:center;color:var(--accent)}
+  #turnText{flex:1}
+  #turnDist{font-size:30px;font-weight:700;letter-spacing:.5px}
+  #turnName{font-size:18px;color:var(--dim);margin-top:2px}
+  #next{margin-top:4px;font-size:14px;color:var(--dim)}
+  #foot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px max(12px,env(safe-area-inset-bottom));
+    background:linear-gradient(#0d111700,#0d1117f5 40%);display:flex;align-items:center;
+    justify-content:space-between;gap:12px;z-index:1000}
+  #sum{font-size:15px;color:var(--dim)}
+  #sum b{color:var(--text);font-weight:600}
+  #end{border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;
+    background:#e5484d;color:#fff}
+  #note{position:absolute;left:0;right:0;bottom:76px;text-align:center;color:#ffd479;
+    font-size:14px;z-index:1000;padding:0 16px;text-shadow:0 1px 3px #000}
+  #empty{position:absolute;inset:0;display:none;place-items:center;text-align:center;
+    padding:24px;z-index:1100;background:var(--bg)}
+  #empty p{color:var(--dim);max-width:22rem}
+  #empty button{margin-top:1rem;border:0;border-radius:10px;padding:12px 18px;
+    font:inherit;font-weight:600;background:var(--accent);color:#07101c}
+  .car-dot{width:22px;height:22px;border-radius:50%;background:#4da3ff;border:4px solid #fff;
+    box-shadow:0 2px 8px rgba(0,0,0,.45)}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="banner">
+  <div id="brand">HoMo Phone Navigation</div>
+  <div id="turnRow">
+    <div id="arrow">&#8593;</div>
+    <div id="turnText">
+      <div id="turnDist">Starting</div>
+      <div id="turnName">Finding the route&hellip;</div>
+      <div id="next"></div>
+    </div>
+  </div>
+</div>
+<div id="note"></div>
+<div id="foot">
+  <div id="sum"></div>
+  <button id="end" type="button">End</button>
+</div>
+<div id="empty">
+  <div>
+    <h2>No route right now</h2>
+    <p>Ask Adam for directions, then this screen shows the way and Adam says each turn.</p>
+    <button type="button" onclick="closeScreen()">Close</button>
+  </div>
+</div>
+<script>
+(function () {
+  "use strict";
+
+  var route = null;          // the whole route from the server
+  var total = 0;             // route length in metres
+  var line = [];             // [[lon, lat], ...]
+  var cum = [];              // distance along the line at each point
+  var traveled = 0;          // metres along the line
+  var spoken = {};           // text -> true once said
+  var clips = {};            // text -> Audio
+  var token = "";
+  var tileStyle = "mapbox/streets-v12";
+  var map = null;            // Leaflet map
+  var routeLine = null;      // Leaflet polyline
+  var carDot = null;         // Leaflet marker for the phone
+  var offSince = 0;          // when the phone first went off the route
+  var rerouting = false;
+  var retryAfter = 0;        // wait after a failed new route
+  var readyAt = 0;           // when this route was drawn
+  var arrived = false;
+  var lastIndex = 0;
+  var watcher = null;
+
+  function $(id) { return document.getElementById(id); }
+  function now() { return Date.now(); }
+
+  function closeScreen() {
+    try { if (window.SepianNav && SepianNav.close) { SepianNav.close(); return; } } catch (e) {}
+    try { history.back(); } catch (e) {}
+  }
+  window.closeScreen = closeScreen;
+  $("end").addEventListener("click", closeScreen);
+
+  function toRad(d) { return d * Math.PI / 180; }
+  function metres(a, b) {
+    var R = 6371000;
+    var dLat = toRad(b[1] - a[1]), dLon = toRad(b[0] - a[0]);
+    var la1 = toRad(a[1]), la2 = toRad(b[1]);
+    var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function fmtDist(m) {
+    if (m == null || !isFinite(m)) return "";
+    var ft = m * 3.28084;
+    if (ft < 1000) return Math.max(10, Math.round(ft / 25) * 25) + " ft";
+    var mi = m / 1609.344;
+    return mi.toFixed(mi < 10 ? 1 : 0) + " mi";
+  }
+  function fmtTime(s) {
+    if (!isFinite(s) || s <= 0) return "";
+    var min = Math.max(1, Math.round(s / 60));
+    if (min < 60) return min + " min";
+    return Math.floor(min / 60) + " h " + (min % 60) + " min";
+  }
+  function arrowFor(modifier, type) {
+    if (type === "arrive") return "\u2691";
+    switch (modifier) {
+      case "left": return "\u2190";
+      case "slight left": return "\u2196";
+      case "sharp left": return "\u21b0";
+      case "right": return "\u2192";
+      case "slight right": return "\u2197";
+      case "sharp right": return "\u21b1";
+      case "uturn": return "\u21ba";
+      default: return "\u2191";
+    }
+  }
+  function modeWord() {
+    var m = route && route.mode;
+    return m === "walk" ? "Walking" : m === "bike" ? "Cycling"
+      : m === "transit" ? "Transit" : "Driving";
+  }
+
+  // ---- Adam's voice ------------------------------------------------------
+
+  function clipFor(text) {
+    if (clips[text]) return clips[text];
+    var a = new Audio("/api/navigation/voice?t=" + encodeURIComponent(text));
+    a.preload = "auto";
+    a.addEventListener("error", function () { clips[text] = null; });
+    clips[text] = a;
+    return a;
+  }
+
+  function nativeSay(text) {
+    try {
+      if (window.SepianNav && SepianNav.say) SepianNav.say(text);
+      else if ("speechSynthesis" in window) {
+        var u = new SpeechSynthesisUtterance(text);
+        u.lang = "en-GB";
+        speechSynthesis.cancel();
+        speechSynthesis.speak(u);
+      }
+    } catch (e) {}
+  }
+
+  // One voice at a time: lines wait in a queue, and the next line starts
+  // only when the one before it has ended.
+  var queue = [];
+  var speaking = false;
+
+  function say(text) {
+    if (!text || spokenQueue(text)) return;
+    queue.push(text);
+    pump();
+  }
+
+  function spokenQueue(text) {
+    for (var i = 0; i < queue.length; i++) if (queue[i] === text) return true;
+    return false;
+  }
+
+  function pump() {
+    if (speaking || !queue.length) return;
+    var text = queue.shift();
+    speaking = true;
+    var done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      speaking = false;
+      setTimeout(pump, 150);
+    }
+    function byPhone() {
+      if (done) return;
+      nativeSay(text);
+      // The phone's own voice cannot tell us when it ends, so wait a
+      // length that fits the line, then take the next one.
+      var words = text.split(/\s+/).length;
+      setTimeout(finish, Math.min(14000, 900 + words * 520));
+    }
+    var a = clipFor(text);
+    if (a && a.play) {
+      try {
+        a.onended = finish;
+        a.onerror = byPhone;
+        a.currentTime = 0;
+        var p = a.play();
+        if (p && p.catch) p.catch(byPhone);
+        setTimeout(function () { if (!done && a.paused) byPhone(); }, 3500);
+        return;
+      } catch (e) { /* use the phone's own voice below */ }
+    }
+    byPhone();
+  }
+
+  // ---- Position ----------------------------------------------------------
+
+  function fix() {
+    var data = null;
+    try {
+      if (window.SepianNav && SepianNav.location) {
+        data = JSON.parse(SepianNav.location() || "{}");
+      }
+    } catch (e) { data = null; }
+    if (data && data.ok && isFinite(data.lat) && isFinite(data.lon)) {
+      return { lat: data.lat, lon: data.lon,
+               heading: isFinite(data.heading) ? data.heading : null,
+               speed: isFinite(data.speed) ? data.speed : null,
+               accuracy: isFinite(data.accuracy) ? data.accuracy : null };
+    }
+    return null;
+  }
+
+  // Closest point on the line, searching near the last place we were.
+  function project(pt) {
+    var best = { d: Infinity, along: 0, index: lastIndex };
+    var from = Math.max(0, lastIndex - 40);
+    var to = Math.min(line.length - 1, lastIndex + 500);
+    for (var i = from; i < to; i++) {
+      var a = line[i], b = line[i + 1];
+      var ax = a[0], ay = a[1], bx = b[0], by = b[1];
+      var px = pt[0], py = pt[1];
+      var scale = Math.cos(toRad(py));
+      var dx = (bx - ax) * scale, dy = (by - ay);
+      var len2 = dx * dx + dy * dy;
+      var t = 0;
+      if (len2 > 0) {
+        t = (((px - ax) * scale) * dx + (py - ay) * dy) / len2;
+        t = Math.max(0, Math.min(1, t));
+      }
+      var cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t;
+      var d = metres([px, py], [cx, cy]);
+      if (d < best.d) {
+        best.d = d;
+        best.along = cum[i] + (cum[i + 1] - cum[i]) * t;
+        best.index = i;
+      }
+    }
+    return best;
+  }
+
+  function nextStep() {
+    if (!route) return null;
+    var steps = route.steps || [];
+    for (var i = 0; i < steps.length; i++) {
+      if ((steps[i].at_m || 0) > traveled + 6) return { step: steps[i], index: i };
+    }
+    return null;
+  }
+
+  function announce() {
+    if (!route) return;
+    var steps = route.steps || [];
+    var remaining = Math.max(0, total - traveled);
+    var upcoming = 0;
+    for (var i = 0; i < steps.length; i++) {
+      var step = steps[i];
+      if ((step.at_m || 0) <= traveled + 6) continue;
+      var says = step.say || [];
+      for (var j = 0; j < says.length; j++) {
+        var entry = says[j];
+        if (spoken[entry.text]) continue;
+        if (remaining <= entry.r + 25) {
+          spoken[entry.text] = true;
+          say(entry.text);
+        }
+      }
+      upcoming++;
+      if (upcoming >= 3) break;
+    }
+  }
+
+  function banner() {
+    if (!route) return;
+    var found = nextStep();
+    var arrow = $("arrow"), dist = $("turnDist"), name = $("turnName"), nxt = $("next");
+    if (!found) {
+      arrow.textContent = "\u2691";
+      dist.textContent = "Arriving";
+      name.textContent = route.destination ? route.destination.name : "";
+      nxt.textContent = "";
+    } else {
+      var step = found.step;
+      var toGo = Math.max(0, (step.at_m || 0) - traveled);
+      arrow.textContent = arrowFor(step.modifier, step.type);
+      dist.textContent = fmtDist(toGo);
+      name.textContent = step.text || step.name || "";
+      var after = null;
+      for (var i = found.index + 1; i < route.steps.length; i++) {
+        if (route.steps[i].type !== "arrive") { after = route.steps[i]; break; }
+      }
+      nxt.textContent = after && after.text ? "Then " + after.text : "";
+    }
+    var left = Math.max(0, total - traveled);
+    var frac = total > 0 ? left / total : 0;
+    $("sum").innerHTML = "<b>" + fmtDist(left) + "</b> left \u00b7 "
+      + "<b>" + fmtTime((route.duration_s || 0) * frac) + "</b> \u00b7 " + modeWord();
+  }
+
+  // ---- Map (Leaflet with Mapbox map pictures, no graphics chip needed) ----
+
+  function buildMap() {
+    if (map || !window.L) return;
+    map = L.map("map", { zoomControl: false, attributionControl: false,
+                         preferCanvas: true, zoomSnap: 0.5 });
+    map.setView([44.4759, -73.2121], 14);
+    L.tileLayer("https://api.mapbox.com/styles/v1/" + tileStyle
+        + "/tiles/512/{z}/{x}/{y}@2x?access_token=" + encodeURIComponent(token),
+        { tileSize: 512, zoomOffset: -1, minZoom: 3, maxZoom: 20 }).addTo(map);
+  }
+
+  function drawRoute() {
+    if (!map || !route) return;
+    var pts = [];
+    for (var i = 0; i < line.length; i++) pts.push([line[i][1], line[i][0]]);
+    if (routeLine) map.removeLayer(routeLine);
+    routeLine = L.polyline(pts, { color: "#2f7fe0", weight: 9, opacity: 0.95,
+                                  lineJoin: "round", lineCap: "round" }).addTo(map);
+    if (!carDot) {
+      carDot = L.marker(pts[0], { interactive: false,
+        icon: L.divIcon({ className: "", html: '<div class="car-dot"></div>',
+                          iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(map);
+    } else {
+      carDot.setLatLng(pts[0]);
+    }
+    try {
+      map.fitBounds(routeLine.getBounds(), {
+        paddingTopLeft: [24, 150], paddingBottomRight: [24, 120], animate: false });
+    } catch (e) {}
+  }
+
+  function follow(f) {
+    if (!map || !f) return;
+    var ll = [f.lat, f.lon];
+    if (carDot) carDot.setLatLng(ll);
+    try {
+      if (map.getZoom() < 16) map.setView(ll, 17, { animate: false });
+      else map.panTo(ll, { animate: false });
+    } catch (e) {}
+  }
+
+  // ---- Route -------------------------------------------------------------
+
+  function prepare(r) {
+    route = r;
+    line = (r.geometry || []).slice();
+    total = 0;
+    cum = [0];
+    for (var i = 1; i < line.length; i++) {
+      total += metres(line[i - 1], line[i]);
+      cum.push(total);
+    }
+    if (!total) total = r.distance_m || 0;
+    traveled = 0;
+    lastIndex = 0;
+    spoken = {};
+    arrived = false;
+    offSince = 0;
+    readyAt = now();
+    retryAfter = 0;
+    $("note").textContent = "";
+    (r.steps || []).forEach(function (s) {
+      (s.say || []).forEach(function (e) { clipFor(e.text); });
+    });
+    drawRoute();
+    banner();
+  }
+
+  function loadRoute() {
+    fetch("/api/navigation/active", { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        var req = d && (d.route ? d : (d.navigation || null));
+        var r = req && req.route;
+        if (!r || !r.steps || !r.geometry) { $("empty").style.display = "grid"; return; }
+        prepare(r);
+        var here = fix();
+        if (here) {
+          var p = project([here.lon, here.lat]);
+          if (p.d < 200) traveled = p.along;
+          follow(here);
+        }
+        say("Okay. Directions to " + (r.destination && r.destination.name
+            ? r.destination.name : "your destination") + ".");
+        startWatch();
+      })
+      .catch(function () { $("empty").style.display = "grid"; });
+  }
+
+  function reroute() {
+    if (rerouting || !route) return;
+    var f = fix();
+    if (!f) return;
+    rerouting = true;
+    $("note").textContent = "Finding a new way\u2026";
+    var ctl = null, timer = null;
+    try { ctl = new AbortController(); } catch (e) { ctl = null; }
+    if (ctl) timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 9000);
+    fetch("/api/navigation/reroute", {
+      method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ lat: f.lat, lon: f.lon }),
+      signal: ctl ? ctl.signal : undefined
+    }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        rerouting = false;
+        if (timer) clearTimeout(timer);
+        if (d && d.ok && d.route && d.route.steps && d.route.geometry) {
+          $("note").textContent = "";
+          prepare(d.route);
+          var here = fix();
+          if (here) {
+            var p = project([here.lon, here.lat]);
+            if (p.d < 200) traveled = p.along;
+            follow(here);
+          }
+          say("I found a new way. " + ((d.route.steps[0] || {}).text || ""));
+        } else {
+          $("note").textContent = "";
+          retryAfter = now() + 20000;
+        }
+      })
+      .catch(function () {
+        rerouting = false;
+        if (timer) clearTimeout(timer);
+        $("note").textContent = "";
+        retryAfter = now() + 20000;
+      });
+  }
+
+  function tick() {
+    var f = fix();
+    if (!f || !route) return;
+    var p = project([f.lon, f.lat]);
+    var limit = Math.max(75, 3 * (f.accuracy || 0));
+    if (p.d > limit && now() - readyAt > 12000) {
+      if (!offSince) offSince = now();
+      else if (now() - offSince > 8000 && now() > retryAfter) {
+        offSince = 0;
+        reroute();
+        return;
+      }
+    } else {
+      offSince = 0;
+      lastIndex = p.index;
+      traveled = Math.max(traveled, Math.min(p.along, total));
+    }
+    follow(f);
+    announce();
+    banner();
+    if (!arrived && (total - traveled) < 20) {
+      arrived = true;
+      say("You have arrived at your destination.");
+      $("turnDist").textContent = "Arrived";
+      $("turnName").textContent = route.destination ? route.destination.name : "";
+      setTimeout(closeScreen, 9000);
+    }
+  }
+
+  function startWatch() {
+    if (watcher) return;
+    watcher = setInterval(tick, 700);
+    tick();
+  }
+
+  // ---- Start -------------------------------------------------------------
+
+  fetch("/api/navigation/config", { credentials: "same-origin", cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (cfg) {
+      token = (cfg && cfg.mapbox_token) || "";
+      if (cfg && cfg.style) {
+        tileStyle = String(cfg.style).replace("mapbox://styles/", "");
+      }
+      if (!window.L) {
+        $("note").textContent = "The map did not load. Adam can still say the turns.";
+      } else if (!token) {
+        $("note").textContent = "The Mapbox token is missing on the server. Adam can still say the turns.";
+      } else {
+        buildMap();
+      }
+      loadRoute();
+    })
+    .catch(function () {
+      $("note").textContent = "The map did not load. Adam can still say the turns.";
+      loadRoute();
+    });
+})();
+</script>
+</body>
+</html>

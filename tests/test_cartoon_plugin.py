@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 
@@ -22,12 +23,15 @@ os.chdir(BASE)
 import inspect
 
 import prompts
-from plugins.cartoon_plugin import (ACTIONS, ACTOR_ACTIONS, CHARACTERS,
+from plugins.cartoon_plugin import (ABC_SHOW_SECONDS, ABC_SHOW_TITLE,
+                                   ACTIONS, ACTOR_ACTIONS, CHARACTERS,
                                    CartoonPlugin, EXPRESSIONS, FLASH_COLORS,
                                    FLASH_SETS, FLASH_SHAPES, ITEMS, MOVES,
-                                   SCENES, SCRIPT_MAX_SECONDS,
+                                   SCENE_WORDS, SCENES, SCRIPT_MAX_SECONDS,
                                    SCRIPT_MAX_STEPS, SCRIPT_SECONDS,
-                                   TABLE_STYLES, _flash_cards, _second_count)
+                                   STAGE_SPOTS, TABLE_STYLES, USES,
+                                   _flash_cards, _second_count,
+                                   abc_show_steps)
 from sepian_web_app import SepianWebApp, WebBridge, WebHead
 from sepian_plugin import SepianPlugin
 
@@ -57,6 +61,10 @@ class FakeHead:
         self.feel = {}
         self.items = []
         self.tables = {}
+        self.adam = True
+        self.kitchen = {"sink": False, "stove": False, "oven": False,
+                        "baking": False, "bake_left": 0.0,
+                        "bake_seconds": 0.0}
 
     def set_scene(self, name, speed=None, duration=None):
         self.scene = name
@@ -94,11 +102,19 @@ class FakeHead:
     def play_script(self, steps):
         self.script = list(steps)
         self.script_id += 1
+        self.adam = any(
+            step.get("who") == "adam" or step.get("item_who") == "adam"
+            or step.get("give") == "adam" for step in steps)
         for step in steps:
             who = step.get("who")
             if who in ("pet", "sorceress", "chef") and who not in self.cast:
                 self.cast.append(who)
         return True
+
+    def set_adam(self, on=True):
+        self.adam = bool(on)
+        self.calls.append(("adam", self.adam))
+        return self.adam
 
     def clear_cast(self):
         self.cast = []
@@ -146,13 +162,19 @@ class FakeHead:
 
     def set_item(self, item, who="stage", place="center", duration=None):
         self.calls.append(("prop", item, who, place, duration))
+        if item:
+            # A prop is one object: it leaves any old hand, table or floor.
+            self.items = [it for it in self.items if it["item"] != item]
         if who == "table":
             self.tables.setdefault(place, "wood")
-            taken = [it.get("slot", 0) for it in self.items
-                     if it["who"] == "table" and it.get("place") == place]
+            taken = {it.get("slot", 0) for it in self.items
+                     if it["who"] == "table" and it.get("place") == place}
             if item:
+                slot = 0
+                while slot in taken and slot < 4:
+                    slot += 1
                 self.items.append({"item": item, "who": "table",
-                                   "place": place, "slot": len(taken)})
+                                   "place": place, "slot": slot})
             else:
                 self.items = [it for it in self.items
                               if not (it["who"] == "table"
@@ -188,13 +210,42 @@ class FakeHead:
     def clear_items(self):
         self.items = []
 
+    def set_kitchen(self, sink=None, stove=None, oven=None, bake=None):
+        self.calls.append(("kitchen", sink, stove, oven, bake))
+        k = self.kitchen
+        if sink is not None:
+            k["sink"] = bool(sink)
+        if stove is not None:
+            k["stove"] = bool(stove)
+        if oven is not None:
+            k["oven"] = bool(oven)
+        if bake is not None:
+            if bake is True:
+                k.update({"baking": True, "bake_seconds": 8.0,
+                          "bake_left": 8.0, "oven": False})
+            elif bake in (False, 0, 0.0):
+                k.update({"baking": False, "bake_left": 0.0})
+            else:
+                k.update({"baking": True, "bake_seconds": float(bake),
+                          "bake_left": float(bake), "oven": False})
+        return dict(k)
+
+    def clear_kitchen(self):
+        self.kitchen = {"sink": False, "stove": False, "oven": False,
+                        "baking": False, "bake_left": 0.0,
+                        "bake_seconds": 0.0}
+        self.items = [it for it in self.items
+                      if it["who"] not in ("sink", "stove", "oven")]
+
     def snapshot(self):
         return {"scene": self.scene, "motion": self.motion,
                 "motion_speed": 1, "cast": list(self.cast),
+                "adam": self.adam,
                 "script": list(self.script), "script_id": self.script_id,
                 "board": dict(self.board, lines=list(self.board["lines"])),
                 "wide": self.wide, "feel": dict(self.feel),
-                "items": list(self.items), "tables": dict(self.tables)}
+                "items": list(self.items), "tables": dict(self.tables),
+                "kitchen": dict(self.kitchen)}
 
 
 class FakeApp:
@@ -222,9 +273,10 @@ check("its name is CartoonPlugin",
 plugin = make()
 check("cartoon tools are advertised",
       plugin.get_commands() == ["cartoon", "scene", "move", "cast",
-                               "script", "board", "table", "flash",
-                               "wide", "dismiss", "expression", "prop",
-                               "clear"],
+                               "script", "board", "table", "kitchen",
+                               "flash", "wide", "dismiss", "expression",
+                               "prop", "make_prop", "make_character",
+                               "delete_character", "clear"],
       str(plugin.get_commands()))
 check("scenes and moves have names", len(SCENES) >= 10 and len(MOVES) >= 6,
       f"{len(SCENES)} scenes, {len(MOVES)} moves")
@@ -271,7 +323,7 @@ check("an unknown scene is refused", not res.get("ok") and head.scene is None,
 check("the refusal lists the real scenes",
       "city" in (res.get("scenes") or []), str(res.get("scenes")))
 
-res = make(head).execute("move", {"move": "fly"})
+res = make(head).execute("move", {"move": "teleport"})
 check("an unknown motion is refused", not res.get("ok"),
       str(res.get("error")))
 
@@ -421,6 +473,10 @@ check("the page reads the stage from the head",
       "applyCartoon(h)" in js and "h.scene" in js and "h.motion" in js)
 check("the page reads the cast from the head",
       "applyCast(h)" in js and "h.cast" in js and "h.script" in js)
+check("Adam can step out of a cartoon",
+      ".face-stack.adam-away #face-body" in css
+      and "castState.adamOn" in js and "function syncAdamStage" in js
+      and "h.adam !== false" in js)
 check("the pet, The Sorceress and Chef Wardo are drawn",
       "function drawPet" in js and "function drawSorceress" in js
       and "function drawChef" in js and "function drawChefFace" in js)
@@ -478,6 +534,24 @@ check("a prop draws without a side character",
 check("a script step sets a face and an item",
       "step.feel !== undefined" in js and "step.item !== undefined" in js
       and "item_who" in js)
+check("the page moves a prop instead of copying it",
+      "function moveItem" in js and "held.name === thing" in js
+      and "step.give" in js)
+check("the page draws prop pictures Adam made",
+      "function applyCustomProps" in js
+      and "function drawCustomPropItem" in js
+      and "castState.customProps" in js
+      and "custom_props" in js)
+check("the page draws character pictures Adam made",
+      "function applyCustomChars" in js
+      and "function drawCustomCharacter" in js
+      and "castState.customChars" in js
+      and "custom_chars" in js)
+check("the page holds props in each character's hand and pose",
+      'castState.items.get("pet")' in js
+      and 'castState.items.get("sorceress")' in js
+      and 'castState.items.get("chef")' in js
+      and "function adamHandPoint" in js)
 check("a show face uses Adam's own art",
       "function faceForFeel" in js and "castState.adamFeel" in js
       and "scared: \"stressed\"" in js)
@@ -487,6 +561,18 @@ check("every scene the plugin offers has a painter",
       ", ".join(name for name in painted if f"{name}(c, w, h" not in js))
 check("`plain` is the normal room, not a painted scene",
       "plain" in SCENES and "plain(c, w, h" not in js)
+check("the page paints a kitchen with a working sink, stove and oven",
+      "function kitchenItemsFor" in js
+      and "cartoon.kitchen" in js and "k.sink" in js and "k.stove" in js
+      and "k.ovenAnim" in js and "k.baking" in js
+      and "function tickKitchen" in js and "applyKitchenState" in js,
+      "kitchen stage missing")
+check("a script step can work the kitchen",
+      "step.kitchen" in js and "function applyKitchenStep" in js)
+check("kitchen props sit on the appliances",
+      "held.kitchen" in js and 'kitchenItemsFor("oven")' in js
+      and 'kitchenItemsFor("stove")' in js
+      and 'kitchenItemsFor("sink")' in js)
 check("the page draws a table and the props on it",
       "function drawTable" in js and "function drawTables" in js
       and "castState.tables" in js and "held.table" in js)
@@ -603,7 +689,7 @@ res = p.execute("prop", {"prop": "present", "who": "stage",
 check("a gift synonym goes on the stage",
       res.get("ok") and head.items[-1]["item"] == "gift"
       and head.items[-1]["place"] == "right", str(res))
-res = p.execute("prop", {"item": "rocket"})
+res = p.execute("prop", {"item": "moonstone"})
 check("an unknown item is refused",
       not res.get("ok") and "flower" in str(res.get("items")), str(res))
 res = p.execute("prop", {"item": "flower", "who": "moon"})
@@ -620,6 +706,224 @@ p.execute("prop", {"item": "star", "who": "stage"})
 res = p.execute("clear", {})
 check("clear puts every prop away", res.get("ok") and head.items == [],
       str(head.items))
+
+# ---- passing and putting down a prop -----------------------------------
+head = FakeHead()
+p = make(head)
+p.execute("prop", {"item": "flower", "who": "adam"})
+res = p.execute("prop", {"who": "pet"})
+check("a prop-only call passes Adam's item to another character",
+      res.get("ok") and res.get("passed") is True
+      and res.get("from") == "adam" and res.get("who") == "pet"
+      and [it for it in head.items if it["item"] == "flower"]
+      == [{"item": "flower", "who": "pet", "place": "center"}],
+      str((res, head.items)))
+res = p.execute("prop", {"who": "stage", "place": "left",
+                         "from": "pet"})
+check("a prop-only call puts an item down on the stage",
+      res.get("ok") and res.get("from") == "pet"
+      and [it for it in head.items if it["item"] == "flower"]
+      == [{"item": "flower", "who": "stage", "place": "left"}],
+      str((res, head.items)))
+res = p.execute("prop", {"who": "adam"})
+check("a pass with nothing in the giver's hand is refused",
+      not res.get("ok"), str(res.get("error")))
+head = FakeHead()
+p = make(head)
+p.execute("prop", {"item": "cake", "who": "table", "place": "center"})
+res = p.execute("prop", {"item": "cake", "who": "pet"})
+check("taking a table prop gives it to the hand and clears the table",
+      res.get("ok") and head.items == [{"item": "cake", "who": "pet",
+                                        "place": "center"}],
+      str(head.items))
+res = p.execute("script", {"steps": [
+    {"who": "adam", "do": "wave", "item": "flower"},
+    {"who": "adam", "do": "idle", "give": "pet"}]})
+check("a script step can pass the held item with give",
+      res.get("ok") and head.script[1].get("give") == "pet"
+      and "item" not in head.script[1], str(head.script))
+
+# ---- making a new prop picture -----------------------------------------
+from PIL import Image as PILImage
+
+
+class FakeImagePlugin:
+    enabled = True
+
+    def __init__(self, src):
+        self.src = src
+        self.calls = []
+
+    def execute(self, command, args):
+        self.calls.append((command, args))
+        if command == "generate":
+            return {"ok": True, "image_path": self.src, "provider": "test"}
+        return {"ok": False, "error": "local not needed"}
+
+
+class FakePluginManager:
+    def __init__(self, plugin):
+        self.plugin = plugin
+
+    def get_plugin(self, name):
+        if name == "ImageGenerationPlugin":
+            return self.plugin
+        return None
+
+
+work = tempfile.mkdtemp(prefix="cartoon_prop_test_")
+src = os.path.join(work, "gen.png")
+art = PILImage.new("RGB", (80, 80), (255, 255, 255))
+art.paste((220, 50, 50), (22, 14, 58, 66))
+art.save(src)
+web = WebHead({}, lambda _event: None)
+plugin = CartoonPlugin()
+plugin.prop_dir = os.path.join(work, "props")
+plugin.custom_props = {}
+fake_image = FakeImagePlugin(src)
+plugin.set_app(type("App", (), {
+    "head": web, "plugin_manager": FakePluginManager(fake_image)})())
+res = plugin.execute("make_prop", {"name": "Toy Robot",
+                                   "prompt": "a red toy robot"})
+check("make_prop makes a new cartoon prop",
+      res.get("ok") and res.get("prop") == "toy_robot"
+      and fake_image.calls
+      and "cartoon prop" in fake_image.calls[0][1].get("prompt", ""),
+      str(res))
+prop_file = plugin.prop_image_path("toy_robot")
+with PILImage.open(prop_file) as cut:
+    check("the new prop is cut out on a clear background",
+          prop_file.endswith(".png") and cut.mode == "RGBA"
+          and cut.getpixel((0, 0))[3] == 0,
+          str((prop_file, cut.mode, cut.getpixel((0, 0)))))
+snap = web.snapshot()
+check("the head carries the new prop picture",
+      (snap.get("custom_props") or {}).get("toy_robot", {}).get("url")
+      == "/api/cartoon/prop?name=toy_robot", str(snap.get("custom_props")))
+res = plugin.execute("prop", {"item": "toy_robot", "who": "adam"})
+held = [it for it in web.snapshot()["items"] if it["item"] == "toy_robot"]
+check("the new prop can be held",
+      res.get("ok") and held and held[0]["who"] == "adam", str(res))
+plugin.custom_props["magic_wand"] = {
+    "name": "magic_wand", "file": "magic_wand.png", "prompt": "a wand"}
+plugin._register_props_on_head(web)
+res = plugin.execute("prop", {"item": "magic wand", "who": "adam"})
+held = [it for it in web.snapshot()["items"] if it["item"] == "magic_wand"]
+check("a made prop keeps its name when a spelling alias exists",
+      res.get("ok") and res.get("item") == "magic_wand"
+      and held and held[0]["who"] == "adam", str((res, held)))
+res = plugin.execute("script", {"steps": [
+    {"who": "adam", "do": "wave", "item": "magic wand"}]})
+check("a made prop keeps its name in a script step",
+      res.get("ok")
+      and web.snapshot()["script"][0].get("item") == "magic_wand",
+      str(res))
+res = plugin.execute("prop", {"item": "toy_robot", "who": "adam"})
+res = plugin.execute("prop", {"who": "pet"})
+held = [it for it in web.snapshot()["items"] if it["item"] == "toy_robot"]
+check("the new prop can be passed to another character",
+      res.get("ok") and res.get("passed") is True
+      and held and held[0]["who"] == "pet", str((res, held)))
+res = plugin.execute("script", {"steps": [
+    {"who": "adam", "do": "wave", "item": "toy_robot"}]})
+check("the new prop works in a script step",
+      res.get("ok") and web.snapshot()["script"][0].get("item") == "toy_robot",
+      str(res))
+res = plugin.execute("prop", {"item": "toy_robot", "who": "stage",
+                              "place": "right"})
+check("the new prop can be put down on the stage",
+      res.get("ok") and [it for it in web.snapshot()["items"]
+                         if it["item"] == "toy_robot"][0]["who"] == "stage",
+      str(res))
+res = plugin.execute("make_prop", {"name": "flower", "prompt": "x"})
+check("make_prop will not overwrite a built-in prop",
+      not res.get("ok"), str(res.get("error")))
+reloaded = CartoonPlugin()
+reloaded.prop_dir = plugin.prop_dir
+reloaded._load_props()
+check("a made prop is kept after a reload",
+      "toy_robot" in reloaded.custom_props
+      and reloaded.prop_image_path("toy_robot"), str(reloaded.custom_props))
+off = CartoonPlugin()
+off.prop_dir = os.path.join(work, "props2")
+off.custom_props = {}
+off.set_app(FakeApp(web))
+res = off.execute("make_prop", {"name": "x1", "prompt": "a box"})
+check("make_prop says when image generation is off",
+      not res.get("ok") and "ImageGenerationPlugin" in str(res.get("error")),
+      str(res.get("error")))
+
+# ---- characters made for the stage -------------------------------------
+plugin.char_dir = os.path.join(work, "cast")
+plugin.custom_chars = {}
+plugin.set_app(type("App", (), {
+    "head": web, "plugin_manager": FakePluginManager(fake_image)})())
+res = plugin.execute("make_character", {
+    "name": "Robin", "prompt": "a cheerful girl explorer", "place": "left"})
+check("make_character makes a new cartoon character",
+      res.get("ok") and res.get("character") == "robin"
+      and "cartoon character" in fake_image.calls[-1][1].get("prompt", ""),
+      str(res))
+char_file = plugin.character_image_path("robin")
+check("the new character is cut out and comes on stage",
+      char_file and char_file.endswith(".png")
+      and "robin" in (res.get("cast") or [])
+      and "robin" in web.snapshot()["cast"]
+      and web.snapshot()["cast_place"].get("robin") == "left",
+      str((char_file, res, web.snapshot().get("cast"))))
+snap = web.snapshot()
+check("the head carries the new character picture",
+      (snap.get("custom_chars") or {}).get("robin", {}).get("url")
+      == "/api/cartoon/character?name=robin", str(snap.get("custom_chars")))
+res = plugin.execute("prop", {"item": "toy_robot", "who": "robin"})
+held = [it for it in web.snapshot()["items"] if it["item"] == "toy_robot"]
+check("a made character can hold a prop",
+      res.get("ok") and held and held[0]["who"] == "robin",
+      str((res, held)))
+res = plugin.execute("script", {"steps": [
+    {"who": "robin", "do": "wave", "say": "Hello!",
+     "item": "toy_robot", "item_who": "robin"}]})
+check("a made character works in a script step",
+      res.get("ok") and web.snapshot()["script"][0].get("who") == "robin",
+      str(res))
+res = plugin.execute("dismiss", {"character": "robin"})
+check("a made character can leave the stage",
+      res.get("ok") and "robin" not in web.snapshot()["cast"], str(res))
+res = plugin.execute("make_character", {"name": "chef", "prompt": "x"})
+check("make_character will not overwrite a built-in character",
+      not res.get("ok"), str(res.get("error")))
+reloaded_chars = CartoonPlugin()
+reloaded_chars.char_dir = plugin.char_dir
+reloaded_chars._load_chars()
+check("a made character is kept after a reload",
+      "robin" in reloaded_chars.custom_chars
+      and reloaded_chars.character_image_path("robin"),
+      str(reloaded_chars.custom_chars))
+res = plugin.execute("delete_character", {"name": "chef"})
+check("delete_character will not delete a built-in character",
+      not res.get("ok"), str(res.get("error")))
+res = plugin.execute("delete_character", {"name": "nobody"})
+check("delete_character reports an unknown made character",
+      not res.get("ok") and "nobody" in str(res.get("error")),
+      str(res.get("error")))
+res = plugin.execute("delete_character", {"name": "Robin"})
+check("delete_character deletes a made character",
+      res.get("ok") and res.get("deleted") == "robin"
+      and "robin" not in plugin.custom_chars
+      and "robin" not in web.snapshot().get("custom_chars", {})
+      and "robin" not in web.snapshot()["cast"]
+      and not os.path.exists(char_file),
+      str((res, plugin.custom_chars, web.snapshot().get("custom_chars"))))
+check("delete_character removes the character picture from disk",
+      not os.path.exists(char_file), str(char_file))
+reloaded_after = CartoonPlugin()
+reloaded_after.char_dir = plugin.char_dir
+reloaded_after._load_chars()
+check("a deleted character stays gone after a reload",
+      "robin" not in reloaded_after.custom_chars
+      and not reloaded_after.character_image_path("robin"),
+      str(reloaded_after.custom_chars))
+shutil.rmtree(work, ignore_errors=True)
 
 # ---- tables and flash cards --------------------------------------------
 check("there are story backgrounds",
@@ -779,7 +1083,7 @@ res = fp.execute("script", {"steps": [
 check("an unknown face in a step is refused", not res.get("ok"),
       str(res.get("error")))
 res = fp.execute("script", {"steps": [
-    {"who": "adam", "do": "idle", "item": "rocket"}]})
+    {"who": "adam", "do": "idle", "item": "moonstone"}]})
 check("an unknown item in a step is refused", not res.get("ok"),
       str(res.get("error")))
 
@@ -862,6 +1166,51 @@ check("every action has the same run time in the plugin and the head",
       str({k: (v, WebHead.STEP_DURATIONS.get(k))
            for k, v in SCRIPT_SECONDS.items()
            if WebHead.STEP_DURATIONS.get(k) != v}))
+
+# ---- the ready-made 15-minute ABC cartoon ------------------------------
+abc_steps = abc_show_steps()
+abc_total = sum(_second_count(step) for step in abc_steps)
+check("the ABC cartoon runs exactly 15 minutes",
+      abc_total == ABC_SHOW_SECONDS == 900.0
+      and len(abc_steps) <= SCRIPT_MAX_STEPS,
+      f"{abc_total}s, {len(abc_steps)} steps")
+check("the ABC cartoon has a title for Adam and his friends",
+      "ABC" in ABC_SHOW_TITLE and "Adam" in ABC_SHOW_TITLE
+      and "Friends" in ABC_SHOW_TITLE, ABC_SHOW_TITLE)
+check("the ABC cartoon stars Adam and all three friends",
+      {step["who"] for step in abc_steps}
+      == {"adam", "pet", "sorceress", "chef"},
+      str({step["who"] for step in abc_steps}))
+letter_cards = {step["card"]["front"][0] for step in abc_steps
+                if step.get("card")
+                and step["card"].get("kind") == "letter"}
+check("the ABC cartoon shows all 26 letters on cards",
+      letter_cards == set("ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+      str(sorted(letter_cards)))
+check("the ABC cartoon pauses for the child to say each letter",
+      sum(1 for step in abc_steps
+          if step.get("say", "").startswith("Your turn! Say"))
+      >= 26,
+      "no say-it pause per letter")
+check("the ABC cartoon visits the lesson scenes",
+      {"classroom", "garden", "kitchen", "stage"}
+      <= {step.get("scene") for step in abc_steps},
+      str({step.get("scene") for step in abc_steps}))
+check("the button-started ABC show is a real 15-minute script",
+      make(FakeHead()).execute("script", {"steps": abc_steps}).get("ok")
+      and make(FakeHead()).execute("script", {"steps": abc_steps})
+      .get("seconds") == 900,
+      "the plugin refused the ABC script")
+
+abc_web = WebHead({}, lambda _event: None)
+abc_web.play_script(abc_steps[:1], hold_reply=False)
+check("a button-started show leaves the chat reply alone",
+      abc_web.snapshot().get("script_hold") is False,
+      str(abc_web.snapshot().get("script_hold")))
+abc_web.play_script(abc_steps[:1])
+check("a chat-started show still holds its written reply",
+      abc_web.snapshot().get("script_hold") is True,
+      str(abc_web.snapshot().get("script_hold")))
 
 # ---- the chalkboard -----------------------------------------------------
 head = FakeHead()
@@ -976,6 +1325,53 @@ web.clear_cast()
 check("clear_cast empties the stage",
       web.snapshot()["cast"] == [], str(web.snapshot()["cast"]))
 
+# ---- Adam can step out so only the other characters act ----------------
+head = FakeHead()
+p = make(head)
+res = p.execute("cartoon", {"scene": "disco", "adam": False})
+check("cartoon with adam: false hides Adam",
+      res.get("ok") and head.adam is False, str(res))
+res = p.execute("clear", {})
+check("clear brings Adam back on stage",
+      res.get("ok") and head.adam is True, str(res))
+head = FakeHead()
+p = make(head)
+res = p.execute("cast", {"cast": "pet sorceress", "without_adam": True})
+check("cast without_adam hides Adam",
+      res.get("ok") and head.adam is False
+      and head.cast == ["pet", "sorceress"], str(res))
+res = p.execute("script", {"adam": False,
+                          "steps": [{"who": "adam", "do": "wave"}]})
+check("a hidden Adam cannot have a script step",
+      not res.get("ok"), str(res.get("error")))
+head = FakeHead()
+p = make(head)
+res = p.execute("script", {"steps": [
+    {"who": "pet", "do": "bark", "say": "Yip!"}]})
+check("a pet-only script hides Adam on the head",
+      res.get("ok") and head.adam is False, str(res))
+
+web = WebHead({}, lambda _event: None)
+check("the web head starts with Adam on stage",
+      web.snapshot().get("adam") is True, str(web.snapshot().get("adam")))
+web.play_script([{"who": "pet", "do": "bark", "say": "Yip!"}])
+check("a script with no Adam step hides Adam",
+      web.snapshot().get("adam") is False, str(web.snapshot().get("adam")))
+web.play_script([{"who": "pet", "do": "bark"},
+                 {"who": "adam", "do": "wave"}])
+check("a script with an Adam step shows Adam",
+      web.snapshot().get("adam") is True, str(web.snapshot().get("adam")))
+web.play_script([{"who": "sorceress", "do": "cast"}])
+web.clear_cast()
+check("clear_cast brings Adam back",
+      web.snapshot().get("adam") is True, str(web.snapshot().get("adam")))
+web.set_adam(False)
+check("set_adam hides Adam in the snapshot",
+      web.snapshot().get("adam") is False, str(web.snapshot().get("adam")))
+web.end_cartoon()
+check("ending a cartoon brings Adam back",
+      web.snapshot().get("adam") is True, str(web.snapshot().get("adam")))
+
 web = WebHead({}, lambda _event: None)
 web.set_expression("sorceress", "happy")
 web.set_expression("adam", "wink")
@@ -995,6 +1391,11 @@ web.set_item("cake", "pet", "center")
 check("a new item replaces that holder's old one",
       [it["item"] for it in web.snapshot()["items"]
        if it["who"] == "pet"] == ["cake"], str(web.snapshot()["items"]))
+web.set_item("cake", "stage", "left")
+check("giving an item away takes it out of the old hand",
+      [it for it in web.snapshot()["items"] if it["item"] == "cake"]
+      == [{"item": "cake", "who": "stage", "place": "left", "slot": 0}],
+      str(web.snapshot()["items"]))
 web.clear_expression("sorceress")
 web.clear_item("stage")
 check("one face and one item can be cleared alone",
@@ -1077,10 +1478,126 @@ check("the web head refuses a show over 15 minutes",
       web.play_script([{"who": "adam", "do": "idle", "seconds": 60}
                        for _ in range(16)]) is False)
 
+# ---- the kitchen stage: sink, stove and oven ---------------------------
+head = FakeHead()
+p = make(head)
+res = p.execute("kitchen", {"sink": "on"})
+check("turning the sink on reaches the head",
+      res.get("ok") and head.kitchen.get("sink") is True, str(res))
+res = p.execute("kitchen", {"stove": "on", "sink": "off"})
+check("the stove and sink can change in one call",
+      res.get("ok") and head.kitchen.get("stove") is True
+      and head.kitchen.get("sink") is False, str(res))
+res = p.execute("kitchen", {"oven": "closed"})
+check("a closed oven refuses food",
+      p.execute("prop", {"item": "cake", "who": "oven"}).get("ok") is False,
+      str(res))
+p.execute("kitchen", {"oven": "open"})
+res = p.execute("prop", {"item": "cake", "who": "oven"})
+check("an open oven takes something to bake",
+      res.get("ok") and any(it["item"] == "cake" and it["who"] == "oven"
+                           for it in head.items), str(res))
+res = p.execute("prop", {"item": "pan", "who": "stove"})
+check("a pan can sit on the stove",
+      res.get("ok") and any(it["item"] == "pan" and it["who"] == "stove"
+                           for it in head.items), str(res))
+res = p.execute("prop", {"item": "plate", "who": "sink"})
+check("a plate can go in the sink",
+      res.get("ok") and any(it["item"] == "plate" and it["who"] == "sink"
+                           for it in head.items), str(res))
+res = p.execute("kitchen", {"bake": 5})
+check("bake starts with seconds and closes the door",
+      res.get("ok") and head.kitchen.get("baking") is True
+      and head.kitchen.get("oven") is False
+      and res.get("bake_seconds") == 5.0, str(res))
+res = p.execute("kitchen", {"sink": "sideways"})
+check("a bad kitchen value is refused", not res.get("ok"), str(res))
+res = p.execute("kitchen", {"oven": "open"})
+check("opening the oven stops baking",
+      res.get("ok") and head.kitchen.get("oven") is True, str(res))
+res = p.execute("prop", {"item": "pan", "who": "adam", "from": "stove"})
+check("a pan can be taken off the stove",
+      res.get("ok") and any(it["item"] == "pan" and it["who"] == "adam"
+                           for it in head.items), str(res))
+res = p.execute("clear", {})
+check("clear turns the kitchen off and takes its props",
+      res.get("ok") and head.kitchen.get("sink") is False
+      and head.kitchen.get("stove") is False
+      and head.kitchen.get("oven") is False
+      and not [it for it in head.items
+               if it["who"] in ("sink", "stove", "oven")],
+      str((head.kitchen, head.items)))
+check("a display without a kitchen says so",
+      not make(PlainHead()).execute("kitchen", {"sink": "on"}).get("ok"))
+head = FakeHead()
+p = make(head)
+res = p.execute("kitchen", {"bake": 5})
+check("baking with an empty oven is refused",
+      not res.get("ok") and head.kitchen.get("baking") is False,
+      str(res.get("error")))
+res = p.execute("script", {"steps": [
+    {"scene": "kitchen", "who": "adam", "do": "idle",
+     "kitchen": {"oven": "open"}, "say": "Open!"},
+    {"who": "adam", "do": "idle", "item": "cake", "item_who": "oven",
+     "kitchen": {"oven": "closed"}},
+    {"who": "adam", "do": "idle", "kitchen": {"bake": 3}}]})
+check("a script step can work the kitchen",
+      res.get("ok") and head.script[0].get("kitchen", {}).get("oven") is True
+      and head.script[1].get("item_who") == "oven"
+      and head.script[2].get("kitchen", {}).get("bake") == 3.0,
+      str(res))
+res = p.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "kitchen": "open"}]})
+check("a bad kitchen step is refused", not res.get("ok"), str(res.get("error")))
+
+web = WebHead({}, lambda _event: None)
+web_k = CartoonPlugin()
+web_k.set_app(FakeApp(web))
+res = web_k.execute("kitchen", {"sink": "on", "stove": "on",
+                              "oven": "open"})
+snap = web.snapshot()
+check("the web head keeps the kitchen state",
+      res.get("ok") and snap["kitchen"].get("sink") is True
+      and snap["kitchen"].get("stove") is True
+      and snap["kitchen"].get("oven") is True, str(snap.get("kitchen")))
+web.set_item("cake", "oven", "center")
+web_k.execute("kitchen", {"bake": 3})
+web._kitchen["bake_until"] = time.time() - 1
+snap = web.snapshot()
+baked = [it for it in snap["items"] if it["who"] == "oven"]
+check("baking finishes and marks the food baked",
+      snap["kitchen"].get("baking") is False and baked
+      and baked[0].get("baked") is True, str((snap["kitchen"], baked)))
+web.set_item("plate", "sink", "center")
+web_k.execute("kitchen", {"sink": "on"})
+web._kitchen["wash_until"] = time.time() - 1
+snap = web.snapshot()
+washed = [it for it in snap["items"] if it["who"] == "sink"]
+check("the sink washes what sits in it",
+      washed and washed[0].get("clean") is True, str(washed))
+web.set_kitchen(bake=10)
+check("baking moves into the oven",
+      web.snapshot()["kitchen"].get("baking") is True,
+      str(web.snapshot().get("kitchen")))
+web.set_kitchen(oven=True)
+check("opening the door lets the heat out",
+      web.snapshot()["kitchen"].get("baking") is False
+      and web.snapshot()["kitchen"].get("oven") is True,
+      str(web.snapshot().get("kitchen")))
+web.clear_cast()
+check("clear_cast resets the kitchen",
+      web.snapshot()["kitchen"].get("oven") is False
+      and web.snapshot()["kitchen"].get("sink") is False
+      and not [it for it in web.snapshot()["items"]
+               if it["who"] in ("sink", "stove", "oven")],
+      str((web.snapshot().get("kitchen"), web.snapshot().get("items"))))
+
 # ---- the prompt names the characters -----------------------------------
 text = prompts.cartoon_prompt([make()]) or ""
 check("the prompt names the pet and The Sorceress",
       "Puff" in text and "Sorceress" in text and "script" in text)
+check("the prompt says Adam can step out for the other characters",
+      "step out of a cartoon" in text and "`adam`: false" in text)
 check("the prompt lists the script actions",
       "bark" in text and "cast" in text)
 check("the prompt says every line is spoken",
@@ -1149,6 +1666,11 @@ check("the prompt teaches tables",
       "`table`" in text and '"command": "table"' in text
       and "`picnic`" in text and 'who": "table"' in text,
       "tables missing")
+check("the prompt teaches the kitchen stage",
+      "`kitchen`" in text and '"command": "kitchen"' in text
+      and "sink" in text and "stove" in text and "oven" in text
+      and "bake" in text and "`pan`" in text,
+      "kitchen stage missing from the prompt")
 check("the prompt teaches flash cards",
       "flash card" in text.lower() and '"command": "flash"' in text
       and "`add`" in text and "`shapes`" in text and "`quiz`" in text,
@@ -1156,6 +1678,26 @@ check("the prompt teaches flash cards",
 check("the prompt shows an acted-out story",
       '"to": "center"' in text and '"do": "hop"' in text
       and '"command": "flash"' in text)
+check("the prompt says to vary moves instead of bouncing",
+      "Do not hop or bounce on every step" in text
+      and "match the move to the moment" in text,
+      "move variety missing")
+check("the prompt asks for natural motion with a wind-up",
+      "wind-up and a landing" in text and '"do": "crouch"' in text
+      and '"do": "jump"' in text,
+      "natural motion missing")
+check("the prompt lists the action moves",
+      all(f"`{name}`" in text for name in ("sneak", "kick", "spin",
+                                           "crouch", "stretch", "clap",
+                                           "fly", "swim", "jump")),
+      "action moves missing")
+check("the prompt sets the pace with speed",
+      "Use `speed` to set the pace" in text
+      and "above 1 for a run, a chase" in text,
+      "speed guidance missing")
+check("the prompt teaches making new props",
+      "`make_prop`" in text and '"command": "make_prop"' in text
+      and "ImageGenerationPlugin" in text, "make_prop missing")
 
 # ---- real voices --------------------------------------------------------
 check("the page asks the host for a voice line",
@@ -1216,6 +1758,27 @@ check("the cartoon mode endpoint exists and is open to the chat page",
       'async def api_wide' in web_py
       and 'server.router.add_post("/api/wide", api_wide)' in web_py
       and '"/api/say", "/api/wide"' in web_py,
+      "route or CHAT_OPEN missing")
+check("the page has a button to launch the ABC cartoon",
+      'id="btn-abc-cartoon"' in html
+      and 'Play ABC cartoon (15 min)' in html,
+      "ABC launch button missing")
+check("the button asks the server to start the ABC show",
+      'const abcBtn = $("#btn-abc-cartoon")' in js
+      and '"/api/cartoon/abc"' in js
+      and "h.script_hold !== false" in js,
+      "button hookup missing")
+check("the ABC endpoint exists and is open to the chat page",
+      'async def api_cartoon_abc' in web_py
+      and 'server.router.add_post("/api/cartoon/abc", api_cartoon_abc)'
+      in web_py
+      and '"/api/cartoon/abc"' in web_py,
+      "route or CHAT_OPEN missing")
+check("the new prop endpoint exists and is open to the chat page",
+      'async def api_cartoon_prop' in web_py
+      and 'server.router.add_get("/api/cartoon/prop", api_cartoon_prop)'
+      in web_py
+      and '"/api/cartoon/prop"' in web_py,
       "route or CHAT_OPEN missing")
 check("the host makes a clip for each actor",
       "def cast_voice" in app_py and "def _espeak_voice_clip" in app_py
@@ -1358,6 +1921,275 @@ if shutil.which("espeak-ng"):
           str(fallback))
 else:
     print("[SKIP] espeak-ng is not installed; voice clip checks skipped")
+
+# ---- moving on the stage and using items -------------------------------
+check("the stage has more spots than left, center and right",
+      all(name in STAGE_SPOTS for name in ("far_left", "mid_left",
+                                           "mid_right", "far_right"))
+      and STAGE_SPOTS["left"] < STAGE_SPOTS["center"]
+      < STAGE_SPOTS["right"], str(STAGE_SPOTS))
+check("the stage spots agree in the plugin and the head",
+      STAGE_SPOTS == WebHead.STAGE_SPOTS, "spot maps differ")
+stagehead = FakeHead()
+stageplugin = make(stagehead)
+stageplugin.custom_chars["robin"] = {
+    "name": "robin", "file": "robin.png", "prompt": "a girl explorer"}
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "walk", "to": "far_left", "speed": 1.5},
+    {"who": "adam", "do": "run", "to": 0.8, "face": "right"},
+    {"who": "pet", "do": "sneak", "from": "right", "to": "mid_left",
+     "face": "left", "speed": 0.5},
+    {"who": "adam", "do": "idle", "x": 0.25},
+    {"who": "adam", "do": "wave", "pick": "cake"},
+    {"who": "adam", "do": "idle", "pick": "apple", "use": "eat"},
+    {"who": "adam", "do": "idle", "use": "throw", "to": "right"},
+    {"who": "robin", "do": "walk", "to": "mid_right",
+     "face": "left", "pick": "flower", "use": "wave"},
+]})
+steps = stagehead.script
+check("a step can walk to a named spot, a number or an exact x",
+      res.get("ok") and steps[0].get("to") == "far_left"
+      and steps[1].get("to_x") == 0.8 and steps[3].get("to_x") == 0.25,
+      str(res.get("error") or steps[:4]))
+check("a step can start at a spot, turn and set its own pace",
+      res.get("ok") and steps[2].get("from") == "right"
+      and steps[2].get("face") == "left" and steps[2].get("speed") == 0.5
+      and steps[0].get("speed") == 1.5, str(steps[2]))
+check("a step can pick up an item and use the held item",
+      res.get("ok") and steps[4].get("pick") == "cake"
+      and steps[5].get("pick") == "apple"
+      and steps[5].get("use") == "eat"
+      and steps[6].get("use") == "throw", str(steps[4:7]))
+check("a made character can move to a spot and use an item",
+      res.get("ok") and steps[7].get("who") == "robin"
+      and steps[7].get("use") == "wave", str(steps[7:8]))
+check("a use synonym maps to the real action",
+      cartoon_module._use_word("toss") == "throw"
+      and cartoon_module._use_word("hold") == "show"
+      and "show" in USES and "throw" in USES, str(USES))
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "walk", "to": "moon"}]})
+check("an unknown stage spot is refused", not res.get("ok"),
+      str(res.get("error")))
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "x": 2}]})
+check("a position outside the stage is refused", not res.get("ok"),
+      str(res.get("error")))
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "face": "sideways"}]})
+check("an unknown face direction is refused", not res.get("ok"),
+      str(res.get("error")))
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "use": "juggle"}]})
+check("an unknown item use is refused", not res.get("ok"),
+      str(res.get("error")))
+res = stageplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "pick": "moonstone"}]})
+check("picking up an unknown item is refused", not res.get("ok"),
+      str(res.get("error")))
+stageweb = WebHead({}, lambda _event: None)
+stageplug = CartoonPlugin()
+stageplug.set_app(FakeApp(stageweb))
+res = stageplug.execute("prop", {"item": "cake", "who": "stage",
+                                   "place": "mid_left"})
+check("a stage prop can sit at any stage spot",
+      res.get("ok") and any(it["item"] == "cake"
+                            and it["who"] == "stage"
+                            and it["place"] == "mid_left"
+                            for it in stageweb.snapshot()["items"]),
+      str(res))
+stageweb.play_script([{"who": "adam", "do": "walk", "to_x": 0.7,
+                       "pick": "cake", "use": "wave"}])
+ssnap = stageweb.snapshot()
+check("the head keeps a step's spot, pick and use",
+      ssnap["script"][0].get("to_x") == 0.7
+      and ssnap["script"][0].get("pick") == "cake"
+      and ssnap["script"][0].get("use") == "wave", str(ssnap["script"]))
+check("the page has the stage spot map and travel rate",
+      "const STAGE_SPOTS = Object.keys(CAST_PLACES);" in js
+      and "function spotOf(value)" in js
+      and "function travelRate(action, speed)" in js
+      and "function castStep(dt, now)" in js)
+check("the page moves actors by the step speed and facing",
+      "dt * (castState.adamTravel || 0.28)" in js
+      and "dt * (actor.travel || 0.26)" in js
+      and 'faceKind === "left"' in js and 'faceKind === "front"' in js)
+check("two actors never share one stage spot",
+      "const ACTOR_GAP" in js and "function spotBusy(x, who)" in js
+      and "function freeSpot(x, who)" in js
+      and "const dest = freeSpot(targetX, who)" in js
+      and 'freeSpot(targetX, "adam")' in js
+      and "const free = freeSpot(actor.x, name)" in js)
+check("the page picks up and uses items with a visible effect",
+      "function startItemUse" in js and "function finishItemUse" in js
+      and "function drawItemUse" in js and "step.pick" in js
+      and "step.use" in js and 'use.action === "throw"' in js
+      and "castState.items.delete(use.who)" in js)
+check("the prompt teaches stage spots, picking up and using items",
+      "`far_left`" in text and "`pick`" in text and "`use`" in text
+      and "`throw`" in text and "`eat`" in text,
+      "new movement/use guidance missing")
+
+# ---- play props and the flower field -----------------------------------
+check("the playground props are items",
+      all(name in ITEMS for name in ("bicycle", "jump_rope",
+                                     "soccer_ball", "basket")),
+      str(sorted(ITEMS)))
+check("play words map to the right props",
+      cartoon_module._item_name("bike") == "bicycle"
+      and cartoon_module._item_name("football") == "soccer_ball"
+      and cartoon_module._item_name("skipping rope") == "jump_rope"
+      and cartoon_module._item_name("flowers") == "flower",
+      "item aliases missing")
+check("the new uses are real",
+      all(name in USES for name in ("ride", "skip", "kick"))
+      and cartoon_module._use_word("pedal") == "ride"
+      and cartoon_module._use_word("skipping") == "skip"
+      and cartoon_module._use_word("punt") == "kick", str(USES))
+check("the field scene exists with other names",
+      "field" in SCENES and SCENE_WORDS.get("meadow") == "field"
+      and SCENE_WORDS.get("flower_field") == "field", str(SCENES))
+playhead = FakeHead()
+playplugin = make(playhead)
+res = playplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "scene": "meadow"},
+    {"who": "adam", "do": "idle", "pick": "flowers",
+     "use": "show", "say": "A flower!"},
+    {"who": "adam", "do": "walk", "to": "right", "use": "ride",
+     "say": "My bike!"},
+    {"who": "pet", "do": "jump", "use": "skip", "say": "Squeak!"},
+    {"who": "adam", "do": "kick", "pick": "soccer_ball",
+     "use": "kick", "to": "far_right", "say": "Goal!"},
+]})
+psteps = playhead.script
+check("a step can use the field, a bike, a rope and a ball",
+      res.get("ok") and psteps[0].get("scene") == "field"
+      and psteps[1].get("pick") == "flower" and psteps[1].get("use") == "show"
+      and psteps[2].get("use") == "ride"
+      and psteps[3].get("use") == "skip"
+      and psteps[4].get("use") == "kick"
+      and psteps[4].get("to") == "far_right",
+      str(res.get("error") or psteps))
+res = playplugin.execute("cartoon", {"scene": "flower_field"})
+check("a scene alias works on its own", res.get("ok")
+      and playhead.scene == "field", str(res))
+res = playplugin.execute("prop", {"item": "bike", "who": "adam"})
+check("a bike alias works as a prop", res.get("ok")
+      and playhead.items and playhead.items[0]["item"] == "bicycle",
+      str(res))
+check("the page draws the new props",
+      'case "bicycle"' in js and 'case "jump_rope"' in js
+      and 'case "soccer_ball"' in js and 'case "basket"' in js)
+check("the page paints the flower field and flowers disappear when picked",
+      "field(c, w, h, t, p)" in js and "cartoon.fieldPicked" in js
+      and "function setCartoonScene" in js)
+check("the page shows riding, skipping and kicking",
+      "function drawBikeShape" in js and "function drawBikeRide" in js
+      and "function drawRopeSkip" in js and 'use.action === "ride"' in js
+      and 'use.action === "skip"' in js
+      and 'use.action === "kick"' in js)
+check("the prompt mentions the field and play props",
+      "`field`" in text and "`bicycle`" in text and "`jump_rope`" in text
+      and "`soccer_ball`" in text and "`ride`" in text
+      and "`skip`" in text and "`kick`" in text)
+
+# ---- props that work the world: the oven, cookies and natural talk ------
+check("the kitchen actions are stage actions",
+      all(name in ACTIONS and name in MOVES
+          for name in ("reach", "blow", "taste", "wipe")),
+      str(sorted(ACTIONS)))
+check("Adam and the cast can reach, blow, taste and wipe",
+      all(name in ACTOR_ACTIONS[who]
+          for who in ("adam", "pet", "sorceress", "chef")
+          for name in ("reach", "blow", "taste", "wipe")),
+      str({who: ACTOR_ACTIONS[who] for who in ("pet", "chef")}))
+check("the new moves have page cycles",
+      all(f"move-{name}" in css for name in ("reach", "blow", "taste", "wipe"))
+      and all(f"@keyframes adam-{name}" in css
+              for name in ("reach", "blow", "taste", "wipe")))
+check("the new kitchen uses are real",
+      all(name in USES for name in ("close", "put_in", "take_out", "bake",
+                                    "wash", "taste", "blow"))
+      and cartoon_module._use_word("shut") == "close"
+      and cartoon_module._use_word("put_inside") == "put_in"
+      and cartoon_module._use_word("pull_out") == "take_out"
+      and cartoon_module._use_word("rinse") == "wash",
+      str(sorted(USES)))
+check("cookie dough and an oven mitt are props",
+      "dough" in ITEMS and "oven_mitt" in ITEMS
+      and cartoon_module._item_name("cookie dough") == "dough"
+      and cartoon_module._item_name("mitt") == "oven_mitt"
+      and 'case "dough"' in item_block and 'case "oven_mitt"' in item_block)
+cookhead = FakeHead()
+cookplugin = make(cookhead)
+res = cookplugin.execute("script", {"steps": [
+    {"scene": "kitchen", "who": "adam", "do": "reach",
+     "use": "open", "on": "oven", "say": "Cookie time!"},
+    {"who": "adam", "do": "idle", "item": "cookie",
+     "say": "I made the cookie dough!"},
+    {"who": "adam", "do": "reach", "pick": "cookie", "use": "put_in",
+     "on": "oven", "say": "In you go!"},
+    {"who": "adam", "do": "reach", "use": "close", "on": "oven",
+     "say": "Shut the door."},
+    {"who": "adam", "do": "idle", "use": "bake", "on": "oven",
+     "seconds": 4, "say": "Bake, bake, bake!"},
+    {"who": "adam", "do": "reach", "use": "open", "on": "oven",
+     "say": "Mmm! Smell that!"},
+    {"who": "adam", "do": "reach", "use": "take_out", "on": "oven",
+     "say": "Careful, they are hot!"},
+    {"who": "adam", "do": "blow", "use": "blow", "say": "Blow, blow..."},
+    {"who": "adam", "do": "taste", "use": "taste",
+     "say": "Best cookie ever!"},
+]})
+csteps = cookhead.script
+check("a cookie show keeps the oven place on each hands-on step",
+      res.get("ok") and csteps[0].get("on") == "oven"
+      and csteps[0].get("use") == "open"
+      and csteps[2].get("pick") == "cookie"
+      and csteps[2].get("use") == "put_in"
+      and csteps[4].get("use") == "bake"
+      and csteps[6].get("use") == "take_out"
+      and csteps[7].get("do") == "blow"
+      and csteps[8].get("use") == "taste",
+      str(res.get("error") or csteps[:3]))
+check("a kitchen use can name the sink or the stove",
+      cookplugin.execute("script", {"steps": [
+          {"who": "adam", "do": "idle", "use": "wash", "on": "sink"},
+          {"who": "adam", "do": "idle", "use": "light", "on": "stove"}]})
+      .get("ok"))
+res = cookplugin.execute("script", {"steps": [
+    {"who": "adam", "do": "idle", "use": "open", "on": "moon"}]})
+check("an unknown use place is refused", not res.get("ok"),
+      str(res.get("error")))
+check("the page settles kitchen uses at the end of the step",
+      "step.on" in js and "useOn" in js
+      and 'action === "put_in"' in js and 'action === "take_out"' in js
+      and 'action === "bake"' in js and "k.oven = true" in js
+      and "k.bakeUntil = use.until" in js
+      and 'kitchenItemsFor("oven")' in js)
+check("the page brings the kitchen out for a kitchen use",
+      'cartoon.scene !== "kitchen"' in js
+      and 'setCartoonScene("kitchen")' in js)
+check("the page draws the new actions and food props",
+      "adam-reach" in css and "adam-blow" in css
+      and "adam-taste" in css and "adam-wipe" in css
+      and 'case "dough"' in js and 'case "oven_mitt"' in js
+      and 'action === "blow"' in js and 'action === "taste"' in js)
+check("the prompt teaches hands-on kitchen props",
+      '"use": "open"' in text and '"on": "oven"' in text
+      and "`put_in`" in text and "`take_out`" in text
+      and "`bake`" in text and "`oven_mitt`" in text
+      and "`dough`" in text, "kitchen prop guidance missing")
+check("the prompt asks for natural dialogue",
+      "Write natural dialogue" in text and "contractions" in text
+      and "Let one actor answer" in text
+      and "instead of" in text and "stage direction" in text,
+      "natural dialogue guidance missing")
+check("the prompt shows a cookie show with the oven door",
+      "bakes cookies" in text and '"say": "Cookie time!"' in text
+      and '"take_out"' in text and '"Best cookie ever!"' in text
+      and "Save one for me!" in text,
+      "cookie example missing")
 
 print()
 if results:

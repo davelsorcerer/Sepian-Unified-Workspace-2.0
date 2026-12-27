@@ -98,6 +98,47 @@ def split_internal_blocks(text):
     return public, notes
 
 
+# Some cloud models write a legacy expression tag inline, such as
+# `<expression>happy</expression>`, instead of calling FaceMoodPlugin.
+# The tag is not words, so it must never reach TTS, chat history or the
+# transcript. The mood name inside is kept so the face can still change.
+_EXPR_BLOCK_RE = re.compile(
+    r"<\s*expression\b[^>]*>(.*?)(?:<\s*/\s*expression\s*>|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_EXPR_STRAY_RE = re.compile(r"<\s*/?\s*expression\b[^>]*>", re.IGNORECASE)
+
+
+def split_expression_tags(text):
+    """Return ``(clean_text, names)`` for inline <expression> tags.
+
+    ``names`` is a list of mood names in the order they appeared.
+    ``clean_text`` is what may be shown or spoken; it has no tags or
+    mood words that were inside them.
+    """
+    if not text or "expression" not in str(text).lower():
+        return text, []
+    names = []
+
+    def _pull(match):
+        raw = (match.group(1) or "").strip().lower()
+        name = re.sub(r"[^a-z_]", "", raw)
+        if name:
+            names.append(name)
+        return ""
+
+    clean = _EXPR_BLOCK_RE.sub(_pull, text)
+    clean = _EXPR_STRAY_RE.sub("", clean)
+    clean = re.sub(r"[ \t]+\n", "\n", clean)
+    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
+    return clean, names
+
+
+def strip_expression_tags(text):
+    """Remove inline <expression> tags and their mood word from text."""
+    return split_expression_tags(text)[0]
+
+
 # Explicit self-identification ("I'm Alex", "this is Alex speaking").
 # This corrects a tentative voiceprint; it is not a login. Only enrolled
 # names are accepted, so ordinary words cannot become speaker labels.
@@ -161,6 +202,98 @@ def find_self_identification(text, known_names):
     return found
 
 
+# Public-site visitors: keep the name they tell us, without letting it
+# become an identity claim. These helpers only extract a short display
+# name from phrases such as "My name is David" or "I'm Alex".
+_GUEST_NAME_PREFIX = re.compile(
+    r"(?:my\s+name(?:['’]s|\s+is)|name['’]s|you\s+can\s+call\s+me|"
+    r"call\s+me|it['’]s\s+me\s*,|i\s+am|i['’]m|this\s+is|"
+    r"it['’]s|it\s+is)\s+([^\n.!?;,:]+)",
+    re.IGNORECASE,
+)
+_GUEST_NAME_TOKEN = re.compile(r"^[A-Za-z][A-Za-z'’\-]{0,29}$")
+_GUEST_NAME_STOP = {
+    # Pronouns, question words and common replies are never a name.
+    "i", "i'm", "im", "me", "my", "mine", "you", "your", "yours",
+    "he", "him", "his", "she", "her", "hers", "it", "its", "it's",
+    "we", "us", "our", "ours", "they", "them", "their", "theirs",
+    "this", "that", "these", "those", "who", "whom", "whose",
+    "what", "which", "why", "how", "where", "when",
+    "the", "a", "an", "and", "but", "or", "so", "because",
+    "not", "no", "nope", "yes", "yeah", "ok", "okay", "sure",
+    "fine", "good", "great", "well", "please", "thanks", "thank",
+    "sorry", "hello", "hi", "hey", "just", "only", "really",
+    "actually", "simply", "unknown", "stranger", "nobody", "someone",
+    "somebody", "nothing", "anyone", "anybody", "everyone",
+}
+# Words that end a multi-word name but may still start one (Will, May).
+_GUEST_NAME_TRAIL_STOP = {
+    "on", "at", "in", "from", "to", "of", "with", "for", "by",
+    "about", "into", "over", "under", "is", "am", "are", "was",
+    "were", "be", "been", "being", "do", "does", "did", "have",
+    "has", "had", "can", "could", "will", "would", "should", "may",
+    "might", "must", "here", "there", "speaking", "calling", "name",
+}
+_GUEST_NAME_FIRST_REJECT = _GUEST_NAME_STOP | {
+    "on", "at", "in", "from", "to", "of", "with", "for", "by",
+    "about", "into", "over", "under", "is", "am", "are", "was",
+    "were", "be", "been", "being", "do", "does", "did", "have",
+    "has", "had", "can", "could", "would", "should", "must", "might",
+}
+_GUEST_NAME_FILLER = {"just", "only", "actually", "really", "simply"}
+
+
+def _clean_guest_name(text):
+    chunk = str(text or "").strip(" \t\r\n,.;:!?\"'()[]{}")
+    tokens = [t for t in re.split(r"\s+", chunk) if t]
+    while tokens and tokens[0].strip(".,!:;\"'").lower() in _GUEST_NAME_FILLER:
+        tokens = tokens[1:]
+    kept = []
+    for token in tokens:
+        clean = token.strip(",.;:!?\"'()[]{}")
+        if not _GUEST_NAME_TOKEN.match(clean):
+            break
+        lowered = clean.lower()
+        if not kept:
+            if lowered in _GUEST_NAME_FIRST_REJECT:
+                return ""
+        elif lowered in _GUEST_NAME_TRAIL_STOP or lowered in _GUEST_NAME_STOP:
+            break
+        kept.append(clean)
+        if len(kept) == 3:
+            break
+    if not kept:
+        return ""
+    display = []
+    for token in kept:
+        if any(ch.isupper() for ch in token):
+            display.append(token)
+        else:
+            display.append(token[:1].upper() + token[1:])
+    return " ".join(display)[:40]
+
+
+def find_guest_name(text):
+    """Return the short name a public visitor just gave, or "".
+
+    Accepts introductions ("My name is David", "I'm Alex"), corrections
+    ("My name is just David") and a plain short answer ("David").
+    Questions and long sentences are rejected so ordinary chat cannot
+    become a name.
+    """
+    raw = " ".join(str(text or "").replace("’", "'").split()).strip()
+    if not raw or len(raw) > 200:
+        return ""
+    chunks = [m.group(1) for m in _GUEST_NAME_PREFIX.finditer(raw)]
+    if not chunks and len(raw.split()) <= 3 and "?" not in raw:
+        chunks.append(raw)
+    for chunk in reversed(chunks):
+        name = _clean_guest_name(chunk)
+        if name:
+            return name
+    return ""
+
+
 class InternalStreamSplitter:
     """Split streamed content into public text and internal-note text.
 
@@ -171,9 +304,14 @@ class InternalStreamSplitter:
     finalized public reply.
     """
 
+    _EXPR_OPEN = "<expression"
+    _EXPR_CLOSE = "</expression"
+
     def __init__(self):
         self._buffer = ""
         self._inside = False
+        self._expr_buf = ""
+        self._expr_inside = False
 
     def feed(self, text):
         if text:
@@ -182,6 +320,61 @@ class InternalStreamSplitter:
 
     def flush(self):
         return self._drain(final=True)
+
+    def _expr_filter(self, text, final=False):
+        """Drop inline <expression>...</expression> blocks from content."""
+        self._expr_buf += text or ""
+        out = []
+        while self._expr_buf:
+            if self._expr_inside:
+                low = self._expr_buf.lower()
+                i = low.find(self._EXPR_CLOSE)
+                if i < 0:
+                    if final:
+                        self._expr_buf = ""
+                    break
+                j = self._expr_buf.find(">", i)
+                if j < 0:
+                    if final:
+                        self._expr_buf = ""
+                    break
+                self._expr_buf = self._expr_buf[j + 1:]
+                self._expr_inside = False
+                continue
+            low = self._expr_buf.lower()
+            i = low.find(self._EXPR_OPEN)
+            if i < 0:
+                hold = 0
+                if not final:
+                    for k in range(len(self._EXPR_OPEN) - 1, 0, -1):
+                        if self._expr_buf.lower().endswith(
+                                self._EXPR_OPEN[:k]):
+                            hold = k
+                            break
+                if hold:
+                    out.append(self._expr_buf[:-hold])
+                    self._expr_buf = self._expr_buf[-hold:]
+                else:
+                    out.append(self._expr_buf)
+                    self._expr_buf = ""
+                break
+            j = self._expr_buf.find(">", i)
+            if j < 0:
+                if final:
+                    self._expr_buf = ""
+                else:
+                    out.append(self._expr_buf[:i])
+                    self._expr_buf = self._expr_buf[i:]
+                break
+            out.append(self._expr_buf[:i])
+            self._expr_buf = self._expr_buf[j + 1:]
+            self._expr_inside = True
+        return "".join(out)
+
+    def _emit_public(self, text, events, final=False):
+        clean = self._expr_filter(text, final=final)
+        if clean:
+            events.append(("content", clean))
 
     def _drain(self, final):
         events = []
@@ -192,19 +385,19 @@ class InternalStreamSplitter:
                 index = lower.find(_INTERNAL_OPEN)
                 if index >= 0:
                     if index:
-                        events.append(("content", buffer[:index]))
+                        self._emit_public(buffer[:index], events)
                     self._buffer = buffer[index + len(_INTERNAL_OPEN):]
                     self._inside = True
                     continue
                 if final:
                     if buffer:
-                        events.append(("content", buffer))
+                        self._emit_public(buffer, events, final=True)
                         self._buffer = ""
                     break
                 # Keep enough of the tail to recognize a split opening tag.
                 keep = len(_INTERNAL_OPEN) - 1
                 if len(buffer) > keep:
-                    events.append(("content", buffer[:-keep]))
+                    self._emit_public(buffer[:-keep], events)
                     self._buffer = buffer[-keep:]
                 break
             index = lower.find(_INTERNAL_CLOSE)
@@ -502,10 +695,18 @@ def is_vision_model(model_name):
 def model_accepts_images(model_name, cfg=None):
     """Whether the active model may receive image content.
 
-    Model names are the default signal. An explicit ``supports_vision`` config
-    flag wins for custom or newly released models whose names do not advertise
-    their input capability.
+    Model names are the default signal. An explicit ``send_images_to_model``
+    flag set to false turns image sending off for every model. An explicit
+    ``supports_vision`` config flag wins for custom or newly released models
+    whose names do not advertise their input capability.
     """
+    if isinstance(cfg, dict) and cfg.get("send_images_to_model") is not None:
+        send = cfg.get("send_images_to_model")
+        if isinstance(send, str):
+            if send.strip().lower() in ("0", "false", "no", "off"):
+                return False
+        elif not send:
+            return False
     if isinstance(cfg, dict) and cfg.get("supports_vision") is not None:
         override = cfg.get("supports_vision")
         if isinstance(override, str):
@@ -589,8 +790,9 @@ def _strip_tool_calls_from_message(content):
     # shape stays in history and teaches the model to keep using it.
     clean, calls = parse_tool_calls(content)
     clean = re.sub(r"<\|\w+\|>", "", clean)
+    clean, expr_names = split_expression_tags(clean)
     clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-    if calls or tag_count:
+    if calls or tag_count or expr_names:
         return clean, max(1, len(calls), tag_count // 2)
     if clean != content.strip():
         # Special tokens were cleaned away even though no call survived.

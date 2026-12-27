@@ -14,7 +14,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from supervisor import (CONVERSATION_SYSTEM_PROMPT, MAX_CONVERSATION_TURNS,
+from supervisor import (CONVERSATION_SYSTEM_PROMPT,
+                        MAX_CONVERSATION_CONTEXT_CHARS,
+                        MAX_CONVERSATION_TURNS,
                         MAX_SIDE_CONVERSATIONS, Supervisor)
 
 FAILURES = []
@@ -227,6 +229,52 @@ d = sup.observe_turn("I told Adam already.", speaker="David",
                      source="voice-ambient", direct=False)
 check(d["respond"] is False,
       "a mid-sentence mention is still not direct address", d)
+
+print("Conversation map: Adam at the end or after a full stop is direct")
+
+for text in ("I did not see you bow, Adam.",
+             "Please check the camera, Adam",
+             "He sent it to Carol. Adam, we're at Eva's."):
+    sup, llm, _ = make(decision(False, "They are talking.", "lunch",
+                                likelihood=0.05))
+    d = sup.observe_turn(text, speaker="David",
+                         source="voice-ambient", direct=False)
+    check(d["respond"] is True and llm.calls == 0,
+          f"a vocative is decided locally: {text}", d)
+
+for text in ("I asked Adam.", "I told Adam already.",
+             "Adam is the one who said that."):
+    sup, llm, _ = make(decision(False, "They are talking.", "lunch",
+                                likelihood=0.05))
+    d = sup.observe_turn(text, speaker="David",
+                         source="voice-ambient", direct=False)
+    check(d["respond"] is False,
+          f"a mention stays with the model: {text}", d)
+
+print("Conversation map: long context keeps the newest turns")
+
+big_side = [{"ts": f"2026-11-11T10:{i:02d}:00Z", "speaker": "Alex",
+             "source": "voice-ambient",
+             "text": f"side conversation number {i} " + ("x" * 180),
+             "decision": {"respond": False, "topic": "chat",
+                          "clue": "another room"}}
+            for i in range(MAX_SIDE_CONVERSATIONS)]
+sup, llm, _ = make(decision(), side_conversations=big_side)
+for i in range(MAX_CONVERSATION_TURNS):
+    sup.observe_turn(f"room turn {i} " + ("y" * 300), speaker="David",
+                     source="typed", direct=True)
+direct = sup.observe_turn("Adam, the newest request.", speaker="David",
+                          source="typed", direct=True)
+context = sup.conversation_context(direct)
+check("the newest request" in context,
+      "the newest room turn is never cut from the context", context[-300:])
+check(len(context) <= MAX_CONVERSATION_CONTEXT_CHARS,
+      "the context stays inside its limit", len(context))
+check("side conversation number 0 " not in context,
+      "the oldest side talk is dropped first", context[:500])
+check(any(line.startswith("- ") and "to " in line
+          for line in context.splitlines()),
+      "kept transcript lines stay whole", context[-300:])
 
 print("Conversation map: a marginal follow-up now clears the looser gate")
 

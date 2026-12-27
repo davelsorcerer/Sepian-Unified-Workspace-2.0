@@ -156,7 +156,7 @@ def _natural_key(name):
 
 
 POSE_SERVER_ENV = "HOMO_POSE_SERVER"
-DEFAULT_POSE_SERVER = "http://10.0.0.63:8077"
+DEFAULT_POSE_SERVER = "http://10.0.0.12:8077"
 POSE_NAMES = ("walk", "wave", "jump")
 
 

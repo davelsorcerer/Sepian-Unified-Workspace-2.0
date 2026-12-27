@@ -500,6 +500,7 @@ class AppApproval:
             "homo_coder":      "Sepian wants to open a file in HoMo Coder.",
             "homo_vision":     "Sepian wants to play media in HoMo Vision.",
             "homo_tunes":      "Sepian wants to play a song in HoMo Tunes.",
+            "homo_tunes_playlist": "Sepian wants to make a HoMo Tunes playlist.",
         }.get(kind, f"Sepian dev approval: {kind}")
 
         tk.Label(dlg, text=header_text, bg="#111111", fg="#ff6666",
@@ -542,6 +543,13 @@ class AppApproval:
                 meta_parts.append("30-second iTunes preview")
             if payload.get("rationale"):
                 meta_parts.append(f"reason: {payload['rationale']}")
+        elif kind == "homo_tunes_playlist":
+            playlist = payload.get("playlist") if isinstance(payload.get("playlist"), dict) else {}
+            tracks = playlist.get("tracks") if isinstance(playlist.get("tracks"), list) else []
+            meta_parts.append(f"playlist: {playlist.get('name') or '?'}")
+            meta_parts.append(f"songs: {len(tracks)}")
+            if payload.get("rationale"):
+                meta_parts.append(f"reason: {payload['rationale']}")
 
         if meta_parts:
             tk.Label(dlg, text="   |   ".join(meta_parts),
@@ -579,6 +587,19 @@ class AppApproval:
                 str(track.get("album") or ""),
                 "30-second iTunes preview" if track.get("preview") else "",
             ])))
+        elif kind == "homo_tunes_playlist":
+            playlist = payload.get("playlist") if isinstance(payload.get("playlist"), dict) else {}
+            tracks = playlist.get("tracks") if isinstance(playlist.get("tracks"), list) else []
+            lines = [f"Playlist: {playlist.get('name') or '(no name)'}", ""]
+            for index, item in enumerate(tracks, start=1):
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "(unknown track)")
+                artist = str(item.get("artist") or "")
+                suffix = " (30-second iTunes preview)" if item.get("preview") else ""
+                lines.append(f"{index}. {title}"
+                             + (f" — {artist}" if artist else "") + suffix)
+            txt.insert("1.0", "\n".join(lines))
         # Tag added/removed lines for color
         try:
             txt.tag_config("add", foreground="#88ff88")
@@ -699,6 +720,16 @@ class AppApproval:
             body.append(f"track: {track.get('title') or '?'} — {track.get('artist') or '?'}")
             if track.get("preview"):
                 body.append("preview: 30-second iTunes preview")
+            if payload.get("rationale"):
+                body.append(f"rationale: {payload['rationale']}")
+        elif kind == "homo_tunes_playlist":
+            playlist = payload.get("playlist") if isinstance(payload.get("playlist"), dict) else {}
+            tracks = playlist.get("tracks") if isinstance(playlist.get("tracks"), list) else []
+            body.append(f"playlist: {playlist.get('name') or '?'} ({len(tracks)} songs)")
+            for index, item in enumerate(tracks, start=1):
+                if not isinstance(item, dict):
+                    continue
+                body.append(f"{index}. {item.get('title') or '?'} — {item.get('artist') or '?'}")
             if payload.get("rationale"):
                 body.append(f"rationale: {payload['rationale']}")
         body.append(f"Type '/approve {edit_id}' or '/reject {edit_id}' in chat.")

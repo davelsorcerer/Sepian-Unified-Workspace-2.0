@@ -411,6 +411,127 @@ with tempfile.TemporaryDirectory() as tmp:
           and "unavailable" in str(unavailable.get("error", "")).lower(),
           str(unavailable.get("error", "")))
 
+print("--- hosted instruction edit ---")
+with tempfile.TemporaryDirectory() as tmp:
+    p = ImageGenerationPlugin()
+    p.base_dir = tmp
+    fake_local = FakeLocalBackend()
+    p.local_backend = fake_local
+    p.set_config({
+        "output_dir": "generated_images",
+        "api_key_env": "TEST_EDIT_TOKEN",
+        "hosted_edit_key_file": os.path.join(tmp, "missing_key"),
+        "hosted_edit_url": "https://gen.pollinations.ai/v1/images/edits",
+        "hosted_edit_model": "google/gemini-nano-banana-3",
+    })
+    calls = []
+
+    class EditResponse:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"data": [{"b64_json": b64_image((48, 64))}]}
+
+    class EditRequests:
+        def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return EditResponse()
+
+    old_requests = mod.requests
+    mod.requests = EditRequests()
+    old_token = os.environ.get("TEST_EDIT_TOKEN")
+    os.environ["TEST_EDIT_TOKEN"] = "edit-secret"
+    try:
+        result = p.execute("local_edit", {
+            "prompt": "make his eyes blue",
+            "image_b64": b64_image(),
+            "seed": 5,
+        })
+    finally:
+        mod.requests = old_requests
+        if old_token is None:
+            os.environ.pop("TEST_EDIT_TOKEN", None)
+        else:
+            os.environ["TEST_EDIT_TOKEN"] = old_token
+
+    check("hosted edit succeeds", result.get("ok") is True,
+          str(result.get("error", "")))
+    check("hosted edit is marked edited", result.get("edited") is True)
+    check("hosted edit reports the Pollinations edit provider",
+          result.get("provider") == "pollinations-edit",
+          str(result.get("provider")))
+    check("hosted edit uses the configured model",
+          result.get("model") == "google/gemini-nano-banana-3",
+          str(result.get("model")))
+    check("hosted edit did not run the local backend",
+          len(fake_local.edit_calls) == 0)
+    check("hosted edit saved a file",
+          os.path.isfile(result.get("image_path", "")))
+    check("hosted edit reports the returned size",
+          (result.get("width"), result.get("height")) == (48, 64),
+          str((result.get("width"), result.get("height"))))
+    check("hosted edit posts to the edits endpoint",
+          bool(calls) and calls[0][0]
+          == "https://gen.pollinations.ai/v1/images/edits",
+          str(calls[0][0] if calls else "no call"))
+    fields = calls[0][1].get("data", {}) if calls else {}
+    files = calls[0][1].get("files", {}) if calls else {}
+    instruction = str(fields.get("prompt", ""))
+    check("hosted edit sends the instruction",
+          "make his eyes blue" in instruction, instruction[:120])
+    check("hosted edit tells the model to keep the person",
+          "keep the same person" in instruction.lower())
+    check("hosted edit sends the model and the source upload",
+          fields.get("model") == "google/gemini-nano-banana-3"
+          and "image" in files,
+          str((fields.get("model"), list(files))))
+    check("hosted edit sends the bearer token",
+          bool(calls) and calls[0][1].get("headers", {}).get(
+              "Authorization") == "Bearer edit-secret")
+    check("hosted edit is attached and labelled as edited",
+          result.get("show_to_model") is True
+          and result.get("image_kind") == "edited_image")
+
+    class BrokenResponse:
+        status_code = 402
+        text = "payment required"
+
+        def json(self):
+            return {}
+
+    class BrokenRequests:
+        def post(self, url, **kwargs):
+            return BrokenResponse()
+
+    old_requests = mod.requests
+    mod.requests = BrokenRequests()
+    os.environ["TEST_EDIT_TOKEN"] = "edit-secret"
+    try:
+        fallback = p.execute("local_edit", {
+            "prompt": "make his eyes blue",
+            "image_b64": b64_image(),
+            "seed": 5,
+        })
+    finally:
+        mod.requests = old_requests
+        if old_token is None:
+            os.environ.pop("TEST_EDIT_TOKEN", None)
+        else:
+            os.environ["TEST_EDIT_TOKEN"] = old_token
+
+    check("hosted edit failure falls back to the local editor",
+          fallback.get("ok") is True
+          and fallback.get("provider") != "pollinations-edit",
+          str(fallback.get("error", "")))
+    check("fallback runs the local backend",
+          len(fake_local.edit_calls) == 1)
+    check("fallback preserves the hosted error",
+          "402" in str(fallback.get("hosted_error", "")),
+          str(fallback.get("hosted_error")))
+    check("fallback says the hosted editor failed",
+          "hosted" in str(fallback.get("note", "")).lower())
+
 print("--- output stays inside the workspace ---")
 with tempfile.TemporaryDirectory() as tmp:
     p = ImageGenerationPlugin()

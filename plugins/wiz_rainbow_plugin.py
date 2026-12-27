@@ -426,6 +426,22 @@ class WizRainbowPlugin(SepianPlugin if SepianPlugin is not object else object):
         targets = devices if devices is not None else self._targets
         if not targets or self._dry_run:
             return
+        # A house-helper Wiz facade carries send_packets(); local bulbs keep
+        # using the direct UDP socket below.
+        transport = getattr(self._wiz, "send_packets", None)
+        if callable(transport):
+            packets = []
+            for device in targets:
+                packets.append((device["ip"], json.dumps({
+                    "method": "setPilot",
+                    "params": {"state": True, "r": rgb[0], "g": rgb[1],
+                               "b": rgb[2], "dimming": self._brightness},
+                }).encode("utf-8")))
+            try:
+                transport(packets)
+            except Exception as exc:
+                self._last_error = f"send to helper: {exc}"
+            return
         owns_socket = sock is None
         if sock is None:
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

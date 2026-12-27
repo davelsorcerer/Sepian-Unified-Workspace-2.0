@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#07070c">
   <title>HoMo Tunes</title>
   <link rel="icon" type="image/svg+xml" href="/static/tunes-mark.svg">
-  <link rel="stylesheet" href="/static/tunes.css?v=1">
+  <link rel="stylesheet" href="/static/tunes.css?v=2">
 </head>
 <body>
 <a class="skip-link" href="#player">Skip to the player</a>
@@ -67,6 +67,31 @@
         <p id="player-note" class="player-note">YouTube gives full playback. If YouTube is unavailable, iTunes previews keep the music going.</p>
       </div>
 
+      <div class="queue-card playlist-card">
+        <div class="queue-head">
+          <h2>Playlists</h2>
+          <button type="button" class="mini-btn" id="playlist-new">New playlist</button>
+        </div>
+        <form id="playlist-form" class="playlist-form" hidden>
+          <label class="sr-only" for="playlist-name">Playlist name</label>
+          <input id="playlist-name" type="text" maxlength="60" autocomplete="off" placeholder="Playlist name">
+          <button type="submit" class="mini-btn accent">Create</button>
+        </form>
+        <div id="playlists" class="playlist-list" role="list" aria-label="Playlists"></div>
+        <p id="playlists-empty" class="empty-results">No playlists yet. Tap New playlist, then add songs from the search results.</p>
+        <div id="playlist-detail" class="playlist-detail" hidden>
+          <div class="playlist-detail-head">
+            <strong id="playlist-detail-name"></strong>
+            <span class="playlist-detail-actions">
+              <button type="button" class="mini-btn accent" id="playlist-play-all">Play all</button>
+              <button type="button" class="mini-btn" id="playlist-detail-close">Close</button>
+            </span>
+          </div>
+          <div id="playlist-tracks" class="playlist-tracks" role="list" aria-label="Playlist songs"></div>
+          <p id="playlist-tracks-empty" class="empty-results">This playlist is empty. Add songs from the search results.</p>
+        </div>
+      </div>
+
       <div class="queue-card">
         <div class="queue-head">
           <h2>Recently found</h2>
@@ -83,10 +108,12 @@
     </main>
   </div>
 
+  <div id="playlist-picker" class="playlist-picker" role="menu" aria-label="Add to playlist" hidden></div>
   <div id="toasts" class="toasts" role="alert" aria-live="assertive" aria-atomic="false"></div>
 </div>
 
-<script src="/static/launchbar.js?v=4" data-fit="viewport"></script>
-<script src="/static/tunes.js?v=2"></script>
+<script src="/static/launchbar.js?v=8" data-fit="viewport"></script>
+<script src="/static/tunes-playlists.js?v=1"></script>
+<script src="/static/tunes.js?v=4"></script>
 </body>
 </html>

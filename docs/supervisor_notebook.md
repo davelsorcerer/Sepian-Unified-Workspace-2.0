@@ -26,7 +26,7 @@ precedence over a whisper.
 ### Expression and body language
 
 - Adam can show moods and expressions, including `wave`, `bow`, `wink`,
-  `shocked`, `shakehead`, `shrug`, `slap`, `laugh`, `turn`, and the
+  `shocked`, `shakehead`, `nod`, `shrug`, `slap`, `laugh`, `turn`, and the
   `point_left`, `point_center`, and `point_right` poses.
 - He can use folder animations such as the wave, bow, shake-head, slap, and
   laugh combos. The laugh has its own Sepian edge-TTS clip.

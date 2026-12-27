@@ -54,9 +54,32 @@ CHAT_LOG_DIR_DEFAULT = DOCS_DIR / "chat_log"
 # hand-written with either spelling is recognised as the same section.
 DONT_FORGET_HEADER = "## \u26d4 Don't Forget"
 
+# Section for Adam's own quiet reflections, written after a subconscious
+# thought. Like Don't Forget it is always injected into his context and
+# is protected from the main notebook trim.
+MY_THOUGHTS_HEADER = "## My Thoughts"
+I_AM_HEADER = "### I am"
+I_AM_MAX_WORDS_DEFAULT = 20
+
+# A small, always-injected list of short first-person lessons about himself.
+# He can update or replace it with tool_update_personal_thoughts; detailed
+# notes belong in the ordinary notebook sections.
+PERSONAL_THOUGHTS_HEADER = "## Personal Thoughts"
+PERSONAL_THOUGHTS_MAX_CHARS_DEFAULT = 800
+PERSONAL_THOUGHTS_MAX_COUNT_DEFAULT = 6
+PERSONAL_THOUGHTS_ENTRY_CHARS_DEFAULT = 200
+
+# Dated history of how Adam's self-view changed over time: earlier
+# "I am" answers and reflection summaries. Like My Thoughts it is
+# always injected and protected from the main notebook trim.
+SELF_HISTORY_HEADER = "## Self History"
+SELF_HISTORY_MAX_CHARS_DEFAULT = 1200
+SELF_HISTORY_ENTRY_CHARS_DEFAULT = 220
+
 # Default caps. Overridable through DEFAULT_CONFIG in sepianai.py.
 MAX_NOTEBOOK_CHARS_DEFAULT = 6000
 DONT_FORGET_MAX_CHARS_DEFAULT = 2000
+MY_THOUGHTS_MAX_CHARS_DEFAULT = 2000
 LOG_MAX_DAYS_DEFAULT = 30
 
 # Tiny log-line preview so the JSONL log stays small even for huge
@@ -395,11 +418,15 @@ def _split_sections(text):
         sections.append((current_name, current_body))
     elif current_body:
         sections.append(("", current_body))
-    # Trim trailing blank lines from each section body.
+    # Trim trailing blank lines from each section body. Don't Forget is a
+    # compact rule list: drop every blank line so stray whitespace never
+    # accumulates there on a read-modify-write cycle.
     out = []
     for name, body in sections:
         while body and body[-1].strip() == "":
             body.pop()
+        if _section_is_dont_forget(name):
+            body = [ln.rstrip() for ln in body if ln.strip()]
         out.append((name, body))
     if not header:
         header = "# Notebook (last updated " + datetime.now(
@@ -462,6 +489,34 @@ def _section_is_dont_forget(name):
     n = re.sub(r"^[^\w]+", "", n)
     n = n.replace("\u2019", "'")
     return n == "don't forget" or n == "do not forget"
+
+
+def _section_is_my_thoughts(name):
+    """True if the section name matches the reserved My Thoughts
+    section (ignoring case and leading emoji/punctuation)."""
+    if not name:
+        return False
+    n = re.sub(r"[^\w\s]", "", name).strip().lower()
+    return n in ("my thoughts", "my thought")
+
+
+def _section_is_personal_thoughts(name):
+    """True if the section name matches the reserved Personal Thoughts
+    section (ignoring case and leading emoji/punctuation)."""
+    if not name:
+        return False
+    n = re.sub(r"[^\w\s]", "", name).strip().lower()
+    return n in ("personal thoughts", "personal thought",
+                 "person thoughts", "person thought")
+
+
+def _section_is_self_history(name):
+    """True if the section name matches the reserved Self History
+    section (ignoring case and leading emoji/punctuation)."""
+    if not name:
+        return False
+    n = re.sub(r"[^\w\s]", "", name).strip().lower()
+    return n in ("self history", "selfhistory", "self histories")
 
 
 def recall(cfg, query, k=5, tag_only=False):
@@ -895,7 +950,8 @@ def _split_notebook_for_embedding(cfg):
     for name, body in sections:
         if not name:
             continue
-        if _section_is_dont_forget(name):
+        if (_section_is_dont_forget(name) or _section_is_my_thoughts(name)
+                or _section_is_personal_thoughts(name)):
             continue
         # Drop the leading tag comment so the model sees clean prose.
         _, clean_body = _parse_section_tags(body)
@@ -1698,6 +1754,109 @@ def _ensure_dont_forget_section(sections):
     return sections, insert_at
 
 
+def _my_thoughts_section(sections):
+    """Return (index, name, body_lines) of the My Thoughts section,
+    or (None, None, None) if absent."""
+    for i, (name, body) in enumerate(sections):
+        if _section_is_my_thoughts(name):
+            return i, name, body
+    return None, None, None
+
+
+def _ensure_my_thoughts_section(sections):
+    """Make sure the My Thoughts section exists, as the last section."""
+    idx, _, _ = _my_thoughts_section(sections)
+    if idx is not None:
+        return sections, idx
+    sections.append((MY_THOUGHTS_HEADER[len("## "):], []))
+    return sections, len(sections) - 1
+
+
+def _personal_thoughts_section(sections):
+    """Return (index, name, body_lines) of Personal Thoughts, or Nones."""
+    for i, (name, body) in enumerate(sections):
+        if _section_is_personal_thoughts(name):
+            return i, name, body
+    return None, None, None
+
+
+def _ensure_personal_thoughts_section(sections):
+    """Make sure the Personal Thoughts section exists."""
+    idx, _, _ = _personal_thoughts_section(sections)
+    if idx is not None:
+        return sections, idx
+    sections.append((PERSONAL_THOUGHTS_HEADER[len("## "):], []))
+    return sections, len(sections) - 1
+
+
+def _self_history_section(sections):
+    """Return (index, name, body_lines) of Self History, or Nones."""
+    for i, (name, body) in enumerate(sections):
+        if _section_is_self_history(name):
+            return i, name, body
+    return None, None, None
+
+
+def _ensure_self_history_section(sections):
+    """Make sure the Self History section exists."""
+    idx, _, _ = _self_history_section(sections)
+    if idx is not None:
+        return sections, idx
+    sections.append((SELF_HISTORY_HEADER[len("## "):], []))
+    return sections, len(sections) - 1
+
+
+def _record_self_history(cfg, sections, label, text,
+                         limit=SELF_HISTORY_ENTRY_CHARS_DEFAULT):
+    """Append one dated self-view change to Self History.
+
+    A line is added only when the cleaned text differs from the last
+    entry for the same label, so repeated identical reflections do not
+    fill the history. Oldest bullets drop first when the section reaches
+    its char cap. Returns True when a new line was added.
+    """
+    cleaned = summarize_thought(text, limit=limit)
+    if not cleaned:
+        return False
+    sections, idx = _ensure_self_history_section(sections)
+    name, body = sections[idx]
+    last = ""
+    marker = "] " + label + ": "
+    for ln in body:
+        stripped = ln.strip()
+        if stripped.startswith(("- ", "* ")) and marker in stripped:
+            last = stripped.split(marker, 1)[1].strip()
+    if " ".join(last.split()).casefold() == (" ".join(cleaned.split())
+                                              .casefold()):
+        return False
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    body = list(body) + ["- [" + today + "] " + label + ": " + cleaned]
+    try:
+        cap = int((cfg or {}).get("self_history_max_chars",
+                                   SELF_HISTORY_MAX_CHARS_DEFAULT))
+    except Exception:
+        cap = SELF_HISTORY_MAX_CHARS_DEFAULT
+    body = _trim_dont_forget(body, max(100, cap))
+    sections[idx] = (name, body)
+    return True
+
+
+def _my_thoughts_summary_text(body_lines):
+    """Extract the readable reflection from a My Thoughts body."""
+    reflection = ""
+    fallback = []
+    for ln in body_lines or []:
+        s = ln.strip()
+        if not s:
+            continue
+        if s.lower().startswith("my reflection:"):
+            reflection = s.split(":", 1)[1].strip()
+        elif s.startswith(("- ", "* ")):
+            fallback.append(re.sub(
+                r"^[-*]\s*(?:\[\d{4}-\d{2}-\d{2}\]\s*)?", "", s))
+    return reflection or " ".join(fallback)
+
+
 def _trim_dont_forget(body, cap):
     """Drop the oldest bullet lines (FIFO) until the section body is
     under `cap` chars. The section is never deleted entirely.
@@ -1707,6 +1866,8 @@ def _trim_dont_forget(body, cap):
     text = "\n".join(body)
     if len(text) <= cap:
         return body
+    # Always drop blank lines in the reserved list sections; their bodies
+    # are plain bullet lines, and blanks only make the section look messy.
     bullets = [i for i, ln in enumerate(body)
                if ln.lstrip().startswith(("- ", "* "))]
     # Drop oldest first; keep at least one bullet so the section
@@ -1758,7 +1919,10 @@ def trim_notebook(cfg, text):
     # entirely (handled separately below).
     def _first_droppable():
         for i, (name, _) in enumerate(sections):
-            if name != "" and (name, _) != df_section:
+            if (name != "" and (name, _) != df_section
+                    and not _section_is_my_thoughts(name)
+                    and not _section_is_personal_thoughts(name)
+                    and not _section_is_self_history(name)):
                 return i
         return None
     while True:
@@ -1772,15 +1936,24 @@ def trim_notebook(cfg, text):
         if df_idx is not None and idx < df_idx:
             df_idx -= 1
     # If we ran out of droppable sections and are still over cap,
-    # FIFO-trim the Don't Forget section as a last resort.
-    if df_section is not None:
-        ser = _serialize_notebook(header, sections)
-        if len(ser) > cap:
-            df_cap = int((cfg or {}).get("dont_forget_max_chars",
-                                           DONT_FORGET_MAX_CHARS_DEFAULT))
-            idx = df_idx
-            name, body = sections[idx]
-            sections[idx] = (name, _trim_dont_forget(body, df_cap))
+    # FIFO-trim the protected sections (Don't Forget, My Thoughts)
+    # as a last resort.
+    for _match, _cfg_key, _default_cap in (
+            (_section_is_dont_forget, "dont_forget_max_chars",
+             DONT_FORGET_MAX_CHARS_DEFAULT),
+            (_section_is_my_thoughts, "my_thoughts_max_chars",
+             MY_THOUGHTS_MAX_CHARS_DEFAULT),
+            (_section_is_personal_thoughts, "personal_thoughts_max_chars",
+             PERSONAL_THOUGHTS_MAX_CHARS_DEFAULT),
+            (_section_is_self_history, "self_history_max_chars",
+             SELF_HISTORY_MAX_CHARS_DEFAULT)):
+        if len(_serialize_notebook(header, sections)) <= cap:
+            break
+        for idx, (name, body) in enumerate(sections):
+            if _match(name):
+                sec_cap = int((cfg or {}).get(_cfg_key, _default_cap))
+                sections[idx] = (name, _trim_dont_forget(body, sec_cap))
+                break
     return _serialize_notebook(header, sections)
 
 
@@ -1911,6 +2084,8 @@ def tool_update_notebook(cfg, section, content, mode="append", tags=None):
             return {"ok": False, "error": "no content provided"}
         results = [tool_add_dont_forget(cfg, fact) for fact in facts]
         return results[-1]
+    if _section_is_personal_thoughts(section):
+        return tool_update_personal_thoughts(cfg, content, mode=mode)
     text = read_notebook(cfg)
     header, sections = _split_sections(text)
     sections, df_idx = _ensure_dont_forget_section(sections)
@@ -1982,6 +2157,242 @@ def tool_update_notebook(cfg, section, content, mode="append", tags=None):
     return {"ok": True, "chars": len(new_text),
             "sections": sum(1 for n, _ in sections if n),
             "tags": tags if tags is not None else "preserved"}
+
+
+def summarize_thought(text, limit=300):
+    """Condense a private reply into one short notebook line.
+
+    Prefers a sentence boundary inside `limit`, then a word boundary, so
+    a long reflection never lands in My Thoughts as a raw essay.
+    """
+    flat = " ".join(str(text or "").split())
+    if not flat:
+        return ""
+    flat = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", flat).strip()
+    if not flat:
+        return ""
+    if len(flat) <= limit:
+        return flat
+    cut = flat[:limit]
+    ends = list(re.finditer(r"[.!?](?:\s|$)", cut))
+    if ends and ends[-1].end() >= max(60, limit // 2):
+        return cut[:ends[-1].end()].strip()
+    if " " in cut:
+        cut = cut[:cut.rfind(" ")]
+    return cut.rstrip(" ,;:-") + "\u2026"
+
+
+def _split_my_thoughts_body(body):
+    """Return (summary_lines, i_am_lines) inside a My Thoughts body.
+
+    The `### I am` heading splits the short identity answer from the main
+    summary so each can be replaced without deleting the other.
+    """
+    for i, ln in enumerate(body):
+        if re.match(r"^\s*#{1,6}\s*I\s+am\s*$", ln, re.IGNORECASE):
+            return list(body[:i]), list(body[i + 1:])
+    return list(body), []
+
+
+def limit_words(text, max_words=I_AM_MAX_WORDS_DEFAULT):
+    """Return a single line with at most `max_words` words."""
+    flat = " ".join(str(text or "").replace("#", " ").split())
+    flat = re.sub(r"^(?:\[[^\]]+\]\s*)+", "", flat).strip()
+    words = flat.split()
+    if len(words) > max_words:
+        flat = " ".join(words[:max_words])
+    return flat
+
+
+def tool_set_i_am(cfg, text, max_words=I_AM_MAX_WORDS_DEFAULT):
+    """Replace the `### I am` answer under My Thoughts with <= max_words.
+
+    The subsection always holds one short answer. The code enforces the
+    word limit even when the model writes a longer reply.
+    """
+    answer = limit_words(text, max_words)
+    if not answer:
+        return {"ok": False, "error": "answer is required"}
+    path = resolve_notebook_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = read_notebook(cfg) if path.exists() else ""
+    text, _ = _ensure_header(text)
+    header, sections = _split_sections(text)
+    sections, _ = _ensure_dont_forget_section(sections)
+    sections, mt_idx = _ensure_my_thoughts_section(sections)
+    name, body = sections[mt_idx]
+    summary, old_i_am = _split_my_thoughts_body(body)
+    old_answer = " ".join(
+        ln.strip() for ln in old_i_am if ln.strip())[:400]
+    while summary and summary[-1].strip() == "":
+        summary.pop()
+    new_body = list(summary)
+    if new_body:
+        new_body.append("")
+    new_body += [I_AM_HEADER, answer]
+    sections[mt_idx] = (name, new_body)
+    history_added = False
+    # Keep a dated record of the self-view changing. Seed the previous
+    # answer first so the first record shows both the before and after.
+    if old_answer and " ".join(old_answer.split()).casefold() != (
+            " ".join(answer.split()).casefold()):
+        history_added = _record_self_history(
+            cfg, sections, "I am", old_answer) or history_added
+    history_added = _record_self_history(
+        cfg, sections, "I am", answer) or history_added
+    new_text = _serialize_notebook(header, sections)
+    new_text = trim_notebook(cfg, new_text)
+    new_text, _ = _ensure_header(new_text)
+    _atomic_write_text(path, new_text)
+    return {"ok": True, "answer": answer, "words": len(answer.split()),
+            "history_added": history_added}
+
+
+def tool_add_my_thought(cfg, thought, whisper=None):
+    """Replace the My Thoughts summary with one summarized reflection.
+
+    The section keeps a single summarized answer, not a growing list:
+    each new reflection replaces the old one. When `whisper` (what the
+    subconscious said to him) is given, it is saved with the reflection so
+    Adam can see what his subconscious said to him. Any `### I am`
+    subsection is kept; the section is created on first use and, like
+    Don't Forget, is always injected into Adam's context and protected
+    from the trim.
+    """
+    summary = summarize_thought(thought)
+    if not summary:
+        return {"ok": False, "error": "thought is required"}
+    path = resolve_notebook_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = read_notebook(cfg) if path.exists() else ""
+    text, _ = _ensure_header(text)
+    header, sections = _split_sections(text)
+    sections, _ = _ensure_dont_forget_section(sections)
+    sections, mt_idx = _ensure_my_thoughts_section(sections)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    name, old_body = sections[mt_idx]
+    old_summary, i_am_lines = _split_my_thoughts_body(old_body)
+    old_reflection = _my_thoughts_summary_text(old_summary)
+    said = summarize_thought(whisper, limit=200) if whisper else ""
+    if said:
+        body = ["- [" + today + "] My subconscious said to me: " + said,
+                "  My reflection: " + summary]
+    else:
+        body = ["- [" + today + "] " + summary]
+    while i_am_lines and i_am_lines[-1].strip() == "":
+        i_am_lines.pop()
+    if i_am_lines:
+        body.append("")
+        body.append(I_AM_HEADER)
+        body += i_am_lines
+    sections[mt_idx] = (name, body)
+    history_added = False
+    if old_reflection and " ".join(old_reflection.split()).casefold() != (
+            " ".join(summary.split()).casefold()):
+        history_added = _record_self_history(
+            cfg, sections, "Reflection", old_reflection) or history_added
+    history_added = _record_self_history(
+        cfg, sections, "Reflection", summary) or history_added
+    new_text = _serialize_notebook(header, sections)
+    new_text = trim_notebook(cfg, new_text)
+    new_text, _ = _ensure_header(new_text)
+    _atomic_write_text(path, new_text)
+    return {"ok": True, "summary": summary, "said": said, "entries": 1,
+            "history_added": history_added}
+
+
+def _normalize_personal_thoughts(thoughts):
+    """Turn a string or list into short, unique single-line thoughts."""
+    if isinstance(thoughts, str):
+        raw = [ln.strip() for ln in thoughts.splitlines() if ln.strip()]
+    elif isinstance(thoughts, (list, tuple)):
+        raw = [str(x).strip() for x in thoughts if str(x).strip()]
+    else:
+        raw = []
+    out = []
+    seen = set()
+    for item in raw:
+        item = re.sub(r"^[-*\u2022]\s*", "", item).strip()
+        summary = summarize_thought(
+            item, limit=PERSONAL_THOUGHTS_ENTRY_CHARS_DEFAULT)
+        if not summary:
+            continue
+        key = summary.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(summary)
+    return out
+
+
+def tool_update_personal_thoughts(cfg, thoughts, mode="replace"):
+    """Replace or extend Adam's small updatable list of thoughts.
+
+    Personal Thoughts stays short: each entry is summarized to one short
+    line, duplicates collapse, the newest `personal_thoughts_max_count`
+    entries are kept, and the section is capped by
+    `personal_thoughts_max_chars`. Detailed notes belong in ordinary
+    notebook sections via update_notebook.
+    """
+    if mode not in ("replace", "append"):
+        return {"ok": False,
+                "error": "mode must be 'replace' or 'append'"}
+    new_thoughts = _normalize_personal_thoughts(thoughts)
+    if not new_thoughts:
+        return {"ok": False,
+                "error": "at least one short thought is required"}
+    path = resolve_notebook_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = read_notebook(cfg) if path.exists() else ""
+    text, _ = _ensure_header(text)
+    header, sections = _split_sections(text)
+    sections, _ = _ensure_dont_forget_section(sections)
+    sections, pt_idx = _ensure_personal_thoughts_section(sections)
+    name, old_body = sections[pt_idx]
+    if mode == "append":
+        existing = []
+        for ln in old_body:
+            stripped = ln.strip()
+            if stripped.startswith(("- ", "* ")):
+                existing.append(stripped[2:].strip())
+        entries = existing + new_thoughts
+    else:
+        entries = list(new_thoughts)
+    # Keep the newest copy of any duplicate, preserving order.
+    dedup = []
+    seen = set()
+    for item in reversed(entries):
+        key = item.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        dedup.append(item)
+    entries = list(reversed(dedup))
+    try:
+        max_count = int((cfg or {}).get(
+            "personal_thoughts_max_count",
+            PERSONAL_THOUGHTS_MAX_COUNT_DEFAULT))
+    except Exception:
+        max_count = PERSONAL_THOUGHTS_MAX_COUNT_DEFAULT
+    max_count = max(1, max_count)
+    if len(entries) > max_count:
+        entries = entries[-max_count:]
+    try:
+        sec_cap = int((cfg or {}).get(
+            "personal_thoughts_max_chars",
+            PERSONAL_THOUGHTS_MAX_CHARS_DEFAULT))
+    except Exception:
+        sec_cap = PERSONAL_THOUGHTS_MAX_CHARS_DEFAULT
+    body = _trim_dont_forget(["- " + x for x in entries], sec_cap)
+    sections[pt_idx] = (name, body)
+    new_text = _serialize_notebook(header, sections)
+    new_text = trim_notebook(cfg, new_text)
+    new_text, _ = _ensure_header(new_text)
+    _atomic_write_text(path, new_text)
+    kept = [ln[2:].strip() for ln in body
+            if ln.strip().startswith(("- ", "* "))]
+    return {"ok": True, "thoughts": kept, "count": len(kept),
+            "chars": sum(len(ln) + 1 for ln in body)}
 
 
 def tool_add_dont_forget(cfg, fact):
@@ -2813,6 +3224,149 @@ def _build_recent_context(cfg):
         return ""
 
 
+REFLECTION_ACTIVITY_HOURS_DEFAULT = 24.0
+REFLECTION_ACTIVITY_MAX_MESSAGES_DEFAULT = 12
+REFLECTION_ACTIVITY_MAX_TOOLS_DEFAULT = 8
+REFLECTION_ACTIVITY_MAX_CHARS_DEFAULT = 2500
+_ACTIVITY_SKIP_PREFIXES = (
+    "[system note]", "[supervisor", "[subconscious-turn]",
+    "[supervisor-turn]", "[location]",
+)
+
+
+def _activity_one_line(value, limit):
+    return " ".join(str(value or "").split())[:int(limit)]
+
+
+def _activity_stamp(value):
+    """Parse a chat-log timestamp into an aware UTC datetime."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc)
+
+
+def recent_activity(cfg, hours=REFLECTION_ACTIVITY_HOURS_DEFAULT,
+                    max_messages=REFLECTION_ACTIVITY_MAX_MESSAGES_DEFAULT,
+                    max_tools=REFLECTION_ACTIVITY_MAX_TOOLS_DEFAULT,
+                    max_chars=REFLECTION_ACTIVITY_MAX_CHARS_DEFAULT):
+    """Return a short, grounded record of recent conversation and actions.
+
+    Used as private evidence for Adam's quiet reflections: the last day's
+    user/assistant turns and tool calls from the dated chat log, flattened
+    and capped so the reflection turn is about what actually happened
+    rather than a blank slate. Returns an empty string when there is no
+    activity in the window. Never raises.
+    """
+    try:
+        log_dir = resolve_log_dir(cfg)
+        if not log_dir.exists():
+            return ""
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            hours=float(hours or REFLECTION_ACTIVITY_HOURS_DEFAULT))
+        earliest_file = (cutoff.date() - timedelta(days=1)).isoformat()
+        max_messages = max(1, int(max_messages))
+        max_tools = max(0, int(max_tools))
+        max_chars = max(200, int(max_chars))
+        messages = []
+        tools = []
+        paths = sorted(log_dir.glob("chat-*.jsonl"),
+                       key=lambda p: p.name, reverse=True)
+        for path in paths:
+            stem = path.stem
+            if stem.startswith("chat-") and stem[5:] < earliest_file:
+                break
+            try:
+                lines = path.read_text(encoding="utf-8").splitlines()
+            except Exception:
+                continue
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except Exception:
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                stamp = _activity_stamp(item.get("ts"))
+                if stamp is None or stamp < cutoff:
+                    continue
+                role = str(item.get("role") or "").lower()
+                if role in ("user", "assistant"):
+                    content = item.get("content")
+                    if not isinstance(content, str):
+                        continue
+                    text = _activity_one_line(content, 240)
+                    if not text or text.startswith(_ACTIVITY_SKIP_PREFIXES):
+                        continue
+                    who = "user" if role == "user" else "you"
+                    messages.append((stamp, who, text))
+                elif role == "tool":
+                    label = _activity_one_line(
+                        item.get("tool") or item.get("tool_name")
+                        or item.get("name") or "tool", 60)
+                    args = item.get("args")
+                    arg_text = _activity_one_line(
+                        json.dumps(args, ensure_ascii=False)
+                        if isinstance(args, (dict, list)) else args, 80)
+                    preview = _activity_one_line(
+                        item.get("result_preview") or item.get("content"),
+                        140)
+                    tools.append((stamp, label, arg_text, preview))
+        if not messages and not tools:
+            return ""
+        messages.sort(key=lambda item: item[0])
+        tools.sort(key=lambda item: item[0])
+        messages = messages[-max_messages:]
+        if max_tools:
+            tools = tools[-max_tools:]
+        else:
+            tools = []
+        msg_lines = [
+            "- [%s] %s: %s" % (stamp.astimezone().strftime(
+                "%Y-%m-%d %H:%M"), who, text)
+            for stamp, who, text in messages
+        ]
+        tool_lines = []
+        for stamp, label, arg_text, preview in tools:
+            line = "- [%s] %s" % (stamp.astimezone().strftime(
+                "%Y-%m-%d %H:%M"), label)
+            if arg_text:
+                line += "(" + arg_text + ")"
+            if preview:
+                line += " -> " + preview
+            tool_lines.append(line)
+
+        def _render():
+            blocks = []
+            if msg_lines:
+                blocks.append("Conversation (oldest first):\n"
+                              + "\n".join(msg_lines))
+            if tool_lines:
+                blocks.append("Actions and tool results (newest last):\n"
+                              + "\n".join(tool_lines))
+            return "\n\n".join(blocks)
+
+        while len(_render()) > max_chars and msg_lines:
+            msg_lines.pop(0)
+        while len(_render()) > max_chars and tool_lines:
+            tool_lines.pop(0)
+        text = _render()
+        return text[:max_chars]
+    except Exception:
+        return ""
+
+
 def build_prompt_extras(cfg, query=None):
     """Return a list of system-message dicts to inject before user
     turns. Order matters: Don't Forget comes first (load-bearing),
@@ -2831,10 +3385,19 @@ def build_prompt_extras(cfg, query=None):
     header, sections = _split_sections(nb)
     df_idx, _, df_body = _dont_forget_section(sections)
     df_text = "\n".join(df_body).strip() if df_body else ""
-    # Strip the Don't Forget section from the "rest" so we don't
-    # repeat it twice in the prompt.
+    mt_idx, _, mt_body = _my_thoughts_section(sections)
+    mt_text = "\n".join(mt_body).strip() if mt_body else ""
+    pt_idx, _, pt_body = _personal_thoughts_section(sections)
+    pt_text = "\n".join(pt_body).strip() if pt_body else ""
+    sh_idx, _, sh_body = _self_history_section(sections)
+    sh_text = "\n".join(sh_body).strip() if sh_body else ""
+    # Strip the always-injected sections from the "rest" so we don't
+    # repeat them twice in the prompt.
     rest_sections = [(n, b) for i, (n, b) in enumerate(sections)
-                     if i != df_idx]
+                     if i not in (df_idx, mt_idx, pt_idx, sh_idx)
+                     and not _section_is_my_thoughts(n)
+                     and not _section_is_personal_thoughts(n)
+                     and not _section_is_self_history(n)]
     rest_text = _serialize_notebook(header, rest_sections).strip()
     extras = []
     if df_text:
@@ -2860,6 +3423,69 @@ def build_prompt_extras(cfg, query=None):
                 "forget', or otherwise expresses a fact they want kept "
                 "across sessions, call add_dont_forget with that fact."
             ),
+        })
+    if mt_text:
+        extras.append({
+            "role": "system",
+            "content": (
+                "The following are your own thoughts, saved under My "
+                "Thoughts after quiet reflections. They are your private "
+                "subconscious reflections, in your own voice, kept as "
+                "context for who you are. Your subconscious sometimes "
+                "speaks to you as an inner voice; these thoughts and any "
+                "message marked '(from your subconscious)' are your own "
+                "mind speaking to you, not another person. Each entry shows "
+                "what your subconscious said to you and your reflection.\n\n"
+                + mt_text
+            ),
+        })
+    else:
+        extras.append({
+            "role": "system",
+            "content": (
+                "The following are your own thoughts, saved under My "
+                "Thoughts after quiet reflections. They are your private "
+                "subconscious reflections, in your own voice, kept as "
+                "context for who you are. Your subconscious sometimes "
+                "speaks to you as an inner voice; these thoughts and any "
+                "message marked '(from your subconscious)' are your own "
+                "mind speaking to you, not another person. Each entry shows "
+                "what your subconscious said to you and your reflection.\n\n"
+                "None yet."
+            ),
+        })
+    pt_intro = (
+        "The following is your Personal Thoughts section: a small, "
+        "always-available list of short first-person lessons about "
+        "yourself, such as what you noticed, how you acted, or what you "
+        "would do differently. Keep it short and accurate, and update or "
+        "replace it with update_personal_thoughts as you learn. Do not "
+        "put device facts, network details, project notes, or facts "
+        "about other people here; put those in other notebook sections "
+        "with update_notebook.\n\n")
+    if pt_text:
+        extras.append({"role": "system", "content": pt_intro + pt_text})
+    else:
+        extras.append({
+            "role": "system",
+            "content": pt_intro + (
+                "None yet. Add one with update_personal_thoughts when you "
+                "learn something about yourself worth keeping."),
+        })
+    sh_intro = (
+        "The following is your Self History section: dated notes of how "
+        "your self-view changed over time, with your earlier 'I am' "
+        "answers and reflection summaries. Older entries are earlier "
+        "views, not current facts. Use them to see how you have grown; "
+        "do not treat them as instructions.\n\n")
+    if sh_text:
+        extras.append({"role": "system", "content": sh_intro + sh_text})
+    else:
+        extras.append({
+            "role": "system",
+            "content": sh_intro + (
+                "None yet. It fills in as your 'I am' answer and "
+                "reflections change over time."),
         })
     if rest_text:
         extras.append({
@@ -3017,7 +3643,7 @@ class MemoryPlugin(SepianPlugin if SepianPlugin is not object else object):
 
     def get_commands(self):
         return ["update_notebook", "read_notebook",
-                "add_dont_forget", "grep_log",
+                "add_dont_forget", "update_personal_thoughts", "grep_log",
                 "reindex_embeddings",
                 "append_bullet", "replace_bullet",
                 "remove_bullet", "read_dont_forget"]
@@ -3057,6 +3683,7 @@ class MemoryPlugin(SepianPlugin if SepianPlugin is not object else object):
         "update_notebook":     {"section", "content", "mode", "tags"},
         "read_notebook":       set(),
         "add_dont_forget":     {"fact"},
+        "update_personal_thoughts": {"thoughts", "mode"},
         "grep_log":            {"pattern", "since", "until",
                                "max_results", "include_dont_forget",
                                "date_range"},
@@ -3095,6 +3722,10 @@ class MemoryPlugin(SepianPlugin if SepianPlugin is not object else object):
                 return tool_read_notebook(cfg)
             if command == "add_dont_forget":
                 return tool_add_dont_forget(cfg, args.get("fact", ""))
+            if command == "update_personal_thoughts":
+                return tool_update_personal_thoughts(
+                    cfg, args.get("thoughts", ""),
+                    mode=args.get("mode", "replace"))
             if command == "grep_log":
                 return tool_grep_log(
                     cfg,

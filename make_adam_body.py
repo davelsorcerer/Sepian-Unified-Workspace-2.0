@@ -14,6 +14,9 @@ choices:
 
     base.png / base1.png / base2.png   resting bodies (arms out / down /
                                        crossed)
+    base_idle.png base1_idle.png       the same rest bodies with the arms
+    base2_idle.png                     moved a little, for the in-place
+                                       breathing cross-fade
     breathing.png                      arms-out plate (kept for later use)
     eyes_closed.png  eyes_left.png     eye overlays (whole head), portrait
     eyes_right.png   wink.png          canvas
@@ -63,7 +66,7 @@ MOUTH_Y = 196.0
 # face width, which is what these give.
 EYE_W = 14.0
 EYE_H = 6.4
-IRIS_R = 6.0
+IRIS_R = 6.5
 
 # One palette runs down the figure: indigo shoulders, azure chest,
 # violet waist, magenta hips, coral thighs, amber shins, gold feet.
@@ -129,7 +132,11 @@ STRIPE_WIDTH = 17.0
 BOARD = (12, 30, 40)
 COPPER = (226, 146, 78)
 TRACK = (118, 236, 238)
-CHIP = (18, 24, 38)
+CHIP = (34, 48, 80)
+# Light and dark gunmetals for the arm shells. The old limb was one flat
+# dark tube; plates in two tones give it edges the light can catch.
+ARM_PLATE = (64, 82, 118)
+ARM_DARK = (14, 20, 42)
 
 # The hat, the dress coat, the keychain and the staff are a kit he can put
 # on: near-black wool, a deep red ribbon and lining, dark walnut and brass.
@@ -593,17 +600,80 @@ def dot(target, cx, cy, r, color, blur=0.0):
     return img
 
 
+def wrap_shade(target, mask, frames, light=(-0.62, -0.78),
+               dark=0.88, bright=0.46, spec=0.55):
+    """Light a limb as a round solid, lane by lane along its length.
+
+    Each lane is a narrow strip that runs between two across-fractions of
+    the limb. Its brightness follows the angle between that strip's surface
+    normal and the key light, so the falloff wraps round the cylinder the
+    way it does on a real arm. A narrow specular ribbon sits where the
+    surface turns most towards the light.
+    """
+    lx, ly = light
+    ln = math.hypot(lx, ly) or 1.0
+    lx, ly = lx / ln, ly / ln
+    last = len(frames) - 1
+    ts = np.linspace(0.0, 1.0, 22)
+
+    def at(t, u):
+        index = min(last, max(0, int(round(t * last))))
+        x, y, radius, nx, ny, _tx, _ty = frames[index]
+        return (x + nx * radius * u, y + ny * radius * u)
+
+    face = sum(frames[min(last, max(0, int(round(t * last))))][3] * lx
+               + frames[min(last, max(0, int(round(t * last))))][4] * ly
+               for t in ts) / len(ts)
+    over = layer()
+    pen = ImageDraw.Draw(over)
+    bands = 24
+    for band in range(bands):
+        u0 = -1.0 + 2.0 * band / bands
+        u1 = -1.0 + 2.0 * (band + 1) / bands
+        um = 0.5 * (u0 + u1)
+        d = um * face
+        # The silhouette edge rolls away from the eye and loses light.
+        rim = (abs(um) ** 5) * 0.45
+        if d < 0.0:
+            alpha = int(min(0.80, (-d) ** 1.15 * dark + rim) * 255)
+            color = (6, 10, 28, alpha)
+        else:
+            alpha = int(min(0.55, d ** 1.5 * bright + rim * 0.45) * 255)
+            color = (226, 238, 255, alpha)
+        if alpha <= 2:
+            continue
+        strip = ([at(t, u0) for t in ts]
+                 + [at(t, u1) for t in reversed(ts)])
+        pen.polygon(scale_points(strip), fill=color)
+    if face > 0.10:
+        us = max(-0.80, min(0.80, face))
+        for half, alpha in ((0.17, int(120 * spec)),
+                            (0.05, int(190 * spec))):
+            strip = ([at(t, us - half) for t in ts]
+                     + [at(t, us + half) for t in reversed(ts)])
+            pen.polygon(scale_points(strip), fill=(255, 255, 255, alpha))
+    box = mask.getbbox()
+    if not box:
+        return
+    piece = over.crop(box).filter(ImageFilter.GaussianBlur(1.5))
+    piece.putalpha(ImageChops.multiply(piece.getchannel("A"),
+                                       mask.crop(box)))
+    target.alpha_composite(piece, (box[0], box[1]))
+
+
 # ---------------------------------------------------------------------------
 # skeleton
 # ---------------------------------------------------------------------------
 
 POSES = {
-    # Arms open, palms out: the resting plate the set has always used.
+    # Arms open, palms out: the resting plate the set has always used. The
+    # hands continue the forearm line; pointing the fingers inward folded
+    # each hand back across its own wrist and looked broken.
     "arms_out": [
         (-1, dict(sho=(398, 302), elb=(318, 480), wri=(246, 612),
-                  hand=(212, 652), fingers=(1.0, 0.6))),
+                  hand=(224, 652), fingers=(-0.46, 0.89))),
         (+1, dict(sho=(626, 302), elb=(706, 480), wri=(778, 612),
-                  hand=(812, 652), fingers=(-1.0, 0.6))),
+                  hand=(800, 652), fingers=(0.46, 0.89))),
     ],
     # Relaxed: arms down, close to the body.
     "arms_down": [
@@ -619,6 +689,28 @@ POSES = {
         (-1, dict(sho=(398, 304), elb=(338, 496), wri=(588, 482),
                   hand=(624, 474), fingers=(1.0, -0.2))),
     ],
+    # The resting bodies' breathing twins: the same figure with the
+    # shoulders and arms moved a little, so the page can cross-fade each
+    # rest frame with its twin for a gentle idle breath. The head joints
+    # do not change, so the eye and mouth overlays stay on the face.
+    "arms_out_idle": [
+        (-1, dict(sho=(395, 300), elb=(312, 477), wri=(238, 608),
+                  hand=(215, 647), fingers=(-0.44, 0.90))),
+        (+1, dict(sho=(629, 300), elb=(712, 477), wri=(786, 608),
+                  hand=(809, 647), fingers=(0.44, 0.90))),
+    ],
+    "arms_down_idle": [
+        (-1, dict(sho=(396, 300), elb=(369, 481), wri=(358, 648),
+                  hand=(355, 690), fingers=(0.18, 1.0))),
+        (+1, dict(sho=(628, 300), elb=(655, 481), wri=(666, 648),
+                  hand=(669, 690), fingers=(-0.18, 1.0))),
+    ],
+    "arms_crossed_idle": [
+        (+1, dict(sho=(627, 302), elb=(688, 482), wri=(458, 453),
+                  hand=(422, 445), fingers=(-1.0, -0.22))),
+        (-1, dict(sho=(397, 302), elb=(336, 494), wri=(586, 477),
+                  hand=(622, 469), fingers=(1.0, -0.22))),
+    ],
     # Shoulders up, elbows out, palms turned up: the body half of a shrug.
     "shrug": [
         (-1, dict(sho=(402, 290), elb=(330, 428), wri=(300, 516),
@@ -626,6 +718,14 @@ POSES = {
         (+1, dict(sho=(622, 290), elb=(694, 428), wri=(724, 516),
                   hand=(732, 546), fingers=(0.55, -1.0))),
     ],
+}
+
+# A breathing twin keeps the rest pose's arm-board seed and background
+# sparks, so only the arms differ between the two pictures of a pair.
+IDLE_REST = {
+    "arms_out_idle": "arms_out",
+    "arms_down_idle": "arms_down",
+    "arms_crossed_idle": "arms_crossed",
 }
 
 # The sepianfacemood combos need the same body in other attitudes: waving,
@@ -650,6 +750,40 @@ def mirror(joints):
         else:
             out[key] = (2 * FACE_CX - value[0], value[1])
     return out
+
+
+# Walking arms: the forward swing bends the elbow and carries the hand
+# forward beside the hip, clear of the chest and the other arm. The back
+# swing straightens the arm down beside the hip.
+_WALK_FWD = dict(sho=(626, 302), elb=(682, 462), wri=(706, 590),
+                 hand=(710, 632), fingers=(0.14, 0.99))
+_WALK_BACK = dict(sho=(626, 302), elb=(646, 488), wri=(652, 656),
+                  hand=(654, 698), fingers=(-0.20, 1.0))
+
+
+def blend_joints(a, b, t):
+    """Joint dict at fraction t from a towards b (fingers stay unit)."""
+    out = {}
+    for key in ("sho", "elb", "wri", "hand"):
+        out[key] = (a[key][0] + (b[key][0] - a[key][0]) * t,
+                    a[key][1] + (b[key][1] - a[key][1]) * t)
+    fx = a["fingers"][0] + (b["fingers"][0] - a["fingers"][0]) * t
+    fy = a["fingers"][1] + (b["fingers"][1] - a["fingers"][1]) * t
+    ln = math.hypot(fx, fy) or 1.0
+    out["fingers"] = (fx / ln, fy / ln)
+    out["hand_scale"] = a.get("hand_scale", 1.0)
+    return out
+
+
+def walk_arm(side, phase):
+    """One arm at walk phase 0..1, swinging opposite the lifted leg."""
+    swing = math.sin(2.0 * math.pi * phase) * side
+    neutral = dict(_DOWN[side])
+    fwd = dict(_WALK_FWD if side > 0 else mirror(_WALK_FWD))
+    back = dict(_WALK_BACK if side > 0 else mirror(_WALK_BACK))
+    if swing >= 0.0:
+        return blend_joints(neutral, fwd, min(1.0, swing))
+    return blend_joints(neutral, back, min(1.0, -swing))
 
 
 # Right arm raised beside the head, hand open at head height. The elbow
@@ -795,8 +929,8 @@ class Figure:
 
     def __init__(self, pose="arms_out", with_head=True, expression=None,
                  bow=0.0, tilt=0.0, mouth=None, soul=0.0, soul_seed=7,
-                 wear=()):
-        self.pose_name = pose
+                 wear=(), turn=0.0, walk=None):
+        self.pose_name = IDLE_REST.get(pose, pose)
         # Hell Soul: 0 draws the ordinary figure; anything higher adds the
         # red halo behind him, the rim light and the front flames. It is a
         # parameter of the figure, not a sticker laid over a finished frame,
@@ -815,7 +949,18 @@ class Figure:
         # per-mood viseme frames use it: same head, same tilt, one different
         # mouth, so the lips can move while the expression stays up.
         self.mouth = mouth
+        # Body turn: -1 looks left, +1 looks right. The body narrows like a
+        # flat figure rotated about the spine, and the head renderer turns
+        # the face by the same yaw, so a three-quarter turn reads from the
+        # front-on board.
+        self.turn = max(-1.0, min(1.0, float(turn or 0.0)))
+        # Walk cycle phase 0..1; None is a standing pose. A phase swaps the
+        # arms for the swing and lifts each leg in turn (see _legs).
+        self.walk = None if walk is None else float(walk) % 1.0
         self.pose = POSES[pose]
+        if self.walk is not None:
+            self.pose = [(side, walk_arm(side, self.walk))
+                         for side in (-1, 1)]
         # Degrees the head tips about the neck. A tilt is what makes
         # "uncertain" and "sarcastic" read at a glance; the neck stays put,
         # so only the skull turns.
@@ -951,7 +1096,7 @@ class Figure:
         last = len(frames) - 1
         index = min(last, max(0, int(0.52 * last)))
         _x, _y, _radius, nx, ny, tx, ty = frames[index]
-        half_long, half_wide = 15.0, 8.5
+        half_long, half_wide = 12.5, 7.0
         body = [
             (centre[0] + tx * half_long + nx * half_wide,
              centre[1] + ty * half_long + ny * half_wide),
@@ -989,69 +1134,97 @@ class Figure:
         self.img.alpha_composite(piece, (box[0], box[1]))
 
     def limb(self, points, radii, light=(-1, -1), seed=0):
-        """One arm as a circuit board, lit as a round solid.
+        """One arm as an armoured circuit board, lit as a round solid.
 
-        The laminate is filled first, the tracks are etched onto it, and
-        only then is the whole limb shaded: the plate and its copper gain
-        the same falloff across the width, which is what makes the flat
-        pattern wrap a round arm instead of sitting on it like a sticker.
+        A graphite core carries three curved gunmetal shells, with the dark
+        core showing at the seams. The circuit tracks are etched over the
+        shells so the pattern runs across plates and gaps, then a lane-by-
+        lane key light wraps the whole limb into a cylinder and a bright
+        ribbon runs down its lit flank.
         """
         core = tube(points, radii)
         mask = mask_of([core])
-        cast_shadow(self.img, mask, offset=(6.0, 11.0), blur=8.0, alpha=118)
-        paint_masked(self.img, mask, brightness=0.72, alpha=255,
-                     saturation=0.88, tint=(BOARD, 0.62))
-        self.board(mask, points, radii, seed=seed)
-        form_shade(self.img, mask, soft=max(9.0, radii[0] * 0.9),
-                   light=light, ambient=0.76, relief=0.52, gloss=0.30,
-                   shininess=22)
-        # Power rails: the two lit filaments that run the length of the arm.
+        cast_shadow(self.img, mask, offset=(6.0, 11.0), blur=9.0, alpha=125)
+        paint_solid(self.img, mask, ARM_DARK, 255)
         frames = self._spine(points, radii)
-        for across, color, width in ((-0.58, CYAN, 1.3), (0.54, MAGENTA, 1.1)):
+        for index, (t0, t1) in enumerate(((0.03, 0.31), (0.34, 0.63),
+                                          (0.66, 0.97))):
+            self.arm_plate(frames, t0, t1, seed + index)
+        self.board(mask, points, radii, seed=seed)
+        # Power rails: the two lit filaments that run the length of the arm.
+        for across, color, width in ((-0.50, CYAN, 1.4), (0.46, MAGENTA, 1.2)):
             rail = [self._at(frames, t, across)
-                    for t in np.linspace(0.05, 0.97, 12)]
-            stroke(self.img, rail, width, color + (110,), blur=0.7)
-        # Cylinder specular: a narrow streak down the lit side.
-        gloss = tube(points, [r * 0.26 for r in radii], inflate=-0.6,
-                     shift=(light[0] * radii[0] * 0.42,
-                            light[1] * radii[0] * 0.42))
-        paint_solid(self.img, mask_of([gloss]), (255, 255, 255), 52,
-                    blur=3.2 * PX)
-        edge_ao(self.img, mask, radius=2.2, strength=0.46)
+                    for t in np.linspace(0.05, 0.97, 20)]
+            stroke(self.img, rail, width, color + (140,), blur=0.9)
+            stroke(self.img, rail, width * 0.4, (255, 255, 255, 90),
+                   blur=0.4)
+        wrap_shade(self.img, mask, frames, light=(-0.62, -0.78))
+        edge_ao(self.img, mask, radius=2.4, strength=0.44)
         self.rim(core)
+
+    def arm_plate(self, frames, t0, t1, seed=0):
+        """One curved armour shell on a limb, with a bevel and rivets."""
+        ts = np.linspace(t0, t1, 7)
+        prof = (0.62, 0.84, 0.90, 0.91, 0.90, 0.84, 0.62)
+        hi = [self._at(frames, t, w) for t, w in zip(ts, prof)]
+        lo = [self._at(frames, t, -w)
+              for t, w in zip(reversed(ts), reversed(prof))]
+        poly = hi + lo
+        mk = mask_of([poly])
+        cast_shadow(self.img, mk, offset=(2.2, 4.4), blur=3.4, alpha=150,
+                    tint=(6, 8, 20))
+        paint_solid(self.img, mk, ARM_PLATE, 255)
+        form_shade(self.img, mk, soft=8.0, light=(-0.62, -0.78),
+                   ambient=0.72, relief=0.46, gloss=0.42, shininess=22)
+        edge_ao(self.img, mk, radius=1.4, strength=0.50, tint=(8, 10, 26))
+        # The lit lip of the shell, on whichever flank faces the key light.
+        last = len(frames) - 1
+        mid = min(last, max(0, int(round(((t0 + t1) / 2.0) * last))))
+        _x, _y, _r, nx, ny, _tx, _ty = frames[mid]
+        edge = hi if nx * -0.62 + ny * -0.78 >= 0 else lo
+        stroke(self.img, edge, 1.1, (206, 224, 250, 150), blur=0.7)
+        # Two flush rivets at each end of the shell.
+        for t in (t0 + (t1 - t0) * 0.12, t1 - (t1 - t0) * 0.12):
+            for w in (-0.52, 0.52):
+                px, py = self._at(frames, t, w)
+                dot(self.img, px, py, 2.2, (10, 14, 30, 235))
+                dot(self.img, px, py, 1.4, (126, 142, 174, 255))
+                dot(self.img, px, py, 0.6, (246, 250, 255, 240))
 
     def joint(self, cx, cy, r, angle=0.0, light=(-1.0, -1.0), depth=0.58,
               trim=CYAN, pins=True):
-        """A machined ball joint: dark socket, titanium ball, collar, pins.
-
-        The ball is a different material from the limb on purpose. A ball
-        painted from the body gradient with the same hue disappeared into
-        the limb and left only the collar ring, which read as a hoop.
-        """
-        paint_solid(self.img, mask_of([ring_points(cx, cy, r * 1.24,
-                                                   r * depth * 1.24, angle)]),
-                    (22, 24, 54), 250, blur=2.0)
+        """A machined ball joint: dark socket, titanium ball, collar, pins."""
+        socket = mask_of([ring_points(cx, cy, r * 1.24, r * depth * 1.24,
+                                      angle)])
+        cast_shadow(self.img, socket, offset=(2.0, 5.0), blur=4.0, alpha=130)
+        paint_solid(self.img, socket, (18, 22, 48), 255, blur=1.6)
+        form_shade(self.img, socket, soft=4.0, ambient=0.70, relief=0.34,
+                   gloss=0.18, shininess=16)
         stroke(self.img, ring_points(cx, cy, r * 1.22, r * depth * 1.22,
-                                     angle), 1.6, bright(trim, 0.15) + (110,),
+                                     angle), 1.6, bright(trim, 0.15) + (85,),
                blur=0.8, closed=True)
         # `ellipse_box` is two corners, not an outline: a polygon through
-        # it is a line, so the titanium ball never got painted and every
-        # joint showed as a dark socket with a highlight on it.
-        ball = mask_of([ring_points(cx, cy, r, r, samples=48)])
-        paint_solid(self.img, ball, (150, 164, 192), 255)
-        form_shade(self.img, ball, soft=6.0, ambient=0.66, relief=0.40,
-                   gloss=0.30, shininess=20)
-        dot(self.img, cx - light[0] * r * 0.30, cy - light[1] * r * 0.30,
-            r * 0.80, (30, 34, 78, 72), blur=r * 0.24)
-        dot(self.img, cx + light[0] * r * 0.28, cy + light[1] * r * 0.28,
-            r * 0.56, (255, 255, 255, 120), blur=r * 0.20)
+        # it is a line, so the titanium ball must be a ring of points.
+        ball = mask_of([ring_points(cx, cy, r, r, samples=64)])
+        paint_solid(self.img, ball, (104, 118, 150), 255)
+        form_shade(self.img, ball, soft=5.4, light=light, ambient=0.44,
+                   relief=0.62, gloss=0.42, shininess=34)
+        edge_ao(self.img, ball, radius=1.6, strength=0.46, tint=(8, 10, 28))
+        # Shadow away from the key, cool bounce light, then a small specular.
+        dot(self.img, cx - light[0] * r * 0.32, cy - light[1] * r * 0.32,
+            r * 0.76, (14, 18, 50, 88), blur=r * 0.28)
+        dot(self.img, cx - light[0] * r * 0.30, cy - light[1] * r * 0.34,
+            r * 0.44, (110, 180, 235, 52), blur=r * 0.24)
+        dot(self.img, cx + light[0] * r * 0.36, cy + light[1] * r * 0.38,
+            r * 0.34, (240, 248, 255, 86), blur=r * 0.20)
         dot(self.img, cx + light[0] * r * 0.42, cy + light[1] * r * 0.42,
-            r * 0.14, (255, 255, 255, 252))
-        stroke(self.img, ring_points(cx, cy, r * 0.99, r * 0.99), 1.3,
-               (30, 34, 72, 95), blur=0.8, closed=True)
+            r * 0.11, (255, 255, 255, 220), blur=0.5)
         stroke(self.img, ring_points(cx, cy, r * 0.99, r * depth * 0.99,
-                                     angle), 2.0,
-               bright(trim, 0.4) + (200,), blur=0.6, closed=True)
+                                     angle), 1.6,
+               bright(trim, 0.25) + (150,), blur=0.7, closed=True)
+        stroke(self.img, ring_points(cx, cy, r * 0.86, r * depth * 0.86,
+                                     angle), 0.8, (14, 18, 40, 110),
+               blur=0.6, closed=True)
         stroke(self.img, ring_points(cx, cy, r * 0.62, r * depth * 0.62,
                                      angle), 1.0, (255, 255, 255, 70),
                blur=0.9, closed=True)
@@ -1074,46 +1247,68 @@ class Figure:
         dot(self.img, mid[0], mid[1], radius * 0.52, (255, 255, 255, 120))
 
     def wrist_link(self, joints, side):
-        """The steel column between the wrist ball and the palm.
+        """The steel wrist column between the wrist ball and the palm.
 
         Some poses put the hand far from the wrist: a slap or a shocked
-        face holds the palm at the cheek while the arm stays down. Those
-        hands used to float in the air, because nothing joined the two.
-        This column starts under the wrist ball and ends under the palm
-        plate, so both ends are hidden and the hand is attached in every
-        pose, however long the reach has to be.
+        face holds the palm at the cheek while the arm stays down. This
+        column starts under the wrist ball and ends under the palm plate,
+        so the hand is attached in every pose. It is built as a short
+        mechanical wrist: a graphite sleeve, ribbed rings, a cyan tendon
+        line and a lit cuff where it meets the hand.
         """
         hx, hy = joints["hand"]
         wx, wy = joints["wri"]
         scale = float(joints.get("hand_scale", 1.0))
-        self.part([(wx, wy), (hx, hy)],
-                  [7.5 * scale, 10.0 * scale],
-                  brightness=0.74, saturation=0.25,
-                  tint=((30, 40, 70), 0.88))
-        # One energy filament down the column, so it belongs to the arm.
-        length = math.hypot(hx - wx, hy - wy) or 1.0
-        nx, ny = -(hy - wy) / length, (hx - wx) / length
-        start = (wx + (hx - wx) * 0.12, wy + (hy - wy) * 0.12)
-        end = (hx - (hx - wx) * 0.16, hy - (hy - wy) * 0.16)
+        dx, dy = hx - wx, hy - wy
+        length = math.hypot(dx, dy) or 1.0
+        ux, uy = dx / length, dy / length
+        nx, ny = -uy, ux
+
+        def at(t, across=0.0):
+            return (wx + dx * t + nx * across * scale,
+                    wy + dy * t + ny * across * scale)
+
+        # The sleeve: tapered graphite column, wider at the palm.
+        self.part([at(0.0), at(0.5), at(1.0)],
+                  [9.5 * scale, 11.0 * scale, 13.5 * scale],
+                  brightness=0.54, saturation=0.14,
+                  tint=((44, 58, 94), 0.92))
+        # Rib rings: dark groove with a lit lip on the key-light side.
+        for t in (0.30, 0.44, 0.58):
+            w = (11.2 + 2.0 * t) * scale
+            stroke(self.img, [at(t, -w * 0.84), at(t, 0.0),
+                              at(t, w * 0.84)],
+                   max(0.8, 1.7 * scale), (10, 14, 34, 155), blur=0.8)
+            stroke(self.img, [at(t - 0.02, -w * 0.76), at(t - 0.02, 0.0),
+                              at(t - 0.02, w * 0.76)],
+                   max(0.5, 0.9 * scale), (184, 206, 240, 105), blur=0.6)
+        # Tendon lines down both flanks: one lit, one in shadow.
+        start, end = at(0.08), at(0.94)
         stroke(self.img,
-               [(start[0] + nx * 2.6 * scale, start[1] + ny * 2.6 * scale),
-                (end[0] + nx * 3.4 * scale, end[1] + ny * 3.4 * scale)],
-               1.3, CYAN + (170,), blur=0.7)
+               [(start[0] + nx * 3.6 * scale, start[1] + ny * 3.6 * scale),
+                (end[0] + nx * 5.2 * scale, end[1] + ny * 5.2 * scale)],
+               1.4, CYAN + (165,), blur=0.7)
         stroke(self.img,
-               [(start[0] - nx * 2.6 * scale, start[1] - ny * 2.6 * scale),
-                (end[0] - nx * 3.6 * scale, end[1] - ny * 3.6 * scale)],
-               0.8, MAGENTA + (95,), blur=0.8)
+               [(start[0] - nx * 3.6 * scale, start[1] - ny * 3.6 * scale),
+                (end[0] - nx * 5.2 * scale, end[1] - ny * 5.2 * scale)],
+               0.9, MAGENTA + (105,), blur=0.8)
+        # A lit cuff ring where the sleeve meets the palm.
+        cuff = at(0.88)
+        stroke(self.img, ring_points(cuff[0], cuff[1], 15.0 * scale,
+                                     5.2 * scale, math.atan2(uy, ux)
+                                     + math.pi / 2),
+               max(0.8, 2.0 * scale), (176, 198, 236, 160), blur=0.7,
+               closed=True)
 
     def hand(self, joints, side):
-        """A metal hand, built outward from the wrist.
+        """A machined hand, built outward from the wrist.
 
-        The old hand was a soft oval of body colour set down near the wrist:
-        flat pink plates, a thumb like a stick, and a band of empty air where
-        the arm should hold it. This one is a machine part. A wrist column
-        runs from the ball (drawn by `wrist_link`), a bolted dark palm plate
-        covers its end, and four two-jointed titanium fingers grow from the
-        palm edge. Every part starts inside the part before it, so no gap can
-        open at any pose angle.
+        A ribbed wrist cuff runs out of the wrist ball into a contoured
+        gunmetal palm with a raised back plate, a lit power seam and flush
+        bolts. Four articulated fingers and an opposed thumb grow from the
+        palm edge: each finger is two tapered titanium phalanges with a
+        pinned knuckle between them, fanned and curled a little so the hand
+        reads as a hand instead of a row of pins.
         """
         hx, hy = joints["hand"]
         fx, fy = joints["fingers"]
@@ -1123,117 +1318,209 @@ class Figure:
         base = math.atan2(fy, fx)
         out = (math.cos(base), math.sin(base))
         across = (-out[1], out[0])
+        key = (-0.62, -0.78)
 
-        def point(forward, sideways=0.0):
-            return (hx + (out[0] * forward + across[0] * sideways) * scale,
-                    hy + (out[1] * forward + across[1] * sideways) * scale)
+        def pt(fwd, sd=0.0):
+            return (hx + (out[0] * fwd + across[0] * sd) * scale,
+                    hy + (out[1] * fwd + across[1] * sd) * scale)
 
-        # Palm: a light steel plate, so the hand stands away from the dark
-        # arm and from the black shirt. Bolted at the corners.
-        corners = [point(16.5, -13.0), point(16.5, 13.0),
-                   point(-16.5, 13.0), point(-16.5, -13.0)]
-        self.plate(corners, brightness=1.0, alpha=252, trim=CYAN,
-                   tint=((84, 100, 132), 0.88), bevel=4.0, lift=(2.0, 4.0))
-        for forward, sideways in ((-12.0, -10.0), (-12.0, 10.0),
-                                  (12.0, -10.0), (12.0, 10.0)):
-            bolt = point(forward, sideways)
-            dot(self.img, bolt[0], bolt[1], 2.0 * scale,
-                dark(GOLD, 0.30) + (255,))
-            dot(self.img, bolt[0], bolt[1], 1.0 * scale,
-                bright(GOLD, 0.40) + (255,))
-        # A dark knuckle bar mounts the fingers, so they grow from a part.
-        self.part([point(10.0, -12.0), point(10.0, 12.0)],
-                  [5.0 * scale, 5.0 * scale], brightness=0.70,
-                  saturation=0.20, tint=(HAND_DARK, 0.92))
-        for side_ways in (-12.0, 12.0):
-            end = point(10.0, side_ways)
-            dot(self.img, end[0], end[1], 1.9 * scale,
-                bright(GOLD, 0.25) + (255,))
-        # The palm cell: a lit slot down the middle, not a painted eye.
-        slot = [point(-10.0), point(9.0)]
-        self.part(slot, [3.4 * scale, 3.4 * scale], brightness=0.50,
-                  saturation=0.18, tint=(HAND_DARK, 0.95))
-        stroke(self.img, slot, 2.6 * scale,
-               bright(CYAN, 0.15) + (235,), blur=0.9)
-        stroke(self.img, slot, 0.9 * scale, (255, 255, 255, 245), blur=0.3)
-
-        # Four fingers. Each starts on a titanium knuckle at the palm edge,
-        # then runs two steel segments with a pinned joint between them.
-        # Middle finger longest, little finger shortest, and every finger
-        # fanning away from its neighbour: a row of bolts reads as a screw,
-        # a spread hand reads as a hand.
-        long_span = (13.8, 15.2, 14.2, 11.8)
-        short_span = (9.2, 10.6, 9.8, 8.2)
-        for index in range(4):
-            knuckle = point(13.2, (index - 1.5) * 9.0)
-            angle = base + (index - 1.5) * 0.38 * side
-            # A plain ball hinge, not the full armour joint: a row of
-            # collared joints reads as a row of bolt heads.
-            dot(self.img, knuckle[0], knuckle[1], 6.0 * scale,
-                (14, 18, 38, 255))
-            dot(self.img, knuckle[0], knuckle[1], 4.7 * scale,
-                dark(HAND_STEEL, 0.10) + (255,))
-            dot(self.img, knuckle[0] - out[0] * 1.0 * scale,
-                knuckle[1] - out[1] * 1.0 * scale, 1.4 * scale,
-                (255, 255, 255, 170))
-            first = (knuckle[0] + math.cos(angle) * long_span[index] * scale,
-                     knuckle[1] + math.sin(angle) * long_span[index] * scale)
-            self.part([knuckle, first], [4.5 * scale, 3.9 * scale],
-                      brightness=1.0, saturation=0.16,
-                      tint=(HAND_STEEL, 0.90))
-            dot(self.img, first[0], first[1], 3.8 * scale,
-                HAND_DARK + (255,))
-            dot(self.img, first[0], first[1], 2.7 * scale,
-                dark(HAND_STEEL, 0.22) + (255,))
-            dot(self.img, first[0], first[1], 0.9 * scale,
-                bright(GOLD, 0.30) + (255,))
-            second = (first[0] + math.cos(angle) * short_span[index] * scale,
-                      first[1] + math.sin(angle) * short_span[index] * scale)
-            self.part([first, second], [3.8 * scale, 3.3 * scale],
-                      brightness=1.0, saturation=0.16,
-                      tint=(HAND_STEEL, 0.90))
-            # A dark steel cap on the tip: a tool, not a painted fingernail.
-            dot(self.img, second[0], second[1], 3.5 * scale,
-                HAND_DARK + (255,))
-            dot(self.img, second[0], second[1], 2.3 * scale,
-                dark(HAND_STEEL, 0.15) + (255,))
+        def seg(a, b, r0, r1, tone=(122, 140, 176), ambient=0.58,
+                relief=0.58):
+            """One rounded steel phalanx from a to b."""
+            mk = mask_of([tube([a, b], [r0 * scale, r1 * scale])])
+            cast_shadow(self.img, mk, offset=(1.6 * scale, 3.2 * scale),
+                        blur=2.8 * scale, alpha=135, tint=(8, 10, 26))
+            paint_solid(self.img, mk, tone, 255)
+            form_shade(self.img, mk, soft=5.0 * scale, light=key,
+                       ambient=ambient, relief=relief, gloss=0.46,
+                       shininess=24)
+            edge_ao(self.img, mk, radius=1.2 * scale, strength=0.44,
+                    tint=(10, 14, 36))
+            # A crisp highlight along the flank that faces the key light.
+            ddx, ddy = b[0] - a[0], b[1] - a[1]
+            ln = math.hypot(ddx, ddy) or 1.0
+            nx, ny = -ddy / ln, ddx / ln
+            if nx * key[0] + ny * key[1] < 0:
+                nx, ny = -nx, -ny
             stroke(self.img,
-                   [(second[0] - across[0] * 1.6 * scale,
-                     second[1] - across[1] * 1.6 * scale),
-                    (second[0] + across[0] * 1.6 * scale,
-                     second[1] + across[1] * 1.6 * scale)],
-                   0.7 * scale, bright(CYAN, 0.10) + (200,), blur=0.3)
+                   [(a[0] + nx * r0 * 0.46 * scale,
+                     a[1] + ny * r0 * 0.46 * scale),
+                    (b[0] + nx * r1 * 0.46 * scale,
+                     b[1] + ny * r1 * 0.46 * scale)],
+                   max(0.7, 1.15 * scale), (244, 250, 255, 145),
+                   blur=0.65 * scale)
 
-        # Thumb: two shorter segments on the palm's own side.
-        thumb_angle = base - 1.0 * side
-        thumb_dir = (math.cos(thumb_angle), math.sin(thumb_angle))
-        base_point = point(-2.0, 12.5 * side)
-        dot(self.img, base_point[0], base_point[1], 6.2 * scale,
-            (14, 18, 38, 255))
-        dot(self.img, base_point[0], base_point[1], 4.9 * scale,
-            dark(HAND_STEEL, 0.10) + (255,))
-        dot(self.img, base_point[0] - out[0] * 1.0 * scale,
-            base_point[1] - out[1] * 1.0 * scale, 1.4 * scale,
-            (255, 255, 255, 170))
-        thumb_mid = (base_point[0] + thumb_dir[0] * 13.5 * scale,
-                     base_point[1] + thumb_dir[1] * 13.5 * scale)
-        self.part([base_point, thumb_mid],
-                  [5.2 * scale, 4.5 * scale], brightness=1.0,
-                  saturation=0.16, tint=(HAND_STEEL, 0.90))
-        bend = thumb_angle - 0.30 * side
-        thumb_tip = (thumb_mid[0] + math.cos(bend) * 10.5 * scale,
-                     thumb_mid[1] + math.sin(bend) * 10.5 * scale)
-        dot(self.img, thumb_mid[0], thumb_mid[1], 4.0 * scale,
-            HAND_DARK + (255,))
-        dot(self.img, thumb_mid[0], thumb_mid[1], 2.8 * scale,
-            dark(HAND_STEEL, 0.22) + (255,))
-        self.part([thumb_mid, thumb_tip], [4.0 * scale, 3.4 * scale],
-                  brightness=1.0, saturation=0.16,
-                  tint=(HAND_STEEL, 0.90))
-        dot(self.img, thumb_tip[0], thumb_tip[1], 3.5 * scale,
-            HAND_DARK + (255,))
-        dot(self.img, thumb_tip[0], thumb_tip[1], 2.3 * scale,
-            dark(HAND_STEEL, 0.15) + (255,))
+        def hinge(c, r, pin=True):
+            """A pinned joint: dark socket, steel ball, bright pin."""
+            dot(self.img, c[0] + 0.7 * scale, c[1] + 1.6 * scale,
+                r * 1.18 * scale, (6, 8, 22, 145), blur=r * 0.46 * scale)
+            dot(self.img, c[0], c[1], r * scale, (14, 18, 42, 255))
+            dot(self.img, c[0], c[1], r * 0.76 * scale,
+                (108, 124, 158, 255))
+            dot(self.img, c[0] - 0.18 * r * scale, c[1] - 0.20 * r * scale,
+                r * 0.40 * scale, (200, 216, 240, 170),
+                blur=r * 0.20 * scale)
+            dot(self.img, c[0] - 0.26 * r * scale, c[1] - 0.28 * r * scale,
+                r * 0.13 * scale, (255, 255, 255, 235))
+            if pin:
+                dot(self.img, c[0], c[1], r * 0.22 * scale,
+                    dark(GOLD, 0.18) + (255,))
+                dot(self.img, c[0] - 0.07 * r * scale,
+                    c[1] - 0.07 * r * scale, r * 0.08 * scale,
+                    (255, 246, 214, 225))
+
+        def tip(c, r):
+            """A rounded fingertip cap."""
+            dot(self.img, c[0] + 0.6 * scale, c[1] + 1.5 * scale,
+                r * 1.26 * scale, (6, 8, 22, 170), blur=r * 0.5 * scale)
+            dot(self.img, c[0], c[1], r * 1.06 * scale, (18, 24, 50, 255))
+            dot(self.img, c[0], c[1], r * 0.90 * scale, (140, 158, 192, 255))
+            dot(self.img, c[0] - r * 0.24 * scale, c[1] - r * 0.26 * scale,
+                r * 0.44 * scale, (224, 234, 250, 180),
+                blur=r * 0.22 * scale)
+            dot(self.img, c[0] - r * 0.30 * scale, c[1] - r * 0.32 * scale,
+                r * 0.16 * scale, (255, 255, 255, 245))
+
+        # ---- wrist cuff ----------------------------------------------------
+        # The cuff follows the real wrist direction, not the finger direction:
+        # in poses like the open hand the wrist column arrives at an angle to
+        # the palm, and a cuff fixed to the palm would stick out into the air.
+        wx, wy = joints["wri"]
+        ax, ay = wx - hx, wy - hy
+        ad = math.hypot(ax, ay) or 1.0
+        ux, uy = ax / ad, ay / ad
+        far = min(ad * 0.82, 40.0 * scale)
+        near = min(far - 6.0 * scale, 24.0 * scale)
+        if near >= 3.0 * scale and far - near >= 6.0 * scale:
+            seg((hx + ux * far, hy + uy * far),
+                (hx + ux * near, hy + uy * near),
+                13.2, 15.4, tone=(72, 86, 122), ambient=0.58, relief=0.50)
+            px, py = -uy, ux
+            for t in (0.30, 0.66):
+                fwd = far + (near - far) * t
+                cx_, cy_ = hx + ux * fwd, hy + uy * fwd
+                w = (13.2 + 2.2 * t) * scale
+                stroke(self.img,
+                       [(cx_ - px * w * 0.82, cy_ - py * w * 0.82),
+                        (cx_, cy_),
+                        (cx_ + px * w * 0.82, cy_ + py * w * 0.82)],
+                       max(0.8, 1.6 * scale), (10, 14, 34, 150),
+                       blur=0.6 * scale)
+                stroke(self.img,
+                       [(cx_ - px * w * 0.72 - ux * 1.2 * scale,
+                         cy_ - py * w * 0.72 - uy * 1.2 * scale),
+                        (cx_ - ux * 1.2 * scale, cy_ - uy * 1.2 * scale),
+                        (cx_ + px * w * 0.72 - ux * 1.2 * scale,
+                         cy_ + py * w * 0.72 - uy * 1.2 * scale)],
+                       max(0.5, 0.9 * scale), (188, 208, 242, 100),
+                       blur=0.5 * scale)
+
+        # ---- four fingers --------------------------------------------------
+        # Offsets run from the index (on the thumb side) to the little finger.
+        offsets = (side * 12.0, side * 4.0, -side * 4.0, -side * 12.0)
+        splay = (0.17, 0.04, -0.05, -0.18)
+        prox = (25.0, 29.0, 27.0, 21.0)
+        dist = (22.0, 25.0, 23.0, 19.0)
+        radii = ((4.8, 4.2, 4.0, 3.1), (5.1, 4.4, 4.2, 3.2),
+                 (4.9, 4.2, 4.0, 3.1), (4.3, 3.7, 3.5, 2.8))
+        curls = (0.06, 0.0, -0.05, -0.09)
+        knees = []
+        for i in range(4):
+            ang = base + side * splay[i]
+            ang2 = ang + side * curls[i]
+            k = pt(20.0, offsets[i])
+            m = (k[0] + math.cos(ang) * prox[i] * scale,
+                 k[1] + math.sin(ang) * prox[i] * scale)
+            t = (m[0] + math.cos(ang2) * dist[i] * scale,
+                 m[1] + math.sin(ang2) * dist[i] * scale)
+            r0, r1, r2, r3 = radii[i]
+            seg(k, m, r0, r1)
+            seg(m, t, r2, r3, tone=(130, 148, 184))
+            hinge(m, r1 * 0.94, pin=True)
+            tip(t, r3)
+            knees.append((k, r0))
+
+        # ---- palm ----------------------------------------------------------
+        outline = [(-26.0, 0.0), (-24.0, -11.0), (-20.0, -15.5),
+                   (-8.0, -17.5), (6.0, -18.0), (18.0, -16.0),
+                   (23.0, -11.0), (24.5, 0.0), (23.0, 11.0),
+                   (18.0, 16.0), (6.0, 18.0), (-8.0, 17.5),
+                   (-20.0, 15.5), (-24.0, 11.0)]
+        palm_poly = catmull([pt(a, b) for a, b in outline], 8, closed=True)
+        palm_mk = mask_of([palm_poly])
+        cast_shadow(self.img, palm_mk, offset=(3.0 * scale, 6.5 * scale),
+                    blur=5.5 * scale, alpha=140, tint=(8, 10, 26))
+        paint_solid(self.img, palm_mk, (100, 118, 154), 255)
+        form_shade(self.img, palm_mk, soft=9.5 * scale, light=key,
+                   ambient=0.58, relief=0.52, gloss=0.34, shininess=20)
+        edge_ao(self.img, palm_mk, radius=1.8 * scale, strength=0.46,
+                tint=(10, 14, 36))
+        # Raised back plate, inset from the rim.
+        plate_pts = [(-18.0, -9.0), (-7.0, -12.0), (6.0, -12.5),
+                     (16.0, -10.0), (19.0, 0.0), (16.0, 10.0),
+                     (6.0, 12.5), (-7.0, 12.0), (-18.0, 9.0), (-20.5, 0.0)]
+        inner_poly = catmull([pt(a, b) for a, b in plate_pts], 8,
+                             closed=True)
+        inner_mk = mask_of([inner_poly])
+        cast_shadow(self.img, inner_mk, offset=(1.4 * scale, 2.8 * scale),
+                    blur=2.2 * scale, alpha=120, tint=(6, 8, 22))
+        paint_solid(self.img, inner_mk, (130, 148, 184), 255)
+        form_shade(self.img, inner_mk, soft=6.5 * scale, light=key,
+                   ambient=0.64, relief=0.48, gloss=0.42, shininess=22)
+        edge_ao(self.img, inner_mk, radius=1.3 * scale, strength=0.40,
+                tint=(12, 16, 40))
+        stroke(self.img, inner_poly + [inner_poly[0]], max(0.7, 1.0 * scale),
+               (214, 228, 250, 120), blur=0.7 * scale)
+        # Engraved seam down the back of the hand and a lit power line.
+        stroke(self.img, [pt(-12.0, 0.0), pt(12.0, 0.0)],
+               max(0.9, 2.8 * scale), (10, 14, 34, 200), blur=0.7 * scale)
+        stroke(self.img, [pt(-8.5, 0.0), pt(10.0, 0.0)],
+               max(0.6, 1.6 * scale), bright(CYAN, 0.12) + (220,),
+               blur=0.8 * scale)
+        stroke(self.img, [pt(-6.0, 0.0), pt(8.0, 0.0)],
+               max(0.35, 0.7 * scale), (246, 252, 255, 230),
+               blur=0.3 * scale)
+        # Two short grooves across the heel of the palm.
+        for fwd, span in ((-25.0, 8.5), (-14.5, 12.0)):
+            stroke(self.img, [pt(fwd, -span), pt(fwd - 1.4, 0.0),
+                              pt(fwd, span)], max(0.7, 1.1 * scale),
+                   (12, 16, 38, 140), blur=0.7 * scale)
+        # Flush bolts on the raised plate.
+        for fwd, sd in ((-13.0, -8.2), (-13.0, 8.2), (12.5, -8.6),
+                        (12.5, 8.6)):
+            c = pt(fwd, sd)
+            dot(self.img, c[0], c[1], 2.1 * scale, (10, 14, 34, 240))
+            dot(self.img, c[0], c[1], 1.4 * scale, dark(GOLD, 0.10) + (255,))
+            dot(self.img, c[0] - 0.4 * scale, c[1] - 0.4 * scale,
+                0.55 * scale, (255, 246, 214, 240))
+
+        # ---- knuckle guard and knuckles ------------------------------------
+        stroke(self.img, [pt(18.0, min(offsets)), pt(18.0, max(offsets))],
+               max(1.2, 8.4 * scale), (28, 36, 64, 235), blur=0.8 * scale)
+        stroke(self.img, [pt(16.8, min(offsets) * 0.86),
+                          pt(16.8, max(offsets) * 0.86)],
+               max(0.6, 1.3 * scale), (170, 190, 226, 120),
+               blur=0.7 * scale)
+        for k, r0 in knees:
+            hinge(k, r0 * 0.86, pin=False)
+
+        # ---- thumb ---------------------------------------------------------
+        # The thenar mound at the base of the thumb, then two phalanges in
+        # opposition, splayed away from the fingers and bent at the joint.
+        seg(pt(-12.0, side * 6.5), pt(0.0, side * 14.0), 9.8, 8.2,
+            tone=(96, 114, 150), ambient=0.60, relief=0.50)
+        tb = pt(1.0, side * 15.0)
+        t_ang = base + side * 0.86
+        t_mid = (tb[0] + math.cos(t_ang) * 14.0 * scale,
+                 tb[1] + math.sin(t_ang) * 14.0 * scale)
+        seg(tb, t_mid, 5.9, 4.8, tone=(122, 140, 176))
+        hinge(tb, 5.1, pin=False)
+        t_ang2 = base + side * 0.56
+        t_tip = (t_mid[0] + math.cos(t_ang2) * 11.5 * scale,
+                 t_mid[1] + math.sin(t_ang2) * 11.5 * scale)
+        seg(t_mid, t_tip, 4.7, 3.6, tone=(132, 150, 186))
+        hinge(t_mid, 4.6, pin=True)
+        tip(t_tip, 3.4)
 
     def board_seed(self, side):
         """A stable per-arm seed: a frame always redraws the same board."""
@@ -1301,30 +1588,42 @@ class Figure:
         dot(self.img, bx - 4.0, by - 11.0, 1.9, (255, 255, 255, 255), blur=0.6)
 
     def arm(self, side, joints):
-        """The upper arm's board, under the shirt: the limb only."""
+        """The full arm under the shirt: shoulder ball to wrist."""
         sx, sy = joints["sho"]
         ex, ey = joints["elb"]
-        upper = ((sx + ex) / 2 - side * 6, (sy + ey) / 2)
         # The arm pivots on the ball, so a raised arm still comes out of
         # the socket. The tube's flat end starts inside the ball; the ball
         # and plate are painted over the sleeve in _upper.
         root = (sx + side * 2, sy + 22)
-        self.limb([root, upper, joints["elb"], joints["wri"]],
-                  [21, 36, 29, 20], seed=self.board_seed(side))
+
+        def along(t):
+            return (root[0] + (ex - root[0]) * t,
+                    root[1] + (ey - root[1]) * t)
+
+        # Deltoid, bicep belly and the taper into the elbow: an arm has a
+        # profile, not one even tube.
+        self.limb([root, along(0.26), along(0.54), along(0.84),
+                   joints["elb"], joints["wri"]],
+                  [26, 33, 35, 30, 26, 18], seed=self.board_seed(side))
 
     def forearm(self, side, joints, hand=True):
         """The lower arm, painted over the shirt and the chest parts."""
         ex, ey = joints["elb"]
         wx, wy = joints["wri"]
-        self.limb([joints["elb"], joints["wri"]], [29, 20],
-                  seed=self.board_seed(side))
+        dx, dy = wx - ex, wy - ey
+        # Brachioradialis bulge below the elbow, tapering to a slim wrist.
+        p1 = (ex + dx * 0.24, ey + dy * 0.20)
+        p2 = (ex + dx * 0.56, ey + dy * 0.58)
+        p3 = (ex + dx * 0.86, ey + dy * 0.88)
+        self.limb([joints["elb"], p1, p2, p3, joints["wri"]],
+                  [26, 32, 28, 22, 17], seed=self.board_seed(side))
         elbow_axis = math.atan2(wy - ey, wx - ex) + math.pi / 2
-        self.joint(ex, ey, 25, angle=elbow_axis, depth=0.76)
+        self.joint(ex, ey, 24, angle=elbow_axis, depth=0.80)
         # The wrist column goes under the ball and under the palm, so the
         # three parts read as one arm instead of a ball beside a hand.
         if hand:
             self.wrist_link(joints, side)
-        self.joint(wx, wy, 16, angle=elbow_axis, depth=0.86, trim=MAGENTA)
+        self.joint(wx, wy, 15.5, angle=elbow_axis, depth=0.88, trim=MAGENTA)
         if hand:
             self.hand(joints, side)
 
@@ -1332,8 +1631,11 @@ class Figure:
         ax, ay = leg["ankle"]
         out = leg["side"]
         # Boot: dark leather over the ankle, a low heel, a lit toe cap.
+        # Every point is relative to the ankle, so a lifted foot in the
+        # walk cycle carries its boot with it instead of staying on the
+        # floor.
         poly = tube([(ax - out * 10, ay + 10), (ax + out * 14, ay + 40),
-                     (ax + out * 22, 1488), (ax + out * 2, 1502)],
+                     (ax + out * 22, ay + 60), (ax + out * 2, ay + 74)],
                     [24, 32, 24, 13])
         boot = mask_of([poly])
         cast_shadow(self.img, boot, offset=(3.0, 7.0), blur=7.0, alpha=105)
@@ -1344,9 +1646,10 @@ class Figure:
         edge_ao(self.img, boot, radius=1.8, strength=0.36)
         stroke(self.img, poly + [poly[0]], 1.2, (150, 96, 92, 90), blur=1.6)
         # Sole and heel, and the sheen on the toe.
-        stroke(self.img, [(ax - out * 8, 1500), (ax + out * 20, 1490)], 3.0,
-               (28, 18, 22, 235), blur=0.8)
-        dot(self.img, ax + out * 8, 1470, 5.0, (210, 150, 140, 40), blur=4)
+        stroke(self.img, [(ax - out * 8, ay + 72), (ax + out * 20, ay + 62)],
+               3.0, (28, 18, 22, 235), blur=0.8)
+        dot(self.img, ax + out * 8, ay + 42, 5.0,
+            (210, 150, 140, 40), blur=4)
 
     def staff(self):
         """A wooden staff with a carved snake coiled up the shaft.
@@ -1495,8 +1798,18 @@ class Figure:
         return self.img
 
     def _draw_body(self):
-        self._ground()
-        if self.bow:
+        if self.turn:
+            # A turn moves the whole body, so legs, torso and arms are
+            # painted on one layer and narrowed together about the spine.
+            real = self.img
+            self.img = layer()
+            self._ground()
+            self._upper()
+            body = self.img
+            self.img = real
+            self._turn(body)
+        elif self.bow:
+            self._ground()
             # The upper body goes into its own layer, is foreshortened
             # towards the viewer about the hips, and is composited back
             # before the head is set down on the shortened neck.
@@ -1506,12 +1819,61 @@ class Figure:
             upper = self.img
             self.img = real
             self._bend(upper)
-        else:
+        elif self.walk is not None:
+            # The legs stay on the floor; the upper body rides a little up
+            # on each passing stride.
+            self._ground()
+            real = self.img
+            self.img = layer()
             self._upper()
+            upper = self.img
+            self.img = real
+            rise = 5.0 * abs(math.sin(2.0 * math.pi * self.walk))
+            self.img.alpha_composite(upper, (0, int(-rise * PX)))
+        else:
+            self._ground()
+            self._upper()
+        # One light over the whole body before the head goes on: the head
+        # carries its own copy of the same grade, so every head overlay matches
+        # the base head pixel for pixel.
+        self.img = finish_layer(self.img)
         self._head()
+
+    def _legs(self):
+        """The two legs, posed for the current walk phase if any."""
+        if self.walk is None:
+            return LEGS
+        wave = math.sin(2.0 * math.pi * self.walk)
+        posed_legs = []
+        for leg in LEGS:
+            side = leg["side"]
+            # The left leg lifts on the first half stride, the right on the
+            # second: one foot always bears weight.
+            lift = max(0.0, wave * (-side))
+            if lift <= 0.0:
+                posed_legs.append(leg)
+                continue
+            lift = lift * lift * (3.0 - 2.0 * lift)
+            posed = dict(leg)
+            tx, ty = leg["thigh"]
+            kx, ky = leg["knee"]
+            cx, cy = leg["calf"]
+            ax, ay = leg["ankle"]
+            posed["thigh"] = (tx + side * 5.0 * lift, ty - 16.0 * lift)
+            posed["knee"] = (kx + side * 15.0 * lift, ky - 48.0 * lift)
+            posed["calf"] = (cx + side * 11.0 * lift, cy - 50.0 * lift)
+            posed["ankle"] = (ax + side * 3.0 * lift, ay - 86.0 * lift)
+            posed_legs.append(posed)
+        return posed_legs
 
     def _ground(self):
         """Aura, legs and pelvis: everything below the waist."""
+        # Contact shadow on the floor: the boots stand on something.
+        floor = layer()
+        ImageDraw.Draw(floor).ellipse(
+            scale_points(ellipse_box(512, 1500, 150, 20)),
+            fill=(6, 4, 12, 88))
+        self.img.alpha_composite(soft_blur(floor, 15 * PX))
         # Aura: the whole figure breathes light into the room behind it.
         aura = mask_of([catmull([(x + (x - 512) * 0.12, y) for x, y in TORSO],
                                 10, closed=True)])
@@ -1519,15 +1881,16 @@ class Figure:
         add_glow(self.img, aura, 150, MAGENTA, 0.22)
 
         # Empty sky behind the legs gets the same faint light.
+        legs = self._legs()
         leg_glow = mask_of([tube([leg["hip"], leg["knee"], leg["ankle"]],
-                                 [70, 50, 30]) for leg in LEGS])
+                                 [70, 50, 30]) for leg in legs])
         add_glow(self.img, leg_glow, 60, VIOLET, 0.20)
 
         # ---- legs -----------------------------------------------------
         # Trousers, not armour: the shirt covers the chest, and the striped
         # cloth is the only garment below the belt. The speedo shows the
         # legs instead, so the same joints get bare skin.
-        for leg in LEGS:
+        for leg in legs:
             if self.speedo:
                 self.bare_leg(leg)
             else:
@@ -1666,7 +2029,17 @@ class Figure:
         if not self.with_head:
             return
         head = head_art(self.expression, mouth=self.mouth,
-                        tilt=self.tilt, bow=self.bow, hat=self.hat)
+                        tilt=self.tilt, bow=self.bow, hat=self.hat,
+                        yaw=self.turn)
+        # The head throws a shadow down onto the neck, collar and shoulders.
+        # Without it the head sits on the body like a separate picture.
+        shadow = soft_blur(head.getchannel("A"), 9.0)
+        moved = Image.new("L", head.size, 0)
+        moved.paste(shadow, (int(2.5 * PX), int(7.5 * PX)))
+        moved = ImageChops.multiply(moved, self.img.getchannel("A"))
+        drop = Image.new("RGBA", head.size, (14, 7, 18, 0))
+        drop.putalpha(_alpha_from(moved, 130))
+        self.img.alpha_composite(drop)
         self.img.alpha_composite(head)
         for side, joints in self.pose:
             if side in POSES_FRONT.get(self.pose_name, ()):
@@ -1687,6 +2060,14 @@ class Figure:
         crop = crop.resize((width, height), Image.LANCZOS)
         self.img.alpha_composite(crop, (int(px - width / 2),
                                         int(py - height)))
+
+    def _turn(self, body):
+        """Narrow the body about the spine for a three-quarter turn."""
+        squeeze = 1.0 - 0.30 * abs(self.turn)
+        px = 512.0 * PX
+        width = max(1, int(body.width * squeeze))
+        narrowed = body.resize((width, body.height), Image.LANCZOS)
+        self.img.alpha_composite(narrowed, (int(px - width / 2.0), 0))
 
     def shirt(self, torso_poly):
         """The black dress coat: open front, tails, wide peaked lapels.
@@ -2865,16 +3246,18 @@ def head_layer(yaw=0.0, eyes="open", mouth="rest", skin=True,
     return out
 
 
-def head_art(expression=None, mouth=None, tilt=0.0, bow=0.0, hat=False):
+def head_art(expression=None, mouth=None, tilt=0.0, bow=0.0, hat=False,
+             yaw=0.0):
     """One head on the full board, tipped or bowed exactly as Figure sets it.
 
     `head_layer` paints the skull; a tilt rotates it about the neck and a bow
-    shortens it towards the chin and drops it onto the shortened neck. The
-    per-mood mouth frames are cut from this, so they land on the mood's own
-    head pixel for pixel.
+    shortens it towards the chin and drops it onto the shortened neck. `yaw`
+    turns the face for the body-turn frames. The per-mood mouth frames are
+    cut from this, so they land on the mood's own head pixel for pixel.
     """
-    head = head_layer(expression=expression, mouth=mouth or "rest",
-                      pitch=bow, hat=hat)
+    head = head_layer(yaw=yaw, expression=expression,
+                      mouth=mouth or "rest", pitch=bow, hat=hat)
+    head = finish_layer(head)
     if tilt and not bow:
         head = head.rotate(tilt, resample=Image.BICUBIC,
                            center=(FACE_CX * PX, 226.0 * PX))
@@ -2900,7 +3283,9 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
     face_mask = mask_of([catmull(head_outline(cx, squash, shift), 10,
                                  closed=True)])
     if skin:
-        paint_solid(canvas, face_mask, SKIN_LIGHT, 255)
+        # A warm, mid skin tone. The old near-white fill left the face
+        # chalky; the shadow models need a base tone to darken.
+        paint_solid(canvas, face_mask, (240, 194, 172), 255)
         # Skin is not one colour. Blood near the surface warms the cheeks,
         # the nose and the chin; the temples go a shade cooler; the forehead
         # catches the key light. One flat tone is the strongest
@@ -2927,8 +3312,8 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         canvas.alpha_composite(tone)
         # Model the head as a volume: the flat light fill is only the base
         # colour, and without this the face is a pale oval with no turn to it.
-        form_shade(canvas, face_mask, soft=24.0, ambient=0.75, relief=0.32,
-                   gloss=0.06, shininess=18)
+        form_shade(canvas, face_mask, soft=24.0, ambient=0.70, relief=0.42,
+                   gloss=0.08, shininess=18)
         # The side away from the key light, the hollow under the cheekbone
         # and the shadow the hairline throws across the forehead.
         shade = layer()
@@ -2936,11 +3321,11 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         # Shadows on skin are warm and brown, not violet: a purple shadow
         # is what makes a painted face look like plastic.
         pen.ellipse(scale_points(ellipse_box(cx + 32, 150, 30, 58)),
-                    fill=(152, 104, 96, 104))
+                    fill=(138, 88, 80, 138))
         pen.ellipse(scale_points(ellipse_box(cx - 42, 156, 18, 44)),
-                    fill=(132, 98, 98, 44))
+                    fill=(130, 94, 94, 62))
         pen.ellipse(scale_points(ellipse_box(cx, 94, 56, 16)),
-                    fill=(142, 92, 90, 52))
+                    fill=(138, 88, 86, 68))
         # The sockets and the jaw go darker still. A face is darker in its
         # hollows than the average of its skin, and those hollows are what
         # the eye reads as a skull under the surface.
@@ -2954,7 +3339,7 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         shade = soft_blur(shade, 9 * PX)
         shade.putalpha(ImageChops.multiply(shade.getchannel("A"), face_mask))
         canvas.alpha_composite(shade)
-        for (hx, hy, hr, amount) in ((-26, 96, 24, 40), (22, 158, 15, 24)):
+        for (hx, hy, hr, amount) in ((-26, 96, 24, 26), (22, 158, 15, 18)):
             glow = layer()
             ImageDraw.Draw(glow).ellipse(
                 scale_points(ellipse_box(cx + hx, hy, hr, hr * 0.8)),
@@ -3004,8 +3389,8 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
             # tail towards the temple. One even bar reads as a marker line.
             stroke(canvas, [(bx - side * 20, inner_y + 2),
                             (bx - side * 6, mid_y),
-                            (bx + side * 17, outer_y + 2)], 3.8,
-                   (28, 20, 28, 228), blur=1.4)
+                            (bx + side * 17, outer_y + 2)], 4.4,
+                   (24, 17, 24, 238), blur=1.4)
             stroke(canvas, [(bx - side * 4, mid_y + 1.5),
                             (bx + side * 19, outer_y + 2.5)], 1.1,
                    (36, 26, 36, 110), blur=1.3)
@@ -3019,15 +3404,15 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         for side in (-1, 1):
             stroke(canvas, [(cx + shift + side * 24, 158),
                             (cx + shift + side * 40, 150),
-                            (cx + shift + side * 52, 138)], 3.0,
-                   (255, 246, 238, 82 if side < 0 else 56), blur=3.0)
+                            (cx + shift + side * 52, 138)], 3.2,
+                   (255, 242, 230, 108 if side < 0 else 74), blur=3.0)
             stroke(canvas, [(cx + shift + side * 20, 188),
                             (cx + shift + side * 42, 180),
-                            (cx + shift + side * 56, 156)], 5.0,
-                   (146, 92, 88, 66), blur=4.2)
+                            (cx + shift + side * 56, 156)], 5.2,
+                   (134, 80, 78, 92), blur=4.2)
             # The hollow between the cheekbone and the jaw.
             dot(canvas, cx + shift + side * 52, 176, 14,
-                (146, 92, 88, 42), blur=7)
+                (136, 82, 80, 62), blur=7)
         # Jawline: the shadow that separates the jaw from the neck.
         stroke(canvas, [(cx - 46, 162), (cx - 29, 194), (cx, 220),
                         (cx + 29, 194), (cx + 46, 162)], 5.4,
@@ -3042,19 +3427,19 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         # and the other is in shadow, all the way from the brow to the tip.
         stroke(canvas, [(nx - 4, 144), (nx - 3, 158), (nx + 1, 170)], 1.6,
                (255, 242, 232, 62), blur=2.0)
-        stroke(canvas, [(nx + 5, 146), (nx + 6, 160), (nx + 7, 172)], 3.4,
-               (172, 112, 104, 66), blur=3.2)
+        stroke(canvas, [(nx + 5, 146), (nx + 6, 160), (nx + 7, 172)], 3.8,
+               (162, 100, 92, 92), blur=3.2)
         stroke(canvas, [(nx - 3, 148), (nx - 2, 162), (nx + 2, 174)], 2.0,
                (218, 158, 142, 52), blur=2.4)
         dot(canvas, nx + 1, 173, 5.4, (255, 250, 244, 72), blur=2.6)
         # Alar shadows either side of the tip, and the crease where each
         # wing meets the cheek: what stops a nose reading as a pale dot.
         for side in (-1, 1):
-            dot(canvas, nx + side * 11.5, 176, 6.0, (158, 100, 96, 68),
+            dot(canvas, nx + side * 11.5, 176, 6.0, (152, 94, 90, 88),
                 blur=2.6)
             stroke(canvas, [(nx + side * 5.0, 180), (nx + side * 10.5, 184),
-                            (nx + side * 13.5, 180)], 2.0,
-                   (146, 86, 86, 100), blur=1.7)
+                            (nx + side * 13.5, 180)], 2.2,
+                   (138, 78, 78, 128), blur=1.7)
             dot(canvas, nx + side * 9.0, 180, 2.6, (114, 56, 62, 190),
                 blur=0.8)
         stroke(canvas, [(nx - 14, 182), (nx, 187), (nx + 14, 182)], 1.8,
@@ -3075,12 +3460,12 @@ def _paint_head(canvas, yaw=0.0, eyes="open", mouth="rest", skin=True,
         for side in (-1, 1):
             bx = cx + side * EYE_DX * squash + shift
             # Brow hairs, laid along the direction the brow grows.
-            for hair in range(5):
-                t = hair / 4.0
-                hx = bx - side * (13.0 - 26.0 * t)
+            for hair in range(8):
+                t = hair / 7.0
+                hx = bx - side * (14.0 - 27.0 * t)
                 hy = EYE_Y - 17 + brow_dy[1] + t * 2.4
-                stroke(canvas, [(hx, hy), (hx + side * 6.5, hy - 2.2)], 0.8,
-                       (44, 30, 38, 150), blur=0.5)
+                stroke(canvas, [(hx, hy), (hx + side * 6.5, hy - 2.2)], 0.9,
+                       (38, 26, 34, 178), blur=0.5)
             # The crease above the lid: the socket reads as a socket because
             # of this line, not because of the orb inside it.
             stroke(canvas, [(bx - 15, EYE_Y - 12), (bx, EYE_Y - 17),
@@ -3321,18 +3706,48 @@ def draw_eyes(canvas, eyes="open", yaw=0.0, expression=None, pitch=0.0):
                    (206, 140, 150, 105), blur=2.0)
             continue
         if state == "closed":
-            # A lid, not a patch: skin over the orb, a lash curve, a crease.
-            paint_solid(canvas,
-                        mask_of([ring_points(ex, EYE_Y - 1, 20, 13,
-                                             samples=28)]),
-                        (244, 210, 202), 255, blur=2.4 * PX)
-            dot(canvas, ex, EYE_Y - 6, 14, (255, 244, 236, 40), blur=5)
-            stroke(canvas, [(ex - 16, EYE_Y - 1), (ex, EYE_Y + 6),
-                            (ex + 16, EYE_Y - 1)], 2.6, (58, 26, 44, 245),
-                   blur=0.8)
-            stroke(canvas, [(ex - 12, EYE_Y + 5), (ex, EYE_Y + 9),
-                            (ex + 12, EYE_Y + 3)], 1.4,
-                   (255, 226, 220, 145), blur=1.1)
+            # A closed lid: the orb's own opening filled with the face's skin
+            # tone, a shaded socket behind it, the lid crease above and the
+            # lash line where the lids meet. The old pale oval was brighter
+            # than the shaded face round it and read as a white bandage.
+            dot(canvas, ex, EYE_Y, 17, (128, 88, 104, 62), blur=6)
+            stroke(canvas, [(ex - 16, EYE_Y - 11), (ex, EYE_Y - 15),
+                            (ex + 16, EYE_Y - 11)], 2.4,
+                   (156, 108, 124, 46), blur=2.6)
+            lid_mask = mask_of([catmull([(ex - 18, EYE_Y - 1),
+                                         (ex - 8, EYE_Y - 8),
+                                         (ex + 8, EYE_Y - 8),
+                                         (ex + 18, EYE_Y - 1),
+                                         (ex + 8, EYE_Y + 6),
+                                         (ex - 8, EYE_Y + 6)],
+                                        8, closed=True)])
+            paint_solid(canvas, lid_mask, (212, 160, 138), 255,
+                        blur=2.4 * PX)
+            dot(canvas, ex, EYE_Y - 4, 11, (255, 226, 210, 22), blur=4)
+            # The upper lid sits in the socket's own shade: a soft band over
+            # the top of the lid keeps it from reading as a pale oval.
+            lid_shade = layer()
+            ImageDraw.Draw(lid_shade).ellipse(
+                scale_points(ellipse_box(ex, EYE_Y - 7, 21, 9)),
+                fill=(142, 88, 86, 92))
+            lid_shade = soft_blur(lid_shade, 2.2 * PX)
+            lid_shade.putalpha(ImageChops.multiply(
+                lid_shade.getchannel("A"), lid_mask))
+            canvas.alpha_composite(lid_shade)
+            # The crease above the lid, and the soft recess under the brow.
+            stroke(canvas, [(ex - 17, EYE_Y - 5), (ex, EYE_Y - 11),
+                            (ex + 17, EYE_Y - 5)], 1.8,
+                   (136, 80, 76, 140), blur=1.6)
+            # The lash line: the lids meet in a shallow curve that turns up
+            # at each corner, with a darker outer end.
+            stroke(canvas, [(ex - 16, EYE_Y - 1), (ex - 5, EYE_Y + 4),
+                            (ex + 5, EYE_Y + 4), (ex + 16, EYE_Y - 1)],
+                   2.4, (50, 22, 38, 242), blur=0.8)
+            stroke(canvas, [(ex - 11, EYE_Y + 6), (ex, EYE_Y + 9),
+                            (ex + 11, EYE_Y + 5)], 1.4,
+                   (255, 212, 200, 118), blur=1.2)
+            dot(canvas, ex + side * 15, EYE_Y - 2, 1.6,
+                (255, 250, 244, 85), blur=0.7)
             continue
         # A soft sclera set in a shadowed socket: a glowing disc read as a
         # doll's eye once the face stopped being a cartoon oval.
@@ -3366,25 +3781,36 @@ def draw_eyes(canvas, eyes="open", yaw=0.0, expression=None, pitch=0.0):
             dot(eye, ix, iy, IRIS_R + 2.4, (255, 52, 32, 44), blur=3.2)
             dot(eye, ix, iy, IRIS_R + 1.2, (78, 6, 12, 255))
             dot(eye, ix, iy, IRIS_R + 0.2, IRIS_DEEP + (255,))
-            dot(eye, ix, iy, IRIS_R - 1.2, IRIS + (255,))
+            dot(eye, ix, iy, IRIS_R - 1.4, IRIS + (255,))
+            # The lower iris catches bounce light from the cheek, so it is
+            # hotter than the top that sits under the lid: a flat disc of
+            # one colour is the first thing that reads as glass.
+            dot(eye, ix, iy + IRIS_R * 0.34, IRIS_R * 0.60,
+                (255, 132, 92, 150), blur=1.8)
             # Radial fibres and a limbal ring: without them the iris is a
             # flat disc that turns into a dot when the frame is scaled down.
-            for fibre in range(10):
-                a = math.pi * 2 * fibre / 10.0
-                stroke(eye, [(ix + math.cos(a) * 3.4,
-                              iy + math.sin(a) * 3.4),
-                             (ix + math.cos(a) * 6.2,
-                              iy + math.sin(a) * 6.2)], 0.8,
-                       (255, 198, 176, 132))
-            stroke(eye, ring_points(ix, iy, IRIS_R + 0.4, IRIS_R + 0.4), 1.0,
-                   (52, 2, 6, 215), closed=True)
+            for fibre in range(16):
+                a = math.pi * 2 * fibre / 16.0
+                stroke(eye, [(ix + math.cos(a) * 3.2,
+                              iy + math.sin(a) * 3.2),
+                             (ix + math.cos(a) * (IRIS_R - 0.4),
+                              iy + math.sin(a) * (IRIS_R - 0.4))], 0.85,
+                       (255, 206, 184, 120 if fibre % 2 else 168))
+            stroke(eye, ring_points(ix, iy, IRIS_R + 0.4, IRIS_R + 0.4), 1.3,
+                   (46, 2, 5, 232), closed=True)
+            stroke(eye, ring_points(ix, iy, IRIS_R - 1.5, IRIS_R - 1.5), 0.8,
+                   (255, 168, 128, 92), closed=True)
             # The upper lid throws a shadow across the top of the eyeball.
             # Without it the eye is a bright disc sitting on the face.
             dot(eye, ix, iy - IRIS_R * 0.9, IRIS_R * 1.2,
-                (100, 70, 82, 104), blur=2.6)
-            dot(eye, ix, iy, 2.8, (10, 22, 52, 255))
-            dot(eye, ix - 2.6, iy - 3.2, 1.9, (255, 255, 255, 250))
-            dot(eye, ix + 3.0, iy + 3.2, 1.1, (255, 255, 255, 180))
+                (96, 66, 78, 118), blur=2.6)
+            dot(eye, ix, iy, 3.0, (8, 18, 44, 255))
+            # One large window catchlight, a smaller one opposite it and a
+            # faint bounce at the bottom: a wet cornea, not a painted dot.
+            dot(eye, ix - 2.5, iy - 2.9, 2.2, (255, 255, 255, 252))
+            dot(eye, ix + 2.9, iy + 2.8, 1.2, (255, 232, 214, 195))
+            dot(eye, ix, iy + IRIS_R * 0.62, IRIS_R * 0.30,
+                (255, 148, 104, 118), blur=1.5)
             # The lid throws a shadow clear across the top of the eyeball,
             # iris included, and the corners sit in shadow too. An eyeball
             # with even light on it is the last thing that reads as a doll.
@@ -3498,6 +3924,22 @@ def draw_mouth(canvas, shape="closed", yaw=0.0):
     curve = float(spec.get("curve", 0.0))
     skew = float(spec.get("skew", 0.0))
     if not spec["open"]:
+        # Lips catch light like wet skin: a darker upper lip with the bow at
+        # the philtrum, a fuller lit lower lip, and the shadow it drops on
+        # the chin. This is what turns a drawn seam into a mouth.
+        weight = 0.72 if faint else 1.0
+        for s in (-1, 1):
+            stroke(canvas, [(cx + s * inner * 0.88, cy - 0.5),
+                            (cx + s * w * 0.30, cy - 5.6),
+                            (cx + s * 2.2, cy - 4.2)], 3.6,
+                   (166, 84, 96, int(150 * weight)), blur=1.5)
+        dot(canvas, cx, cy + 8.6, w * 0.40, (198, 112, 114,
+                                            int(115 * weight)), blur=3.2)
+        dot(canvas, cx - w * 0.08, cy + 7.2, w * 0.18,
+            (255, 226, 218, int(64 * weight)), blur=2.0)
+        stroke(canvas, [(cx - w * 0.34, cy + 16.5), (cx, cy + 19.0),
+                        (cx + w * 0.34, cy + 16.5)], 2.8,
+               (130, 68, 80, int(92 * weight)), blur=3.0)
         if curve or skew:
             # A smiling or unhappy seam, with the lip pad riding the arc.
             # `skew` tips one corner: the difference between a smile and a
@@ -3940,8 +4382,7 @@ def draw_hair(canvas, yaw=0.0, pitch=0.0, hat=False):
         (cx + 27, 96), (cx + 22, 106), (cx + 18, 112),
         (cx + 10, 107), (cx + 2, 111), (cx - 7, 106), (cx - 13, 110),
     ]], 10, closed=True)
-    spikes = []
-    for x0, y0, tip, half, lean in (
+    spike_specs = (
             (-29, 100, 52, 8, -10), (-24, 92, 34, 8, -8),
             (-19, 80, 18, 8, -5), (-13, 64, 5, 8, -3),
             (-5, 58, 1, 8, -1), (4, 56, 2, 8, 2),
@@ -3952,7 +4393,9 @@ def draw_hair(canvas, yaw=0.0, pitch=0.0, hat=False):
             # Loose clumps at the sides break the outline: a mohawk edge
             # is never one clean line.
             (-33, 84, 58, 6, -13), (34, 86, 62, 6, 14),
-            (-30, 70, 40, 5, -11), (31, 68, 42, 5, 12)):
+            (-30, 70, 40, 5, -11), (31, 68, 42, 5, 12))
+    spikes = []
+    for x0, y0, tip, half, lean in spike_specs:
         spikes.append([(cx + x0 - half, y0 + dy),
                        (cx + x0 + lean, tip + dy),
                        (cx + x0 + half, y0 + dy)])
@@ -3982,6 +4425,31 @@ def draw_hair(canvas, yaw=0.0, pitch=0.0, hat=False):
                (34, 3, 8, alpha), blur=4.0)
     roots.putalpha(ImageChops.multiply(roots.getchannel("A"), hair_mask))
     canvas.alpha_composite(roots)
+
+    # Each spike is lit as its own blade: the edge towards the key light
+    # catches a warm highlight, the far edge drops into shade, and a hot
+    # line runs up the middle. That is what makes the crest read as a mass
+    # of separate spikes in space, not one red silhouette.
+    blade = layer()
+    bpen = ImageDraw.Draw(blade)
+    for x0, y0, tip, half, lean in spike_specs:
+        base_y = y0 + dy
+        tip_pt = (cx + x0 + lean, tip + dy)
+        left_base = (cx + x0 - half, base_y)
+        right_base = (cx + x0 + half, base_y)
+        bpen.line(scale_points([left_base, tip_pt]),
+                  fill=(255, 178, 132, 118),
+                  width=max(1, int(1.5 * PX)))
+        bpen.line(scale_points([right_base, tip_pt]),
+                  fill=(26, 2, 6, 150),
+                  width=max(1, int(1.8 * PX)))
+        bpen.line(scale_points([((left_base[0] + right_base[0]) / 2.0,
+                                 base_y),
+                                (tip_pt[0], tip_pt[1] + 7.0)]),
+                  fill=(255, 92, 54, 68), width=max(1, int(1.0 * PX)))
+    blade = soft_blur(blade, 0.8 * PX)
+    blade.putalpha(ImageChops.multiply(blade.getchannel("A"), hair_mask))
+    canvas.alpha_composite(blade)
 
     # The front of the crest ends in separate hairs, not on a cut line: a
     # few short strands cross the edge onto the crop, the way the cut end
@@ -4219,7 +4687,7 @@ def hell_soul_front(canvas, figure, strength=1.0, seed=7):
 def frame_body(pose="arms_out"):
     figure = Figure(pose=pose)
     canvas = figure.img
-    sparks(canvas, seed=sum(ord(c) for c in pose) % 997)
+    sparks(canvas, seed=sum(ord(c) for c in IDLE_REST.get(pose, pose)) % 997)
     return figure.draw()
 
 
@@ -4241,7 +4709,8 @@ def frame_overlay(kind, state):
         canvas.alpha_composite(head_layer(mouth="none"))
         dot(canvas, FACE_CX, MOUTH_Y + 16, 26, (150, 96, 118, 45), blur=9)
         draw_mouth(canvas, state)
-    return canvas
+    # The same grade the base head carries, so the overlay matches it.
+    return finish_layer(canvas)
 
 
 EXPRESSION_FRAMES = ("happy", "sad", "angry", "surprised", "stressed",
@@ -4297,7 +4766,7 @@ def frame_turn(direction):
     """The turned head, ready to paint over the resting body."""
     canvas = layer()
     canvas.alpha_composite(head_layer(yaw=-0.55 if direction == "left" else 0.55))
-    return canvas
+    return finish_layer(canvas)
 
 
 def frame_teleport(base):
@@ -4327,6 +4796,85 @@ def surface_grain(image, amount=0.040, block=2.6, seed=5):
     delta = ((np.asarray(tooth, dtype=np.float32)[:, :, None] - 128.0)
              / 128.0 * amount)
     arr[:, :, :3] = np.clip(arr[:, :, :3] * (1.0 + delta * alpha), 0, 255)
+    return Image.fromarray(arr.astype(np.uint8), "RGBA")
+
+
+def finish_layer(image):
+    """One grade for a whole layer: key light, rim, bloom and tone.
+
+    The part shaders model each surface on its own. This pass lights the
+    whole piece as one solid from one upper-left key, so every part shares
+    the same light and the picture reads as a rendered volume instead of a
+    set of flat fills. It runs on the body alone and on the head alone, so
+    a head overlay gets exactly the same pixels as the head of a base frame.
+    """
+    if image.mode != "RGBA":
+        return image
+    bbox = image.getchannel("A").getbbox()
+    if not bbox:
+        return image
+    pad = 64
+    box = (max(0, bbox[0] - pad), max(0, bbox[1] - pad),
+           min(image.width, bbox[2] + pad), min(image.height, bbox[3] + pad))
+    out = _finish_crop(image.crop(box))
+    if box == (0, 0, image.width, image.height):
+        return out
+    full = image.copy()
+    full.paste(out, (box[0], box[1]))
+    return full
+
+
+def _finish_crop(image):
+    """The finish pass itself, on the crop whose coverage is painted."""
+    arr = np.asarray(image, dtype=np.float32).copy()
+    alpha = arr[:, :, 3] / 255.0
+    if float(alpha.max()) <= 0.0:
+        return image
+    a_chan = image.getchannel("A")
+    # Shape from silhouette: blur the coverage and use its slope as a normal.
+    h = np.asarray(soft_blur(a_chan, 26.0), dtype=np.float32) / 255.0
+    gy, gx = np.gradient(h)
+    nx, ny = -gx * 3.4, -gy * 3.4
+    nz = np.ones_like(nx)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx *= inv
+    ny *= inv
+    nz *= inv
+    klx, kly, klz = -0.46, -0.62, 0.42
+    kln = math.sqrt(klx * klx + kly * kly + klz * klz)
+    klx, kly, klz = klx / kln, kly / kln, klz / kln
+    lam = nx * klx + ny * kly + nz * klz
+    rgb = arr[:, :, :3]
+    rgb *= (1.0 + 0.60 * (lam - klz) * alpha)[:, :, None]
+    # Cool rim where a surface turns away from the key: the room's light
+    # wraps the right and lower edges, the way it does on a real object.
+    edge = np.clip((alpha - np.asarray(soft_blur(a_chan, 7.0),
+                                       dtype=np.float32) / 255.0)
+                   * 2.6, 0.0, 1.0) * alpha
+    facing = np.clip(-(nx * klx + ny * kly) * 1.7, 0.0, 1.0)
+    rim = (edge * facing)[:, :, None]
+    rgb += rim * np.array((150.0, 190.0, 255.0),
+                          dtype=np.float32)[None, None, :] * 0.40
+    # Soft bloom on the hot pixels: chrome, lit tracks, crest tips.
+    lum = rgb[:, :, 0] * 0.299 + rgb[:, :, 1] * 0.587 + rgb[:, :, 2] * 0.114
+    hot = np.clip((lum - 168.0) / 87.0, 0.0, 1.0) * alpha
+    hot_img = Image.fromarray(np.clip(hot * 255.0, 0, 255).astype(np.uint8),
+                              "L")
+    halo = np.asarray(soft_blur(hot_img, 10.0), dtype=np.float32) / 255.0
+    rgb += rgb * (halo * 0.36)[:, :, None]
+    # Filmic tone: a gentle S-curve, more colour, warm light and cool shade.
+    x = np.clip(rgb / 255.0, 0.0, 1.0)
+    x = x + 0.14 * (x - 0.5) * (4.0 * x * (1.0 - x))
+    l2 = (x[:, :, 0] * 0.299 + x[:, :, 1] * 0.587
+          + x[:, :, 2] * 0.114)[:, :, None]
+    x = l2 + (x - l2) * 1.16
+    hi = np.clip((l2 - 0.55) / 0.45, 0.0, 1.0) * alpha[:, :, None]
+    lo = np.clip((0.42 - l2) / 0.42, 0.0, 1.0) * alpha[:, :, None]
+    x = x + hi * np.array((0.038, 0.020, 0.000),
+                          dtype=np.float32)[None, None, :]
+    x = x + lo * np.array((0.000, 0.008, 0.030),
+                          dtype=np.float32)[None, None, :]
+    arr[:, :, :3] = np.clip(x * 255.0, 0.0, 255.0)
     return Image.fromarray(arr.astype(np.uint8), "RGBA")
 
 
@@ -4365,6 +4913,12 @@ def build(out_dir, only=None):
         for index, pose in enumerate(("arms_out", "arms_down",
                                       "arms_crossed")):
             name = "base" if index == 0 else f"base{index}"
+            written.append(save(body(pose).copy(),
+                                os.path.join(out_dir, f"{name}.png")))
+    for name, pose in (("base_idle", "arms_out_idle"),
+                       ("base1_idle", "arms_down_idle"),
+                       ("base2_idle", "arms_crossed_idle")):
+        if want(name):
             written.append(save(body(pose).copy(),
                                 os.path.join(out_dir, f"{name}.png")))
     if want("breathing"):

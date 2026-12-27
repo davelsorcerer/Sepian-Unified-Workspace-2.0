@@ -8,6 +8,106 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+/* Public site (sepian6.com): chat and the browser-only plugins only. Every
+   owner control is taken out of the page here, and the server refuses its
+   pages and APIs. */
+const PUBLIC_MODE = window.SEPIAN_MODE === "public";
+/* Plugins that run fully in the browser. Other plugins need the owner's computer. */
+const PUBLIC_PLUGINS = new Set(["btn-tunes", "btn-homo", "btn-gary", "btn-write"]);
+if (PUBLIC_MODE) {
+  /* Hide, do not remove: app.js and house.js wire listeners to these nodes. */
+  const hide = [
+    "#btn-sys", "#menu-sys", "#btn-vis", "#menu-vis", "#btn-life",
+    "#menu-life", "#btn-soc", "#menu-soc", "#btn-device", "#menu-device",
+    "#menu-lights", "#menu-desktop", "#menu-audio", "#menu-models",
+    "#menu-inst", "#menu-main", "#menu-qs", "#menu-video", "#menu-mood",
+    "#menu-detector", "#btn-listen", "#btn-barge", "#btn-generation-over",
+    "#coder-panel", "#vision-panel", "#terminal-panel", ".tv-link-card",
+    ".lb-settings",
+  ];
+  for (const sel of hide) {
+    $$(sel).forEach((node) => { node.style.display = "none"; });
+  }
+  for (const btn of $$("#menu-plugins .homo-launch")) {
+    if (!PUBLIC_PLUGINS.has(btn.id)) btn.style.display = "none";
+  }
+  /* Do not load the owner-only app frames in the public page. */
+  for (const id of ["#coder-frame", "#vision-frame"]) {
+    const frame = $(id);
+    if (frame) frame.removeAttribute("src");
+  }
+  /* The public page shows the new name at the top in Sepian red. */
+  document.body.classList.add("public-mode");
+  document.title = "HoMo os-Sepian ui";
+  const brandTitle = $(".app-header .brand h1");
+  if (brandTitle) {
+    brandTitle.innerHTML = '<span class="brand-main">HoMo</span> '
+      + '<span class="brand-sub">os-</span>'
+      + '<span class="brand-main">Sepian</span> '
+      + '<span class="brand-sub">ui</span>';
+  }
+  const brandSub = $(".app-header .brand .subtitle");
+  if (brandSub) brandSub.textContent = "Sepian public chat";
+
+  /* Public plugins open full screen over the main page and close back to it. */
+  const PUBLIC_PLUGIN_VIEWS = {
+    "btn-homo": ["/homo", "HoMo Browser"],
+    "btn-tunes": ["/tunes", "HoMo Tunes"],
+    "btn-gary": ["/gary", "HoMo Gary"],
+    "btn-write": ["/write/", "HoMo Write"],
+  };
+  const appOverlay = el("div", {
+    id: "public-app-overlay", class: "public-app-overlay", hidden: true,
+    role: "dialog", "aria-modal": "true",
+    "aria-labelledby": "public-app-title",
+  });
+  const appBar = el("div", { class: "public-app-bar" });
+  appBar.append(
+    el("strong", { id: "public-app-title", class: "public-app-title", text: "Plugin" }),
+    el("button", { type: "button", id: "public-app-close", class: "btn small", text: "Close" }),
+  );
+  const appFrame = el("iframe", {
+    id: "public-app-frame", title: "Public plugin", allow: "autoplay; fullscreen",
+  });
+  appOverlay.append(appBar, appFrame);
+  document.body.append(appOverlay);
+  const appTitle = $("#public-app-title", appOverlay);
+  const appClose = $("#public-app-close", appOverlay);
+  let appReturnFocus = null;
+  function openPublicApp(path, label, button) {
+    appTitle.textContent = label;
+    appFrame.title = label;
+    appFrame.src = path;
+    appOverlay.hidden = false;
+    document.body.classList.add("public-app-open");
+    appReturnFocus = button || null;
+    appClose.focus();
+  }
+  function closePublicApp() {
+    if (appOverlay.hidden) return;
+    appOverlay.hidden = true;
+    appFrame.src = "about:blank";
+    document.body.classList.remove("public-app-open");
+    if (appReturnFocus && appReturnFocus.focus) appReturnFocus.focus();
+    appReturnFocus = null;
+  }
+  appClose.addEventListener("click", closePublicApp);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !appOverlay.hidden) closePublicApp();
+  });
+  for (const [id, [path, label]] of Object.entries(PUBLIC_PLUGIN_VIEWS)) {
+    const button = document.getElementById(id);
+    if (!button) continue;
+    button.removeAttribute("data-action");
+    button.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      closeMenus();
+      openPublicApp(path, label, button);
+    });
+  }
+}
+
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -54,6 +154,11 @@ const view = {
   lastHead: null,
   blinkOn: false,
   blinkStarted: false,
+  localSpeech: false,
+  localSpeechHold: false,
+  localVisemes: null,
+  localViseme: null,
+  localSpeechTimer: null,
   animKey: null,
   animIdx: 0,
   animHold: false,
@@ -73,13 +178,18 @@ const view = {
    reply audio is playing so the microphone does not hear the speaker. */
 const phone = {
   active: false,
+  starting: false,
+  wake: false,
   stream: null,
   ctx: null,
   analyser: null,
   source: null,
   recorder: null,
   chunks: [],
+  ring: [],
+  headerChunk: null,
   recording: false,
+  finishing: false,
   discard: false,
   mime: "",
   speechSince: 0,
@@ -92,6 +202,8 @@ const phone = {
   hold: false,
   holdToken: 0,
   restartTimer: null,
+  noteTimer: null,
+  noteUntil: 0,
 };
 
 const REDUCE_MOTION = !!(window.matchMedia
@@ -123,6 +235,19 @@ function chatQuery() {
   return "?chat=" + encodeURIComponent(CHAT_ID);
 }
 
+/* The chat id the server chose for this page (usually the account's house
+   chat). If an owner moves the account to another house, the next reply or
+   state check sees the new id and reloads into that house's chat. */
+let serverChat = "";
+function noteServerChat(chat) {
+  if (!chat) return;
+  if (serverChat && serverChat !== chat) {
+    location.reload();
+    return;
+  }
+  serverChat = chat;
+}
+
 async function api(path, options = {}) {
   const { quiet = false, ...rest } = options;
   const opts = Object.assign({ headers: {} }, rest);
@@ -134,6 +259,11 @@ async function api(path, options = {}) {
   if (res.status === 401) {
     let data = null;
     try { data = await res.json(); } catch (e) { data = null; }
+    if (PUBLIC_MODE) {
+      const err = new Error("not available");
+      err.locked = true;
+      throw err;
+    }
     if (data && data.needs_account) {
       /* Sepian now answers only a signed-in account. The server page is the
          sign-in form, so a stale tab follows it there. */
@@ -163,8 +293,19 @@ async function api(path, options = {}) {
   return data;
 }
 
+/* Lights menu actions go to /api/lights/action, where the server picks the
+   house from the signed-in account. Everything else stays on /api/action. */
+const LIGHT_ACTION_NAMES = new Set([
+  "lights_all_off", "rainbow_lights_on", "rainbow_lights_beat_on",
+  "rainbow_lights_off", "fire_lights_on", "fire_lights_beat_on",
+  "fire_lights_off", "fade_lights_on", "fade_lights_beat_on",
+  "fade_lights_off", "beat_lights_toggle", "beat_lights_on",
+  "beat_lights_off", "beat_lights_mode",
+]);
+
 function action(name, extra = {}) {
-  return api("/api/action", { method: "POST", body: Object.assign({ name, chat: CHAT_ID }, extra) })
+  const path = LIGHT_ACTION_NAMES.has(name) ? "/api/lights/action" : "/api/action";
+  return api(path, { method: "POST", body: Object.assign({ name, chat: CHAT_ID }, extra) })
     .catch((e) => { if (!e.locked) toast(`${name} failed: ${e.message}`, true); });
 }
 
@@ -397,6 +538,34 @@ function setLayer(id, url) {
   img.classList.add("on");
 }
 
+/* The mouth shape changes every ~80-110 ms while Adam speaks. Swap the
+   new shape onto the other mouth layer and let CSS fade the two frames
+   into each other, so the lips move like speech instead of popping. */
+function setVisemeLayers(url) {
+  const layers = [$("#face-viseme"), $("#face-viseme-b")].filter(Boolean);
+  if (!layers.length) return;
+  if (!url) {
+    for (const img of layers) img.classList.remove("on");
+    view.visemeActive = null;
+    view.visemeUrl = "";
+    return;
+  }
+  let active = view.visemeActive;
+  if (!active || !layers.includes(active)) active = layers[0];
+  if (view.visemeUrl === url && active.classList.contains("on")) {
+    for (const img of layers) {
+      if (img !== active) img.classList.remove("on");
+    }
+    return;
+  }
+  const next = layers.find((img) => img !== active) || active;
+  if (next.getAttribute("src") !== url) next.setAttribute("src", url);
+  next.classList.add("on");
+  if (next !== active) active.classList.remove("on");
+  view.visemeActive = next;
+  view.visemeUrl = url;
+}
+
 /* A room switch plays the teleport frames once: A, B, A for one second
    each. The frames are full-canvas art, so this covers the stage while the
    new room settles in underneath. */
@@ -531,6 +700,20 @@ function setFace(face) {
     const preload = new Image();
     preload.src = url;
   }
+  for (const url of Object.values(face.base_idle || {})) {
+    if (!url || view.basePreloaded.has(url)) continue;
+    view.basePreloaded.add(url);
+    const preload = new Image();
+    preload.src = url;
+  }
+  /* Mouth shapes decode ahead of time, so a cross-fade never waits for
+     the browser to fetch a frame in the middle of a sentence. */
+  for (const url of Object.values(face.visemes || {})) {
+    if (!url || view.basePreloaded.has(url)) continue;
+    view.basePreloaded.add(url);
+    const preload = new Image();
+    preload.src = url;
+  }
   for (const url of (Array.isArray(face.teleport) ? face.teleport : [])) {
     if (!url || view.teleportPreloaded.has(url)) continue;
     view.teleportPreloaded.add(url);
@@ -592,8 +775,10 @@ const ANIM_SOUNDS = {
    fast enough to read as a gesture. Anything unlisted keeps the old pace. */
 const ANIM_FRAME_MS = {
   wave: 560, shakehead: 380, laugh: 260, slap: 300, bow: 620,
+  nod: 260, thumbsup: 360,
   happy: 420, excited: 320, uncertain: 900, sarcastic: 700, sad: 1000,
   angry: 480, surprised: 400, stressed: 900, shrug: 900,
+  turn_left: 420, turn_right: 420, walk: 220,
 };
 let animSteppedAt = 0;
 
@@ -624,6 +809,7 @@ const quizRow = $("#quiz-row");
 const quizAnswerEl = $("#quiz-answer");
 const quizResultEl = $("#quiz-result");
 const wideBtn = $("#btn-cartoon");
+const abcBtn = $("#btn-abc-cartoon");
 const wideStateEl = $("#wide-state");
 
 const boardState = {
@@ -795,6 +981,25 @@ function applyWide(on) {
   setTimeout(() => { fitFullHead(); }, 0);
 }
 
+/* Cartoon mode changes by itself: it opens wide while a show or a cartoon
+   scene runs, and closes again when the show ends, unless the person
+   pressed the button to leave early. */
+function syncAutoWide() {
+  const want = castState.script.length > 0
+    || (!!cartoon.scene && cartoon.scene !== "plain");
+  if (want) {
+    if (!castState.autoWide) {
+      castState.autoWide = true;
+      if (!document.body.classList.contains("cartoon-wide")) applyWide(true);
+    }
+  } else if (castState.autoWide) {
+    castState.autoWide = false;
+    applyWide(false);
+    api("/api/wide", { method: "POST", body: { on: false } })
+      .catch(() => {});
+  }
+}
+
 function clearQuiz() {
   quiz.active = false;
   quiz.question = "";
@@ -929,9 +1134,31 @@ if (quizPanel) {
 if (wideBtn) {
   wideBtn.addEventListener("click", () => {
     const on = !document.body.classList.contains("cartoon-wide");
+    castState.autoWide = false;
     applyWide(on);
     api("/api/wide", { method: "POST", body: { on } })
       .catch((e) => toast(`Cartoon mode failed: ${e.message}`, true));
+  });
+}
+
+if (abcBtn) {
+  abcBtn.addEventListener("click", async () => {
+    if (abcBtn.disabled) return;
+    const label = abcBtn.textContent;
+    abcBtn.disabled = true;
+    abcBtn.textContent = "Starting…";
+    try {
+      const data = await api("/api/cartoon/abc", {
+        method: "POST", body: {},
+      });
+      const minutes = Math.round((Number(data && data.seconds) || 900) / 60);
+      toast(`ABC cartoon started. It runs about ${minutes} minutes.`);
+    } catch (e) {
+      if (!e.locked) toast(`ABC cartoon failed: ${e.message}`, true);
+    } finally {
+      abcBtn.disabled = false;
+      abcBtn.textContent = label;
+    }
   });
 }
 
@@ -963,8 +1190,25 @@ function faceForFeel(feel) {
 function applyHead(h) {
   if (!h) return;
   view.lastHead = h;
+  /* HoMo Phone owner app: tell the native Adam (lock screen, live
+     wallpaper, offline home) when Adam waves, so he waves there too. */
+  const nativeAnim = String(h.anim || "");
+  const nativeKey = nativeAnim + "|" + String(h.mood || "");
+  if (view.nativeHeadKey !== nativeKey) {
+    view.nativeHeadKey = nativeKey;
+    try {
+      if (window.SepianOwner && typeof SepianOwner.head === "function") {
+        SepianOwner.head(JSON.stringify({
+          anim: nativeAnim,
+          mood: String(h.mood || ""),
+          anim_ms: Math.round(Number(h.anim_left || 0) * 1000),
+        }));
+      }
+    } catch (e) { /* page opened in a normal browser */ }
+  }
   applyBoard(h.board);
   applyWide(h.wide);
+  if (castState.autoWide) applyWide(true);
   const showFace = faceForFeel(castState.adamFeel);
   if (showFace) h = Object.assign({}, h, showFace);
   const face = view.face;
@@ -988,7 +1232,13 @@ function applyHead(h) {
      normal folder is an overlay. `still` hides the shared face, but a
      named-base still combo still needs its overlay frames. Keep the frame
      counter on the key so a new mood starts at frame one. */
-  const speaking = !!h.speaking;
+  /* This device plays the reply clip itself, so its mouth runs on the
+     clip's own clock (hostAudio.currentTime) instead of the host's
+     delayed lip-sync stream. After the clip ends, ignore the host stream
+     until the host also reports the reply over. */
+  if (!h.speaking) view.localSpeechHold = false;
+  const remoteSpeaking = !!h.speaking && !view.localSpeechHold;
+  const speaking = !!(view.localSpeech || remoteSpeaking);
   /* A mood that has its own mouth frames holds its still picture while he
      speaks: its folder animation is full-body art with one fixed mouth,
      which would cover the moving one. An explicit tool animation (h.anim)
@@ -1013,8 +1263,9 @@ function applyHead(h) {
     ? face.combo_viseme_offsets : {};
   const visemeOffset = isBaseAnim && !freezeFace
     ? visemeOffsets[key] : null;
-  const visemeLayer = $("#face-viseme");
-  if (visemeLayer) {
+  for (const id of ["face-viseme", "face-viseme-b"]) {
+    const visemeLayer = $("#" + id);
+    if (!visemeLayer) continue;
     if (Array.isArray(visemeOffset) && visemeOffset.length >= 2) {
       const size = Array.isArray(face.size) ? face.size : [1024, 1536];
       const width = Number(size[0]) || 1024;
@@ -1077,14 +1328,19 @@ function applyHead(h) {
   const moodMouths = (face.mood_visemes || {})[moodKey] || null;
   const moodShown = !!(moodUrl && !isBaseAnim && !freezeFace);
   const visemes = (moodShown && moodMouths) || face.visemes || {};
-  const liveViseme = !freezeFace && speaking && h.viseme
-    ? (visemes[String(h.viseme).toUpperCase()] || "") : "";
-  /* The resting portrait uses the dedicated closed mouth; a mood picture
-     already has a mouth of its own, so it gets no closed mouth on top. */
+  const shownViseme = view.localSpeech
+    ? view.localViseme : (remoteSpeaking ? h.viseme : null);
+  const liveViseme = !freezeFace && speaking && shownViseme
+    ? (visemes[String(shownViseme).toUpperCase()] || "") : "";
+  /* At rest the photo smile shows with no mouth layer on top. While he
+     speaks, a missing viseme (a pause between words) shows the closed-lip
+     mouth, so the overlay never blinks off and the face does not flash
+     its wide smile in every gap. A mood picture uses its own mouths. */
+  const closedMouth = (moodShown && moodMouths)
+    ? (moodMouths.M || "") : ((face.visemes || {}).M || "");
   const visemeUrl = freezeFace ? ""
-    : (liveViseme || ((!speaking && !blinking && !moodShown)
-       ? (face.visemes || {}).M || "" : ""));
-  setLayer("face-viseme", visemeUrl);
+    : (liveViseme || (speaking ? closedMouth : ""));
+  setVisemeLayers(visemeUrl);
 
   /* Head-turn overlays while a blocking tool runs. */
   setLayer("face-turn",
@@ -1098,6 +1354,22 @@ function applyHead(h) {
     setLayer("face-anim", frames[view.animIdx % frames.length]);
   } else {
     setLayer("face-anim", "");
+  }
+
+  /* In-place breathing: the resting body's twin (same face, arms moved a
+     little) cross-fades over it from CSS while the plain body is what
+     shows, so Adam moves gently while he stands. A mood picture, a held
+     pose, a still combo or a turned head replaces the body, so the twin
+     waits underneath until the plain body comes back. */
+  const idlePartners = (face.base_idle && typeof face.base_idle === "object")
+    ? face.base_idle : {};
+  const idleUrl = (baseUrl && !isBaseAnim && !freezeFace && !moodShown)
+    ? (idlePartners[baseUrl] || "") : "";
+  if (idleUrl && !REDUCE_MOTION) {
+    setLayer("face-idle", idleUrl);
+  } else {
+    const idleLayer = $("#face-idle");
+    if (idleLayer) idleLayer.classList.remove("on");
   }
 
   /* The kit is a worn set, not a body frame. Each item is one transparent
@@ -1140,18 +1412,29 @@ function applyHead(h) {
    both stop the stage. */
 
 const MOTION_SECONDS = {
-  idle: 4.2, walk: 1.1, run: 0.7, hop: 0.95,
-  dance: 1.4, float: 5.0, shake: 0.4, strut: 1.05,
-  wave: 1.6, bow: 1.8, spin: 1.2, sit: 2.4, cast: 2.2, bark: 1.1,
+  idle: 4.2, walk: 1.1, run: 0.7, hop: 0.95, jump: 1.1,
+  dance: 1.4, float: 5.0, fly: 3.4, swim: 1.9, shake: 0.4,
+  strut: 1.05, sneak: 2.1, wave: 1.6, bow: 1.8, spin: 1.2,
+  sit: 2.4, lie: 3.4, sleep: 5.0, kneel: 2.6, crouch: 2.4,
+  stretch: 2.6, clap: 1.2, cheer: 1.4, nod: 1.6, kick: 1.1,
+  cast: 2.2, bark: 1.1, stir: 2.6, add_egg: 2.4, pour: 2.6,
+  reach: 1.6, blow: 1.8, taste: 2.0, wipe: 2.0,
 };
 
 const cartoon = {
   canvas: null, ctx: null, parts: null, scene: "", motion: "",
-  motionSpeed: 1, motionFrames: 24, spriteKey: "",
+  motionSpeed: 1, motionFrames: 24, spriteKey: "", fieldPicked: 0,
   speed: 1, time: 0, last: 0, raf: 0,
   width: 0, height: 0, dpr: 1,
   headScene: "", headSpeed: 1,   // the stage's own scene, for after a show
+  /* The kitchen stage: running sink water, lit stove burners, an open
+     oven door and baking. `ovenAnim` eases the door between open and
+     closed; `bakeUntil` is a local clock for a scripted bake. */
+  kitchen: { sink: false, stove: false, oven: false, baking: false,
+    ovenAnim: 0, bakeUntil: 0, bakeSeconds: 0 },
 };
+
+const KITCHEN_HOLDERS = new Set(["sink", "stove", "oven"]);
 
 function clampRate(value) {
   const rate = Number(value);
@@ -1754,56 +2037,369 @@ const SCENE_DRAW = {
   },
 
   kitchen(c, w, h, t, p) {
-    paintSky(c, w, h, [[0, "#f2e3cf"], [0.55, "#e6d3ba"],
-      [0.56, "#c9a97f"], [1, "#a8875c"]]);
+    const k = cartoon.kitchen;
+    const floorY = h * 0.62;
+    paintSky(c, w, h, [[0, "#f2e3cf"], [0.5, "#e8d6bd"],
+      [0.62, "#ddc49f"], [1, "#b99568"]]);
+    /* Tiled wall. */
     c.strokeStyle = "rgba(255, 255, 255, 0.5)";
     c.lineWidth = Math.max(1, w * 0.003);
-    for (let x = 0; x < w; x += w * 0.09) {
+    for (let x = 0; x < w; x += w * 0.085) {
       c.beginPath();
       c.moveTo(x, 0);
-      c.lineTo(x, h * 0.5);
+      c.lineTo(x, floorY);
       c.stroke();
     }
-    for (let y = 0; y < h * 0.5; y += h * 0.06) {
+    for (let y = 0; y < floorY; y += h * 0.055) {
       c.beginPath();
       c.moveTo(0, y);
       c.lineTo(w, y);
       c.stroke();
     }
+    /* Tiled floor. */
+    c.fillStyle = "#c9a97f";
+    c.fillRect(0, floorY, w, h - floorY);
+    c.strokeStyle = "rgba(120, 80, 40, 0.25)";
+    c.lineWidth = Math.max(1, w * 0.003);
+    for (let i = 0; i < 7; i += 1) {
+      const y = floorY + (i + 1) * h * 0.07;
+      c.beginPath();
+      c.moveTo(0, y);
+      c.lineTo(w, y);
+      c.stroke();
+    }
+    for (let i = 0; i < 10; i += 1) {
+      const x = w * (i * 0.125 + 0.06);
+      c.beginPath();
+      c.moveTo(x, floorY);
+      c.lineTo(x - w * 0.06, h);
+      c.stroke();
+    }
+    /* Shelf with jars, top left. */
     c.fillStyle = "#8a5a30";
-    c.fillRect(w * 0.05, h * 0.31, w * 0.42, h * 0.02);
+    c.fillRect(w * 0.05, h * 0.20, w * 0.40, h * 0.018);
     const jars = ["#e84545", "#f2c744", "#3fa757", "#3b7dd8"];
     jars.forEach((color, i) => {
-      const jx = w * (0.08 + i * 0.095);
+      const jx = w * (0.075 + i * 0.088);
       c.fillStyle = color;
-      c.fillRect(jx, h * 0.23, w * 0.055, h * 0.075);
+      c.fillRect(jx, h * 0.13, w * 0.052, h * 0.07);
       c.fillStyle = "#f8f4ea";
-      c.fillRect(jx, h * 0.21, w * 0.055, h * 0.02);
+      c.fillRect(jx, h * 0.112, w * 0.052, h * 0.018);
     });
+    /* Window, top right. */
     c.fillStyle = "#bfe4fb";
-    c.fillRect(w * 0.62, h * 0.10, w * 0.28, h * 0.24);
+    c.fillRect(w * 0.66, h * 0.08, w * 0.27, h * 0.20);
     c.strokeStyle = "#f8f4ea";
     c.lineWidth = Math.max(2.5, w * 0.011);
-    c.strokeRect(w * 0.62, h * 0.10, w * 0.28, h * 0.24);
+    c.strokeRect(w * 0.66, h * 0.08, w * 0.27, h * 0.20);
     c.beginPath();
-    c.moveTo(w * 0.76, h * 0.10);
-    c.lineTo(w * 0.76, h * 0.34);
+    c.moveTo(w * 0.795, h * 0.08);
+    c.lineTo(w * 0.795, h * 0.28);
     c.stroke();
-    c.fillStyle = "#4a4a55";
-    c.fillRect(w * 0.28, h * 0.74, w * 0.40, h * 0.045);
-    c.fillStyle = "#c0392b";
+
+    const topY = h * 0.56;
+    const slab = h * 0.035;
+
+    /* ---- left counter and sink ---- */
+    c.fillStyle = "#8a5a30";
+    c.fillRect(w * 0.02, topY, w * 0.34, slab);
+    c.fillStyle = "#7a4d28";
+    c.fillRect(w * 0.03, topY + slab, w * 0.32, h * 0.36);
+    c.fillStyle = "#6b4323";
+    c.fillRect(w * 0.05, topY + slab + h * 0.03, w * 0.13, h * 0.14);
+    c.fillRect(w * 0.20, topY + slab + h * 0.03, w * 0.13, h * 0.14);
+    c.fillStyle = "#c9a05c";
+    c.fillRect(w * 0.16, topY + slab + h * 0.08, w * 0.012, h * 0.04);
+    c.fillRect(w * 0.31, topY + slab + h * 0.08, w * 0.012, h * 0.04);
+    /* Sink basin. */
+    const basinX = w * 0.055;
+    const basinW = w * 0.25;
+    c.fillStyle = "#b9c4d0";
     c.beginPath();
-    c.arc(w * 0.42, h * 0.72, w * 0.048, Math.PI, 0);
+    if (c.roundRect) c.roundRect(basinX, topY - h * 0.004, basinW, h * 0.036, h * 0.01);
+    else c.rect(basinX, topY - h * 0.004, basinW, h * 0.036);
     c.fill();
-    c.strokeStyle = "rgba(255, 255, 255, 0.45)";
-    c.lineWidth = Math.max(1.5, h * 0.005);
-    for (const dx of [-0.02, 0.02]) {
+    c.fillStyle = "#7f8ea0";
+    c.beginPath();
+    if (c.roundRect) c.roundRect(basinX + w * 0.012, topY + h * 0.002, basinW - w * 0.024, h * 0.022, h * 0.008);
+    else c.rect(basinX + w * 0.012, topY + h * 0.002, basinW - w * 0.024, h * 0.022);
+    c.fill();
+    /* Faucet: base, neck, spout and handle. */
+    const tapX = w * 0.18;
+    const tapY = topY - h * 0.004;
+    c.strokeStyle = "#d8dde6";
+    c.lineWidth = Math.max(3, w * 0.016);
+    c.lineCap = "round";
+    c.beginPath();
+    c.moveTo(tapX, tapY);
+    c.lineTo(tapX, topY - h * 0.085);
+    c.quadraticCurveTo(tapX, topY - h * 0.115, tapX + w * 0.045, topY - h * 0.105);
+    c.stroke();
+    c.fillStyle = "#b9c4d0";
+    c.fillRect(tapX - w * 0.02, topY - h * 0.018, w * 0.04, h * 0.02);
+    c.strokeStyle = k.sink ? "#4d9de0" : "#8c95a4";
+    c.lineWidth = Math.max(2, w * 0.012);
+    c.beginPath();
+    c.moveTo(tapX - w * 0.032, topY - h * 0.056);
+    c.lineTo(tapX + w * 0.032, topY - h * 0.056);
+    c.stroke();
+    /* Running water, ripples and droplets while the tap is on. */
+    const spoutX = tapX + w * 0.045;
+    const spoutY = topY - h * 0.105;
+    if (k.sink) {
+      c.strokeStyle = "rgba(120, 200, 255, 0.75)";
+      c.lineWidth = Math.max(2, w * 0.008);
       c.beginPath();
-      c.moveTo(w * (0.42 + dx), h * 0.68);
-      c.quadraticCurveTo(w * (0.42 + dx * 2.2),
-        h * (0.64 + 0.03 * Math.sin(t * 2 + dx * 20)),
-        w * (0.42 + dx), h * 0.60);
+      c.moveTo(spoutX, spoutY);
+      for (let i = 1; i <= 6; i += 1) {
+        const f = i / 6;
+        const yy = spoutY + (topY + h * 0.004 - spoutY) * f;
+        const xx = spoutX + Math.sin(t * 6 + i) * w * 0.003 * (1 - f * 0.4);
+        c.lineTo(xx, yy);
+      }
       c.stroke();
+      c.strokeStyle = "rgba(220, 245, 255, 0.85)";
+      c.lineWidth = Math.max(1, w * 0.004);
+      for (let i = 0; i < 2; i += 1) {
+        const rr = (t * 0.9 + i * 0.5) % 1;
+        c.globalAlpha = 1 - rr;
+        c.beginPath();
+        c.ellipse(spoutX, topY + h * 0.012, w * (0.015 + rr * 0.07),
+          h * (0.004 + rr * 0.010), 0, 0, Math.PI * 2);
+        c.stroke();
+      }
+      c.globalAlpha = 1;
+      c.fillStyle = "rgba(180, 230, 255, 0.9)";
+      for (let i = 0; i < 3; i += 1) {
+        const ph = (t * 2.2 + i * 0.33) % 1;
+        c.beginPath();
+        c.arc(spoutX + (i - 1) * w * 0.012,
+          topY - h * (0.005 + ph * 0.03), Math.max(1.4, w * 0.004),
+          0, Math.PI * 2);
+        c.fill();
+      }
+    }
+    /* Things in the sink, with bubbles and a clean sparkle. */
+    kitchenItemsFor("sink").forEach((held) => {
+      const x = w * (0.095 + held.slot * 0.075);
+      const y = topY + h * 0.014;
+      drawKitchenHolderItem(c, held, x, y, Math.max(8, h * 0.034));
+      if (held.clean) {
+        c.fillStyle = "rgba(255, 255, 255, 0.9)";
+        starShape(c, x + w * 0.022, y - h * 0.022,
+          Math.max(3, w * 0.010), Math.max(1.4, w * 0.004), 4);
+        c.fill();
+      } else if (k.sink) {
+        c.fillStyle = "rgba(230, 250, 255, 0.85)";
+        for (let i = 0; i < 3; i += 1) {
+          const ph = (t * 1.6 + i * 0.37 + held.slot * 0.21) % 1;
+          c.beginPath();
+          c.arc(x + (i - 1) * w * 0.020, y - h * 0.005 - ph * h * 0.03,
+            Math.max(1.5, w * 0.006), 0, Math.PI * 2);
+          c.fill();
+        }
+      }
+    });
+
+    /* ---- right counter, stove and oven ---- */
+    c.fillStyle = "#8a5a30";
+    c.fillRect(w * 0.64, topY, w * 0.34, slab);
+    c.fillStyle = "#7a4d28";
+    c.fillRect(w * 0.65, topY + slab, w * 0.32, h * 0.38);
+    /* Stove cooktop with two burners. */
+    c.fillStyle = "#2a2d36";
+    c.beginPath();
+    if (c.roundRect) c.roundRect(w * 0.66, topY - h * 0.022, w * 0.31, h * 0.045, h * 0.012);
+    else c.rect(w * 0.66, topY - h * 0.022, w * 0.31, h * 0.045);
+    c.fill();
+    const burners = [
+      { x: w * 0.735, y: topY + h * 0.001 },
+      { x: w * 0.895, y: topY + h * 0.001 },
+    ];
+    burners.forEach((b, i) => {
+      const r = Math.min(w * 0.055, h * 0.026);
+      c.fillStyle = "#15171d";
+      c.beginPath();
+      c.ellipse(b.x, b.y, r, r * 0.42, 0, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = k.stove ? "#ff9a3c" : "#555a66";
+      c.lineWidth = Math.max(1.2, w * 0.0035);
+      c.beginPath();
+      c.ellipse(b.x, b.y, r * 0.72, r * 0.30, 0, 0, Math.PI * 2);
+      c.stroke();
+      if (k.stove) {
+        const flick = 0.78 + 0.22 * Math.sin(t * 9 + i * 2.1);
+        const glow = c.createRadialGradient(b.x, b.y, 0, b.x, b.y, r * 2.4);
+        glow.addColorStop(0, `rgba(255, 150, 40, ${0.55 * flick})`);
+        glow.addColorStop(1, "rgba(255, 150, 40, 0)");
+        c.fillStyle = glow;
+        c.beginPath();
+        c.arc(b.x, b.y, r * 2.4, 0, Math.PI * 2);
+        c.fill();
+        c.fillStyle = `rgba(255, 110, 30, ${0.9 * flick})`;
+        c.beginPath();
+        c.ellipse(b.x, b.y, r * 0.62, r * 0.24, 0, 0, Math.PI * 2);
+        c.fill();
+        for (let f = 0; f < 5; f += 1) {
+          const ang = (f / 5) * Math.PI * 2 + i;
+          const fx = b.x + Math.cos(ang) * r * 0.55;
+          const fy = b.y + Math.sin(ang) * r * 0.20;
+          const fh = r * (0.28 + 0.14 * Math.abs(Math.sin(t * 8 + f + i)));
+          c.fillStyle = f % 2 ? "#ffd34d" : "#ff9a3c";
+          c.beginPath();
+          c.moveTo(fx - r * 0.10, fy);
+          c.quadraticCurveTo(fx, fy - fh, fx + r * 0.10, fy);
+          c.closePath();
+          c.fill();
+        }
+      }
+    });
+    for (const kx of [0.70, 0.79, 0.87, 0.94]) {
+      c.fillStyle = k.stove ? "#ffb347" : "#c9ccd4";
+      c.beginPath();
+      c.arc(w * kx, topY - h * 0.036, Math.max(2, w * 0.008), 0, Math.PI * 2);
+      c.fill();
+    }
+    /* Things on the stove sit on the burners. */
+    kitchenItemsFor("stove").forEach((held) => {
+      const idx = Math.min(1, held.slot || 0);
+      const b = burners[idx];
+      drawKitchenHolderItem(c, held, b.x, b.y - h * 0.010,
+        Math.max(9, h * 0.040));
+    });
+    /* Steam rises from pots and pans on lit burners. */
+    if (k.stove) {
+      kitchenItemsFor("stove").forEach((held) => {
+        const idx = Math.min(1, held.slot || 0);
+        const b = burners[idx];
+        c.strokeStyle = "rgba(255, 255, 255, 0.6)";
+        c.lineWidth = Math.max(1.4, w * 0.005);
+        for (let i = 0; i < 3; i += 1) {
+          const ph = (t * 0.8 + i * 0.33 + idx * 0.2) % 1;
+          const sx = b.x + (i - 1) * w * 0.018;
+          c.globalAlpha = (1 - ph) * 0.75;
+          c.beginPath();
+          const base = topY - h * 0.075 - ph * h * 0.05;
+          c.moveTo(sx, base + h * 0.03);
+          c.quadraticCurveTo(sx + w * 0.008, base + h * 0.015, sx, base);
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+      });
+    }
+    /* Oven below the stove. */
+    const ovX = w * 0.70;
+    const ovW = w * 0.26;
+    const ovY = topY + slab + h * 0.035;
+    const ovH = h * 0.30;
+    c.fillStyle = "#22252c";
+    c.beginPath();
+    if (c.roundRect) c.roundRect(ovX - w * 0.015, ovY - h * 0.02, ovW + w * 0.03, ovH + h * 0.045, h * 0.012);
+    else c.rect(ovX - w * 0.015, ovY - h * 0.02, ovW + w * 0.03, ovH + h * 0.045);
+    c.fill();
+    c.fillStyle = "#101216";
+    c.fillRect(ovX, ovY, ovW, ovH);
+    c.strokeStyle = "#555a66";
+    c.lineWidth = Math.max(1.2, w * 0.004);
+    for (let i = 1; i <= 2; i += 1) {
+      const ry = ovY + ovH * (i / 3);
+      c.beginPath();
+      c.moveTo(ovX + w * 0.008, ry);
+      c.lineTo(ovX + ovW - w * 0.008, ry);
+      c.stroke();
+    }
+    const openK = Math.max(0, Math.min(1, Number(k.ovenAnim) || 0));
+    const baking = !!k.baking;
+    if (baking || k.oven) {
+      const glow = c.createRadialGradient(ovX + ovW * 0.5, ovY + ovH * 0.62, 0,
+        ovX + ovW * 0.5, ovY + ovH * 0.62, ovW * 0.85);
+      const strength = baking ? 0.55 + 0.12 * Math.sin(t * 5) : 0.18;
+      glow.addColorStop(0, `rgba(255, 150, 50, ${strength})`);
+      glow.addColorStop(1, "rgba(255, 150, 50, 0)");
+      c.fillStyle = glow;
+      c.fillRect(ovX, ovY, ovW, ovH);
+    }
+    /* Food inside the oven. */
+    kitchenItemsFor("oven").forEach((held) => {
+      const x = ovX + ovW * (0.22 + held.slot * 0.28);
+      const y = ovY + ovH * 0.62;
+      drawKitchenHolderItem(c, held, x, y, Math.max(8, h * 0.036));
+      if (held.baked) {
+        c.strokeStyle = "rgba(255, 240, 200, 0.85)";
+        c.lineWidth = Math.max(1.4, w * 0.005);
+        for (let i = 0; i < 3; i += 1) {
+          const ph = (t * 0.8 + i * 0.33 + held.slot * 0.17) % 1;
+          const sx = x + (i - 1) * w * 0.014;
+          c.globalAlpha = (1 - ph) * 0.8;
+          c.beginPath();
+          c.moveTo(sx, y - h * 0.015 - ph * h * 0.03);
+          c.quadraticCurveTo(sx + w * 0.008, y - h * 0.03 - ph * h * 0.04,
+            sx, y - h * 0.045 - ph * h * 0.05);
+          c.stroke();
+        }
+        c.globalAlpha = 1;
+      }
+    });
+    /* The door covers the cavity until it swings down on its bottom hinge. */
+    if (openK < 0.999) {
+      const hidden = ovH * openK;
+      const doorY = ovY + hidden;
+      const doorH = ovH - hidden;
+      c.fillStyle = "#3a3f4a";
+      c.fillRect(ovX - w * 0.006, doorY, ovW + w * 0.012, doorH);
+      const winX = ovX + ovW * 0.20;
+      const winW = ovW * 0.60;
+      const winY = doorY + doorH * 0.22;
+      const winH = Math.max(0, doorH * 0.52);
+      if (winH > 2) {
+        c.fillStyle = baking ? "rgba(255, 160, 60, 0.55)" : "rgba(30, 40, 56, 0.92)";
+        c.fillRect(winX, winY, winW, winH);
+        c.strokeStyle = "#8a90a0";
+        c.lineWidth = Math.max(1.2, w * 0.004);
+        c.strokeRect(winX, winY, winW, winH);
+      }
+      if (doorH > h * 0.02) {
+        c.fillStyle = "#d8dde6";
+        c.fillRect(ovX + ovW * 0.12, doorY + Math.max(3, doorH * 0.10),
+          ovW * 0.76, Math.max(2, h * 0.008));
+      }
+    }
+    if (openK > 0.02) {
+      /* The open door flap below the cavity, foreshortened as it lowers. */
+      const flapH = ovH * 0.55 * Math.sin(openK * Math.PI * 0.5);
+      const flapTop = ovY + ovH;
+      c.fillStyle = "#3a3f4a";
+      c.beginPath();
+      c.moveTo(ovX - w * 0.004, flapTop);
+      c.lineTo(ovX + ovW + w * 0.004, flapTop);
+      c.lineTo(ovX + ovW - w * 0.012, flapTop + flapH);
+      c.lineTo(ovX + w * 0.012, flapTop + flapH);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "rgba(30, 40, 56, 0.9)";
+      c.beginPath();
+      c.moveTo(ovX + ovW * 0.18, flapTop + flapH * 0.18);
+      c.lineTo(ovX + ovW * 0.82, flapTop + flapH * 0.18);
+      c.lineTo(ovX + ovW * 0.76, flapTop + flapH * 0.66);
+      c.lineTo(ovX + ovW * 0.24, flapTop + flapH * 0.66);
+      c.closePath();
+      c.fill();
+    }
+    /* Heat waves above the oven while baking. */
+    if (baking) {
+      c.strokeStyle = "rgba(255, 220, 160, 0.55)";
+      c.lineWidth = Math.max(1.4, w * 0.005);
+      for (let i = 0; i < 3; i += 1) {
+        const hx = ovX + ovW * (0.25 + i * 0.25);
+        const ph = ((t * 0.9 + i * 0.3) % 1);
+        c.globalAlpha = (1 - ph) * 0.7;
+        c.beginPath();
+        const base = ovY - h * 0.02 - ph * h * 0.06;
+        c.moveTo(hx, base + h * 0.035);
+        c.quadraticCurveTo(hx + w * 0.012, base + h * 0.02, hx, base + h * 0.005);
+        c.stroke();
+      }
+      c.globalAlpha = 1;
     }
   },
 
@@ -1841,6 +2437,65 @@ const SCENE_DRAW = {
     c.beginPath();
     c.arc(w * 0.89, h * 0.26, h * 0.10, 0, Math.PI * 2);
     c.fill();
+  },
+
+  /* A wildflower field. Flowers grow in the grass and Adam can pick
+     them: each picked flower disappears from the field. */
+  field(c, w, h, t, p) {
+    paintSky(c, w, h, [[0, "#5fb8f2"], [0.42, "#c6e9ff"],
+      [0.44, "#8fd06b"], [0.72, "#63b34a"], [1, "#3f8f3a"]]);
+    paintSun(c, w * 0.82, h * 0.14, h * 0.07, "#fff6c9");
+    paintClouds(c, w, h, t, p.clouds, "#ffffff", 0.8);
+    c.fillStyle = "#b98a56";
+    for (let i = 0; i < 13; i += 1) {
+      c.fillRect(w * (0.02 + i * 0.08), h * 0.40, w * 0.02, h * 0.09);
+    }
+    c.fillStyle = "#9c6f3f";
+    c.fillRect(0, h * 0.425, w, h * 0.012);
+    c.fillRect(0, h * 0.46, w, h * 0.012);
+    c.strokeStyle = "#2f7a33";
+    c.lineWidth = Math.max(1.5, h * 0.005);
+    for (let i = 0; i < 40; i += 1) {
+      const gx = w * (0.01 + i * 0.0255);
+      const sway = Math.sin(t * 1.6 + i * 0.7) * w * 0.006;
+      c.beginPath();
+      c.moveTo(gx, h);
+      c.quadraticCurveTo(gx + sway, h * 0.93, gx + sway * 1.6, h * 0.88);
+      c.stroke();
+    }
+    const petals = ["#ff7aa8", "#ffd34d", "#c98bff", "#ff9a5a",
+      "#ffffff", "#ff6b6b"];
+    const picked = Math.max(0, Math.min(10, cartoon.fieldPicked || 0));
+    let index = 0;
+    for (let row = 0; row < 2; row += 1) {
+      for (let i = 0; i < 5; i += 1) {
+        const order = index;
+        index += 1;
+        if (order < picked) continue;
+        const gx = w * (0.08 + i * 0.20 + (row ? 0.07 : 0));
+        const gy = h * (row ? 0.82 : 0.70);
+        const sway = Math.sin(t * 1.8 + i + row) * w * 0.004;
+        c.strokeStyle = "#2f7a33";
+        c.lineWidth = Math.max(1.5, h * 0.006);
+        c.beginPath();
+        c.moveTo(gx, gy + h * 0.08);
+        c.lineTo(gx + sway, gy);
+        c.stroke();
+        c.fillStyle = petals[(i + row + 1) % petals.length];
+        for (let k = 0; k < 5; k += 1) {
+          const a = k * Math.PI * 2 / 5;
+          c.beginPath();
+          c.ellipse(gx + sway + Math.cos(a) * h * 0.017,
+            gy + Math.sin(a) * h * 0.017, h * 0.013, h * 0.009,
+            a, 0, Math.PI * 2);
+          c.fill();
+        }
+        c.fillStyle = "#ffd34d";
+        c.beginPath();
+        c.arc(gx + sway, gy, h * 0.009, 0, Math.PI * 2);
+        c.fill();
+      }
+    }
   },
 
   market(c, w, h, t, p) {
@@ -1998,7 +2653,8 @@ function stageRunning() {
   // on the stage needs the cast canvas too, even with no side character.
   return !!cartoon.scene || castState.chars.size > 0
     || castState.script.length > 0 || castState.items.size > 0
-    || castState.tables.size > 0 || !!castState.card;
+    || castState.tables.size > 0 || !!castState.card
+    || !!castState.use || !!adamKitchenAction();
 }
 
 function syncStageLoop() {
@@ -2013,6 +2669,7 @@ function cartoonTick(now) {
     || document.body.classList.contains("no-motion");
   const dt = cartoon.last ? Math.min(0.12, (now - cartoon.last) / 1000) : 0;
   cartoon.last = now;
+  tickKitchen(paused ? 0 : dt, now);
   if (!paused && cartoon.scene) {
     cartoon.time += dt * cartoon.speed;
     drawCartoon(cartoon.time);
@@ -2020,10 +2677,12 @@ function cartoonTick(now) {
   /* The show's clock runs even when the motion is off: reduced motion
      still has to advance lines and scenes. */
   if (castState.chars.size || castState.script.length
-      || castState.items.size || castState.tables.size || castState.card) {
+      || castState.items.size || castState.tables.size || castState.card
+      || adamKitchenAction()) {
     castStep(dt, now);
     if ((castState.chars.size || castState.items.size
-        || castState.tables.size || castState.card) && !paused) {
+        || castState.tables.size || castState.card
+        || adamKitchenAction()) && !paused) {
       drawCast(dt);
     }
   }
@@ -2063,6 +2722,7 @@ function setCartoonScene(name, speed) {
   cartoon.time = 0;
   cartoon.parts = null;
   cartoon.last = 0;
+  cartoon.fieldPicked = 0;
   const stack = $("#face-stack");
   if (stack) stack.dataset.scene = key;
   if (key) {
@@ -2081,6 +2741,65 @@ function restoreStageScene() {
   setCartoonScene(cartoon.headScene || "", cartoon.headSpeed || 1);
 }
 
+/* The kitchen state comes from the head's `kitchen` object. A running
+   script can set it with `kitchen` on a step, so the head does not
+   overwrite it while a show performs. */
+function applyKitchenState(k) {
+  const performing = castState.script.length > 0 && castState.step >= 0;
+  if (performing || !k || typeof k !== "object") return;
+  const state = cartoon.kitchen;
+  state.sink = !!k.sink;
+  state.stove = !!k.stove;
+  state.oven = !!k.oven;
+  state.baking = !!k.baking;
+  if (k.baking) {
+    const left = Number(k.bake_left);
+    state.bakeSeconds = Number(k.bake_seconds) || state.bakeSeconds || 8;
+    state.bakeUntil = performance.now()
+      + (Number.isFinite(left) && left > 0 ? left * 1000
+        : state.bakeSeconds * 1000);
+  } else {
+    state.bakeUntil = 0;
+  }
+}
+
+function applyKitchenStep(k) {
+  const state = cartoon.kitchen;
+  if (k.sink !== undefined) state.sink = !!k.sink;
+  if (k.stove !== undefined) state.stove = !!k.stove;
+  if (k.oven !== undefined) state.oven = !!k.oven;
+  if (k.bake !== undefined) {
+    const secs = Number(k.bake);
+    if (secs > 0) {
+      state.oven = false;
+      state.baking = true;
+      state.bakeSeconds = secs;
+      state.bakeUntil = performance.now() + secs * 1000;
+    } else {
+      state.baking = false;
+      state.bakeUntil = 0;
+    }
+  }
+}
+
+function tickKitchen(dt, now) {
+  const k = cartoon.kitchen;
+  const target = k.oven ? 1 : 0;
+  if (k.ovenAnim !== target) {
+    const move = dt * 3.2;
+    k.ovenAnim = k.ovenAnim < target
+      ? Math.min(target, k.ovenAnim + move)
+      : Math.max(target, k.ovenAnim - move);
+  }
+  if (k.baking && k.bakeUntil && now >= k.bakeUntil) {
+    k.baking = false;
+    k.bakeUntil = 0;
+    for (const held of castState.items.values()) {
+      if (held && held.kitchen && held.holder === "oven") held.baked = true;
+    }
+  }
+}
+
 function applyCartoon(h) {
   const stack = $("#face-stack");
   if (!stack) return;
@@ -2093,7 +2812,11 @@ function applyCartoon(h) {
   cartoon.headScene = scene;
   cartoon.headSpeed = sceneSpeed;
   const scripted = castState.script.length > 0 && castState.step >= 0;
-  if (!scripted) setCartoonScene(scene, sceneSpeed);
+  if (!scripted) {
+    setCartoonScene(scene, sceneSpeed);
+    syncAutoWide();
+    applyKitchenState(h && h.kitchen);
+  }
 
   cartoon.motion = String(h.motion || "").toLowerCase();
   cartoon.motionSpeed = clampRate(h.motion_speed);
@@ -2114,6 +2837,15 @@ function refreshSprite() {
   const speed = scripted ? 1 : clampRate(cartoon.motionSpeed);
   const frames = scripted ? 24 : (cartoon.motionFrames || 24);
   const key = name ? `${name}|${speed}|${frames}` : "";
+  // The kitchen actions draw their bowl on the cast canvas, so the
+  // canvas comes on for them even with no side character on stage.
+  if (castState.canvas) {
+    const on = castState.chars.size > 0 || castState.items.size > 0
+      || castState.tables.size > 0 || !!castState.card
+      || !!adamKitchenAction();
+    castState.canvas.classList.toggle("on", on);
+    if (on && !castState.width) sizeCartoonCanvas();
+  }
   if (key === cartoon.spriteKey) return;
   cartoon.spriteKey = key;
   for (const known of Object.keys(MOTION_SECONDS)) {
@@ -2163,13 +2895,22 @@ function refreshSprite() {
    Chef Wardo walks, waves and licks his spoon. Everything is drawn here,
    so no character needs a picture file. */
 
-const CAST_PLACES = { left: 0.16, center: 0.5, right: 0.84 };
+const CAST_PLACES = { far_left: 0.08, left: 0.16, mid_left: 0.32,
+  center: 0.5, mid_right: 0.68, right: 0.84, far_right: 0.92 };
 const CAST_HOME = { pet: "left", sorceress: "right", chef: "left" };
+const STAGE_SPOTS = Object.keys(CAST_PLACES);
 const ADAM_ACTIONS = new Set(["idle", "walk", "run", "float", "hop",
-  "dance", "wave", "bow", "spin"]);
+  "jump", "dance", "wave", "bow", "spin", "sit", "lie", "sleep",
+  "kneel", "crouch", "stretch", "fly", "swim", "sneak", "clap",
+  "cheer", "nod", "kick", "cast", "bark", "stir", "add_egg", "pour",
+  "reach", "blow", "taste", "wipe"]);
 const ACTION_SECONDS = {
-  idle: 1.5, walk: 1.9, run: 1.3, float: 5.0, hop: 1.3, wave: 1.6,
-  dance: 2.4, sit: 2.6, cast: 2.4, bow: 1.6, bark: 1.3, spin: 1.7,
+  idle: 1.5, walk: 1.9, run: 1.3, float: 5.0, hop: 1.3, jump: 1.4,
+  wave: 1.6, dance: 2.4, sit: 2.6, lie: 2.6, sleep: 4.0, kneel: 2.2,
+  crouch: 2.2, stretch: 2.2, fly: 4.0, swim: 2.4, sneak: 2.0,
+  clap: 1.8, cheer: 1.6, nod: 1.4, kick: 1.4, cast: 2.4, bow: 1.6,
+  bark: 1.3, spin: 1.7, stir: 2.6, add_egg: 2.4, pour: 2.6,
+  reach: 1.6, blow: 1.8, taste: 1.8, wipe: 2.0,
 };
 
 /* Chef Wardo's catchphrase. He shouts it after every right answer while
@@ -2181,14 +2922,19 @@ const CHEF_CHEER_SAID = "Got 'em!";
 
 const castState = {
   chars: new Map(),
-  adamX: 0.5, adamTarget: 0.5, adamMove: "",
+  adamX: 0.5, adamTarget: 0.5, adamMove: "", adamTravel: 0.28,
+  use: null,             // an item use in progress: who, action, until
+  adamOn: true,          // false when Adam steps out of the show
   leash: true,
   script: [], step: -1, stepUntil: 0, startedId: -1,
+  autoWide: false,       // cartoon mode was opened by a show or scene
   voicePending: false,   // waiting for this step's clip, up to a short cap
   replyHold: false,      // the show turn's chat reply is silenced
   holdUserId: "",        // the user message that started this show
   adamFeel: "",          // Adam's show face, from a step or the tool
   items: new Map(),      // holder (adam/pet/sorceress/stage) -> item
+  customProps: new Map(), // prop name Adam made -> { url, image }
+  customChars: new Map(), // character name Adam made -> { url, image }
   tables: new Map(),     // place (left/center/right) -> table style
   card: null,            // the flash card on show
   cardShownAt: 0, cardRevealed: false,   // a card's answer, once shown
@@ -2207,18 +2953,92 @@ function placeOf(value) {
   return null;
 }
 
+/* Any stage spot: far_left, left, mid_left, center, mid_right, right or
+   far_right. A table still uses only the classic three places. */
+function spotOf(value) {
+  const key = String(value || "").toLowerCase().replace(/[\s-]+/g, "_");
+  if (key === "middle" || key === "centre" || key === "mid"
+    || key === "c") return "center";
+  if (key === "l") return "left";
+  if (key === "r") return "right";
+  return CAST_PLACES[key] !== undefined ? key : null;
+}
+
+function clampXValue(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return null;
+  return Math.min(1, Math.max(0, n));
+}
+
+/* How fast an actor crosses the stage, in stage widths a second. Faster
+   moves cover more ground; `speed` on a step scales it. */
+const TRAVEL_SPEED = {
+  run: 0.55, ride: 0.62, strut: 0.30, walk: 0.28, sneak: 0.16,
+  fly: 0.44, swim: 0.22, jump: 0.36, hop: 0.34, dance: 0.20,
+  float: 0.25,
+};
+
+function travelRate(action, speed) {
+  const base = TRAVEL_SPEED[action] || 0.25;
+  const rate = Number(speed);
+  const scale = Number.isFinite(rate) && rate > 0
+    ? Math.min(4, Math.max(0.1, rate)) : 1;
+  return base * scale;
+}
+
 function newActor(name, place) {
   const home = placeOf(place) || CAST_HOME[name] || "center";
   const where = CAST_PLACES[home];
   return { x: where, target: where, place: home, mode: "idle", modeLeft: 0,
-    facing: name === "sorceress" ? -1 : 1, feel: "" };
+    travel: 0.26, facing: name === "sorceress" ? -1 : 1, feel: "" };
+}
+
+/* Two actors must not stand on the same spot: one drawn over the other
+   looks like one broken character. When a step or a cast sends an actor
+   to a taken place, slide them to the nearest free spot beside it. */
+const ACTOR_GAP = 0.16;
+
+function spotBusy(x, who) {
+  if (typeof x !== "number" || !Number.isFinite(x)) return true;
+  if (who !== "adam" && castState.adamOn) {
+    if (Math.abs(castState.adamX - x) < ACTOR_GAP
+        || Math.abs(castState.adamTarget - x) < ACTOR_GAP) return true;
+  }
+  for (const [name, actor] of castState.chars) {
+    if (name === who) continue;
+    if (Math.abs(actor.x - x) < ACTOR_GAP
+        || Math.abs(actor.target - x) < ACTOR_GAP) return true;
+  }
+  return false;
+}
+
+function freeSpot(x, who) {
+  if (typeof x !== "number" || !Number.isFinite(x)) return x;
+  if (!spotBusy(x, who)) return x;
+  for (const step of [ACTOR_GAP, ACTOR_GAP * 2, ACTOR_GAP * 3]) {
+    for (const side of [-1, 1]) {
+      const want = x + side * step;
+      if (want < 0.06 || want > 0.94) continue;
+      if (!spotBusy(want, who)) return want;
+    }
+  }
+  return x;
 }
 
 function resetStage() {
   castState.adamX = 0.5;
   castState.adamTarget = 0.5;
+  castState.adamTravel = 0.28;
+  castState.use = null;
   const body = $("#face-body");
   if (body) body.style.removeProperty("--adam-x");
+}
+
+/* Adam can step out of a cartoon, so the other characters act alone.
+   The body is hidden, not removed: the scene, cast canvas and props stay. */
+function syncAdamStage() {
+  const stack = $("#face-stack");
+  if (stack) stack.classList.toggle("adam-away", !castState.adamOn);
 }
 
 /* A script is the performance: the show speaks its own lines. The chat
@@ -2281,6 +3101,7 @@ function clearStageDecor() {
   castState.items.clear();
   castState.card = null;
   castState.cardRevealed = false;
+  castState.use = null;
 }
 
 /* A card shows its answer straight away when it is a card to read, and
@@ -2323,8 +3144,191 @@ function endScript() {
   castState.script = [];
   stopScript();
   restoreStageScene();
-  // Put back any face or prop the stage had before the show.
-  if (view.lastHead) setTimeout(() => applyCast(view.lastHead), 0);
+  syncAutoWide();
+  clearAfterShow();
+}
+
+/* After each cartoon the stage is bare again: the props, the tables and
+   the characters go away. The head clears them too, so every open page
+   sees the same empty stage. */
+function clearAfterShow() {
+  clearStageDecor();
+  castState.chars.clear();
+  castState.items.clear();
+  castState.tables.clear();
+  const kitchen = cartoon.kitchen;
+  kitchen.sink = false;
+  kitchen.stove = false;
+  kitchen.oven = false;
+  kitchen.baking = false;
+  kitchen.bakeUntil = 0;
+  kitchen.ovenAnim = 0;
+  kitchen.bakeSeconds = 0;
+  castState.adamOn = true;
+  syncAdamStage();
+  if (castState.canvas) castState.canvas.classList.remove("on");
+  api("/api/cartoon/end", { method: "POST", body: {} }).catch(() => {});
+  refreshSprite();
+  syncStageLoop();
+}
+
+/* A prop is one object on the stage. Moving it to a new holder takes it
+   out of the old hand, off the table or off the ground first, so a
+   passed prop is never in two places at once. */
+function moveItem(holder, thing, into, x) {
+  const place = spotOf(into) || "center";
+  const tablePlace = placeOf(into) || "center";
+  if (!thing) {
+    if (holder === "table") {
+      castState.items.delete(`table|${tablePlace}|0`);
+    } else if (KITCHEN_HOLDERS.has(holder)) {
+      for (const [key, held] of Array.from(castState.items)) {
+        if (held && held.kitchen && held.holder === holder) {
+          castState.items.delete(key);
+        }
+      }
+    } else {
+      castState.items.delete(holder);
+    }
+    return;
+  }
+  for (const [key, held] of Array.from(castState.items)) {
+    if (held && held.name === thing) castState.items.delete(key);
+  }
+    if (holder === "table") {
+    let slot = 0;
+    while (castState.items.has(`table|${tablePlace}|${slot}`) && slot < 4) {
+      slot += 1;
+    }
+    castState.items.set(`table|${tablePlace}|${slot}`,
+      { name: thing, place: tablePlace, table: true, slot });
+
+  } else if (KITCHEN_HOLDERS.has(holder)) {
+    const cap = holder === "stove" ? 2 : 3;
+    let slot = 0;
+    while (castState.items.has(`${holder}|${place}|${slot}`)
+      && slot < cap - 1) slot += 1;
+    const entry = { name: thing, place, kitchen: true, holder, slot };
+    if (holder === "sink") entry.clean = false;
+    if (holder === "oven") entry.baked = false;
+    castState.items.set(`${holder}|${place}|${slot}`, entry);
+  } else {
+    castState.items.delete(holder);
+    const entry = { name: thing, place };
+    if (holder === "stage" && Number.isFinite(x)) entry.x = x;
+    castState.items.set(holder, entry);
+  }
+}
+
+function actorX(who) {
+  if (who === "adam") return castState.adamX;
+  const actor = castState.chars.get(who);
+  return actor ? actor.x : 0.5;
+}
+
+/* Start an item use: the page draws an effect for the step's length and
+   settles what the use does to the item when it ends. `on` names the
+   kitchen place the actor works with a use such as open, close, put_in,
+   take_out or bake. */
+function startItemUse(who, action, seconds, toX, place, on) {
+  const fallback = action === "ride" ? "bicycle"
+    : (action === "skip" ? "jump_rope"
+      : (action === "kick" ? "soccer_ball" : ""));
+  let held = castState.items.get(who);
+  if ((!held || !held.name) && fallback) {
+    // Using a bike, a rope or a ball with an empty hand brings it out.
+    moveItem(who, fallback, "center");
+    held = castState.items.get(who);
+  }
+  const span = Math.max(0.4, Number(seconds) || 1.2);
+  const start = performance.now();
+  let landX = toX;
+  if (landX === null || landX === undefined) {
+    const named = spotOf(place);
+    if (named) landX = CAST_PLACES[named];
+  }
+  if (landX === null || landX === undefined) {
+    landX = actorX(who) < 0.5 ? 0.85 : 0.15;
+  }
+  castState.use = {
+    who, action, thing: held && held.name ? held.name : "",
+    start, until: start + span * 1000, seconds: span, toX: landX,
+    fromX: actorX(who), on: String(on || "").toLowerCase(),
+  };
+}
+
+/* Settle a use at its end: a thrown item lands on the stage, a food or
+   drink is gone, a kitchen use works the oven, stove or sink, and the
+   other uses leave the item in the hand. `put_in` puts the held item in
+   the oven (opening the door first); `take_out` brings the food back to
+   the hand; `bake` closes the door and bakes what is inside. */
+function finishItemUse() {
+  const use = castState.use;
+  if (!use) return;
+  castState.use = null;
+  const action = String(use.action || "").toLowerCase();
+  const k = cartoon.kitchen;
+  const on = String(use.on || "").toLowerCase();
+  const where = on || (action === "light" ? "stove"
+    : (action === "wash" ? "sink" : "oven"));
+  if (action === "open") {
+    if (where === "sink") k.sink = true;
+    else if (where === "stove") k.stove = true;
+    else {
+      k.oven = true;
+      k.baking = false;
+      k.bakeUntil = 0;
+    }
+  } else if (action === "close") {
+    if (where === "sink") k.sink = false;
+    else if (where === "stove") k.stove = false;
+    else k.oven = false;
+  } else if (action === "light") {
+    if (where === "sink") k.sink = true;
+    else k.stove = true;
+  } else if (action === "wash") {
+    if (where === "sink") k.sink = true;
+    const held = castState.items.get(use.who);
+    if (held && held.name === use.thing) held.clean = true;
+  } else if (action === "bake") {
+    k.oven = false;
+    k.baking = true;
+    k.bakeSeconds = use.seconds;
+    k.bakeUntil = use.until;
+  } else if (action === "put_in") {
+    const holder = where || "oven";
+    const held = castState.items.get(use.who);
+    if (held && held.name) {
+      if (holder === "oven") k.oven = true;
+      moveItem(holder, held.name, "center");
+    }
+    return;
+  } else if (action === "take_out") {
+    const holder = where || "oven";
+    const source = holder === "oven" ? kitchenItemsFor("oven")
+      : (holder === "stove" ? kitchenItemsFor("stove")
+        : (holder === "sink" ? kitchenItemsFor("sink") : []));
+    const food = source.find((held) => held && held.name);
+    if (food) moveItem(use.who, food.name, "center");
+    return;
+  }
+  if (!use.thing) return;
+  const held = castState.items.get(use.who);
+  if (!held || held.name !== use.thing) return;
+  if (action === "throw" || action === "kick") {
+    moveItem("stage", use.thing, "center", use.toX);
+  } else if (action === "eat" || action === "drink") {
+    castState.items.delete(use.who);
+  }
+}
+
+/* A prop drawn in its own action pose (a flying ball, a bike under the
+   rider, a rope around the skipper) is not also drawn in the hand. */
+function itemHiddenInUse(who) {
+  const use = castState.use;
+  return !!(use && use.who === who && (use.action === "throw"
+    || use.action === "kick" || use.action === "ride"
+    || use.action === "skip"));
 }
 
 /* One step length rule for the step clock. */
@@ -2337,6 +3341,7 @@ function stepSeconds(step) {
 }
 
 function nextStep(index) {
+  finishItemUse();
   const steps = castState.script;
   if (!steps.length || index >= steps.length) {
     endScript();
@@ -2348,6 +3353,10 @@ function nextStep(index) {
   const step = steps[index] || {};
   const who = String(step.who || "adam").toLowerCase();
   const action = String(step.do || "idle").toLowerCase();
+  const useKind = step.use ? String(step.use).toLowerCase() : "";
+  const useOn = step.on ? String(step.on).toLowerCase() : "";
+  const useMode = useKind === "ride" ? "sit"
+    : (useKind === "skip" ? "jump" : (useKind === "kick" ? "kick" : ""));
   const say = String(step.say || "");
   const seconds = stepSeconds(step);
   castState.stepUntil = performance.now() + seconds * 1000;
@@ -2355,10 +3364,35 @@ function nextStep(index) {
   stopCastVoice();
   // A line gets time for its clip to arrive; showTick enforces the cap.
   castState.voicePending = !!(say && castSoundOn());
-  const place = placeOf(step.to);
+  const place = spotOf(step.to);
+  const toX = (step.to_x !== undefined && step.to_x !== null
+    && step.to_x !== "") ? clampXValue(step.to_x) : null;
+  const targetX = toX !== null ? toX
+    : (place ? CAST_PLACES[place] : null);
+  const fromSpot = spotOf(step.from);
+  const fromX = (step.from_x !== undefined && step.from_x !== null
+    && step.from_x !== "") ? clampXValue(step.from_x)
+    : (fromSpot ? CAST_PLACES[fromSpot] : null);
+  const faceKind = String(step.face || "").toLowerCase();
+  const rate = travelRate(useKind === "ride" ? "ride" : action,
+    step.speed);
   // A step can change the background, so one show chains scenes.
   const scene = String(step.scene || "").toLowerCase();
   if (scene) setCartoonScene(scene, step.scene_speed);
+  // Working the oven, stove or sink with the hands needs the kitchen
+  // in view, so bring the kitchen scene out when the step does not
+  // name another scene.
+  const kitchenUse = !!useKind && (useOn === "oven" || useOn === "stove"
+    || useOn === "sink" || useKind === "bake" || useKind === "wash"
+    || useKind === "put_in" || useKind === "take_out");
+  if (!scene && kitchenUse && cartoon.scene !== "kitchen") {
+    setCartoonScene("kitchen");
+  }
+  // A kitchen step can open the oven, light the stove, run the sink or bake.
+  if (step.kitchen !== undefined && step.kitchen
+      && typeof step.kitchen === "object") {
+    applyKitchenStep(step.kitchen);
+  }
   // A face and a prop belong to this step until the next one replaces them.
   if (step.feel !== undefined) {
     const feel = String(step.feel || "").toLowerCase();
@@ -2373,20 +3407,28 @@ function nextStep(index) {
   if (step.item !== undefined) {
     const holder = String(step.item_who || who || "stage").toLowerCase();
     const thing = String(step.item || "").toLowerCase();
-    const into = place || "center";
-    if (!thing) {
-      castState.items.delete(holder);
-      if (holder === "table") castState.items.delete(`table|${into}|0`);
-    } else if (holder === "table") {
-      // A table shows a row of props: keep each in its own slot.
-      let slot = 0;
-      while (castState.items.has(`table|${into}|${slot}`) && slot < 4) {
-        slot += 1;
-      }
-      castState.items.set(`table|${into}|${slot}`,
-        { name: thing, place: into, table: true, slot });
-    } else {
-      castState.items.set(holder, { name: thing, place: into });
+    const itemX = holder === "stage" ? targetX : null;
+    moveItem(holder, thing, place || "center", itemX);
+  } else if (step.give) {
+    // A step with `give` passes what the actor holds to the new holder.
+    const from = String(who || "adam").toLowerCase();
+    const held = castState.items.get(from);
+    const holder = String(step.give || "stage").toLowerCase();
+    if (held && held.name) {
+      const itemX = holder === "stage" ? targetX : null;
+      moveItem(holder, held.name, place || held.place || "center", itemX);
+    }
+  }
+  // `pick` takes an item into the actor's hand, from the stage, a table,
+  // the kitchen or another actor. If it is not out yet, it appears in
+  // the hand.
+  if (step.pick) {
+    const thing = String(step.pick || "").toLowerCase();
+    if (thing) moveItem(who, thing, "center");
+    // In the field a picked flower leaves the grass and goes in the hand.
+    if (thing === "flower" && cartoon.scene === "field") {
+      cartoon.fieldPicked = Math.min(10, (cartoon.fieldPicked || 0) + 1);
+      drawCartoon(cartoon.time);
     }
   }
   // A flash card belongs to its step: a step without a card has none.
@@ -2404,22 +3446,41 @@ function nextStep(index) {
   castState.adamMove = "";
 
   if (who === "adam") {
-    castState.adamMove = ADAM_ACTIONS.has(action) && action !== "idle"
-      ? action : "";
-    if (place) castState.adamTarget = CAST_PLACES[place];
+    if (fromX !== null) {
+      castState.adamX = fromX;
+      castState.adamTarget = fromX;
+    }
+    castState.adamMove = useMode || (ADAM_ACTIONS.has(action)
+      && action !== "idle" ? action : "");
+    castState.adamTravel = rate;
+    if (targetX !== null) castState.adamTarget = freeSpot(targetX, "adam");
   } else {
     const actor = castState.chars.get(who);
     if (actor) {
-      actor.mode = action;
+      if (fromX !== null) {
+        actor.x = fromX;
+        actor.place = fromSpot || "center";
+      }
+      actor.mode = useMode || action;
       actor.modeLeft = seconds;
-      if (place) {
-        actor.target = CAST_PLACES[place];
-        actor.facing = actor.target < actor.x ? -1 : 1;
+      actor.travel = rate;
+      if (targetX !== null) {
+        const dest = freeSpot(targetX, who);
+        actor.target = dest;
+        actor.facing = dest < actor.x ? -1 : 1;
       } else if (action === "walk" || action === "run") {
-        actor.target = actor.x < 0.5 ? 0.85 : 0.15;
+        actor.target = freeSpot(actor.x < 0.5 ? 0.85 : 0.15, who);
         actor.facing = actor.target < actor.x ? -1 : 1;
       }
+      if (faceKind === "left") actor.facing = -1;
+      else if (faceKind === "right" || faceKind === "front") {
+        actor.facing = 1;
+      }
     }
+  }
+  if (step.use) {
+    startItemUse(who, String(step.use).toLowerCase(), seconds,
+      targetX, place, useOn);
   }
   playCastLine(who, say, seconds);
   // A lesson question stops the clock until the person answers.
@@ -2452,9 +3513,56 @@ function startShowTimer() {
   showTimer = setInterval(showTick, 100);
 }
 
+/* Pictures Adam made with make_prop. Each one gets an Image that loads
+   once and stays cached while the stage shows it. */
+function applyCustomProps(h) {
+  const props = (h && h.custom_props && typeof h.custom_props === "object")
+    ? h.custom_props : {};
+  const next = new Map();
+  for (const [rawName, info] of Object.entries(props)) {
+    const name = String(rawName || "").toLowerCase();
+    const url = String((info && info.url) || "");
+    if (!name || !url) continue;
+    const old = castState.customProps.get(name);
+    if (old && old.url === url) {
+      next.set(name, old);
+      continue;
+    }
+    const image = new Image();
+    image.decoding = "async";
+    image.src = url;
+    next.set(name, { url, image });
+  }
+  castState.customProps = next;
+}
+
+/* Character pictures Adam made with make_character. */
+function applyCustomChars(h) {
+  const chars = (h && h.custom_chars && typeof h.custom_chars === "object")
+    ? h.custom_chars : {};
+  const next = new Map();
+  for (const [rawName, info] of Object.entries(chars)) {
+    const name = String(rawName || "").toLowerCase();
+    const url = String((info && info.url) || "");
+    if (!name || !url) continue;
+    const old = castState.customChars.get(name);
+    if (old && old.url === url) {
+      next.set(name, old);
+      continue;
+    }
+    const image = new Image();
+    image.decoding = "async";
+    image.src = url;
+    next.set(name, { url, image });
+  }
+  castState.customChars = next;
+}
+
 /* Stage faces and props set by the standalone tools. A running script
    owns them, so a head update must not wipe a step's face or prop. */
 function applyStageDecor(h) {
+  applyCustomProps(h);
+  applyCustomChars(h);
   const performing = castState.script.length > 0 && castState.step >= 0;
   if (performing) return;
   const feels = (h && h.feel && typeof h.feel === "object") ? h.feel : {};
@@ -2475,11 +3583,22 @@ function applyStageDecor(h) {
     const name = String(it.item || "").toLowerCase();
     if (!name) continue;
     const who = String(it.who || "stage").toLowerCase();
-    const at = placeOf(it.place) || "center";
+    const at = who === "table"
+      ? (placeOf(it.place) || "center")
+      : (spotOf(it.place) || "center");
     if (who === "table") {
       const slot = Math.max(0, Math.min(4, Number(it.slot) || 0));
       castState.items.set(`table|${at}|${slot}`,
         { name, place: at, table: true, slot });
+      continue;
+    }
+    if (KITCHEN_HOLDERS.has(who)) {
+      const cap = who === "stove" ? 2 : 3;
+      const slot = Math.max(0, Math.min(cap - 1, Number(it.slot) || 0));
+      const entry = { name, place: at, kitchen: true, holder: who, slot };
+      if (who === "sink") entry.clean = !!it.clean;
+      if (who === "oven") entry.baked = !!it.baked;
+      castState.items.set(`${who}|${at}|${slot}`, entry);
       continue;
     }
     castState.items.set(who, { name, place: at });
@@ -2492,14 +3611,24 @@ function applyStageDecor(h) {
 /* The head state is the source of truth. A new script id starts the
    sequence once, on every page that shows it. */
 function applyCast(h) {
+  applyCustomProps(h);
+  applyCustomChars(h);
+  castState.adamOn = h.adam !== false;
+  syncAdamStage();
   const names = Array.isArray(h.cast)
     ? h.cast.map((name) => String(name).toLowerCase()) : [];
   const hadCast = castState.chars.size > 0;
   let added = false;
   for (const name of names) {
-    if (!CAST_HOME[name]) continue;
+    if (!CAST_HOME[name] && !castState.customChars.has(name)) continue;
     if (!castState.chars.has(name)) {
-      castState.chars.set(name, newActor(name, (h.cast_place || {})[name]));
+      const actor = newActor(name, (h.cast_place || {})[name]);
+      const free = freeSpot(actor.x, name);
+      if (free !== actor.x) {
+        actor.x = free;
+        actor.target = free;
+      }
+      castState.chars.set(name, actor);
       added = true;
       continue;
     }
@@ -2508,8 +3637,9 @@ function applyCast(h) {
     const place = placeOf((h.cast_place || {})[name]);
     if (place && place !== actor.place) {
       actor.place = place;
-      actor.target = CAST_PLACES[place];
-      actor.facing = actor.target < actor.x ? -1 : 1;
+      const free = freeSpot(CAST_PLACES[place], name);
+      actor.target = free;
+      actor.facing = free < actor.x ? -1 : 1;
     }
   }
   for (const name of Array.from(castState.chars.keys())) {
@@ -2517,7 +3647,7 @@ function applyCast(h) {
     castState.chars.delete(name);
   }
   for (const who of Array.from(castState.items.keys())) {
-    if (typeof who === "string" && who.startsWith("table|")) continue;
+    if (typeof who === "string" && who.includes("|")) continue;
     if (who !== "stage" && who !== "adam" && !castState.chars.has(who)) {
       castState.items.delete(who);
     }
@@ -2544,20 +3674,24 @@ function applyCast(h) {
           && !castSpeechActive) {
         try { window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
       }
-      startShowHold();
+      // A button-started show leaves the chat transcript alone; a show
+      // started by a chat turn hides that turn's written explanation.
+      if (h.script_hold !== false) startShowHold();
       nextStep(0);
       startShowTimer();
     } else {
       stopScript(true);
       restoreStageScene();
     }
+    syncAutoWide();
   }
 
   const hasCast = castState.chars.size > 0;
   if (!hasCast && hadCast) resetStage();
   applyStageDecor(h);
   const showCanvas = hasCast || castState.items.size > 0
-    || castState.tables.size > 0 || !!castState.card;
+    || castState.tables.size > 0 || !!castState.card
+    || !!adamKitchenAction();
   if (castState.canvas) castState.canvas.classList.toggle("on", showCanvas);
   if (showCanvas && (added || !castState.width)) sizeCartoonCanvas();
   refreshSprite();
@@ -2566,19 +3700,21 @@ function applyCast(h) {
 
 function castStep(dt, now) {
   // showTick owns the step clock; this only moves the actors.
+  if (castState.use && now >= castState.use.until) finishItemUse();
   castState.adamX = moveToward(castState.adamX, castState.adamTarget,
-    dt * 0.30);
+    dt * (castState.adamTravel || 0.28));
   const body = $("#face-body");
   if (body) {
     body.style.setProperty("--adam-x",
       `${((castState.adamX - 0.5) * 35).toFixed(2)}%`);
   }
   const pet = castState.chars.get("pet");
-  if (pet && castState.leash) {
+  if (pet && castState.leash && castState.adamOn) {
     pet.target = Math.min(0.93, Math.max(0.07, castState.adamX + 0.20));
   }
   for (const actor of castState.chars.values()) {
-    const next = moveToward(actor.x, actor.target, dt * 0.26);
+    const next = moveToward(actor.x, actor.target,
+      dt * (actor.travel || 0.26));
     if (Math.abs(next - actor.x) > 0.0005) {
       actor.facing = next > actor.x ? 1 : -1;
     }
@@ -2603,11 +3739,18 @@ function drawCast(dt) {
   const pet = castState.chars.get("pet");
   const mage = castState.chars.get("sorceress");
   const chef = castState.chars.get("chef");
-  if (pet && castState.leash) drawLeash(c, w, h, pet);
+  if (pet && castState.leash && castState.adamOn) drawLeash(c, w, h, pet);
   if (mage) drawSorceress(c, mage, w, h, ground, t);
   if (chef) drawChef(c, chef, w, h, ground, t);
   if (pet) drawPet(c, pet, w, h, ground, t);
+  for (const [name, actor] of castState.chars) {
+    if (CAST_HOME[name]) continue;
+    const custom = castState.customChars.get(name);
+    if (custom) drawCustomCharacter(c, custom, actor, w, h, ground, t);
+  }
   drawStageItems(c, w, h, ground, t, pet, mage, chef);
+  drawItemUse(c, w, h, ground, t);
+  drawKitchenAction(c, w, h, ground, t);
   drawTables(c, w, h, ground, t);
   drawFlashCard(c, w, h, t);
 }
@@ -2634,17 +3777,34 @@ function drawPet(c, ch, w, h, ground, t) {
   const speed = ch.mode === "run" ? 14 : 9;
   const bob = walking ? Math.abs(Math.sin(t * speed)) * u * 0.10
     : Math.sin(t * 2.2) * u * 0.04;
-  const hop = (ch.mode === "hop" || ch.mode === "bark")
-    ? Math.abs(Math.sin(t * 5.2)) * u * 0.55 : 0;
+  const hopping = ch.mode === "hop" || ch.mode === "bark"
+    || ch.mode === "jump" || ch.mode === "cheer";
+  const hop = hopping
+    ? Math.abs(Math.sin(t * 5.2))
+      * u * (ch.mode === "jump" || ch.mode === "cheer" ? 0.85 : 0.55) : 0;
+  const flying = ch.mode === "fly"
+    ? u * 0.7 + Math.sin(t * 2.6) * u * 0.14 : 0;
   const body = "#a45cff";
   const dark = "#7a2fd6";
   const light = "#cb9dff";
   const outline = "#54209c";
   c.save();
-  c.translate(ch.x * w, ground - bob - hop);
+  c.translate(ch.x * w, ground - bob - hop - flying);
   c.scale(ch.facing < 0 ? -1 : 1, 1);
   if (ch.mode === "dance") c.rotate(Math.sin(t * 5) * 0.10);
   if (ch.mode === "sit") c.translate(0, -u * 0.15);
+  if (ch.mode === "lie" || ch.mode === "sleep") {
+    const breath = Math.sin(t * (ch.mode === "sleep" ? 1.4 : 2.2)) * 0.025;
+    c.scale(1.12, 0.56 + breath);
+  }
+  if (ch.mode === "crouch") c.scale(1.05, 0.82);
+  if (ch.mode === "kneel") c.scale(1.03, 0.80);
+  if (ch.mode === "stretch") c.scale(1, 1.05 + Math.sin(t * 2.4) * 0.02);
+  if (ch.mode === "swim") c.rotate(Math.sin(t * 4.5) * 0.14);
+  if (ch.mode === "sneak") c.translate(0, Math.sin(t * 3.2) * u * 0.05);
+  if (ch.mode === "clap" || ch.mode === "cheer") c.rotate(Math.sin(t * 7) * 0.06);
+  if (ch.mode === "nod") c.translate(0, Math.abs(Math.sin(t * 5)) * u * 0.05);
+  if (ch.mode === "kick") c.rotate(Math.sin(t * 6) * 0.10);
   if (ch.mode === "spin") c.scale(Math.cos(t * 8), 1);
 
   c.fillStyle = "rgba(0, 0, 0, 0.26)";
@@ -2751,6 +3911,11 @@ function drawPet(c, ch, w, h, ground, t) {
     c.fill();
     c.stroke();
   }
+  // A held prop rides with every pose: hop, sit, lie, walk and all.
+  const held = castState.items.get("pet");
+  if (held && held.name && !itemHiddenInUse("pet")) {
+    drawCastItem(c, held.name, u * 1.90, -u * 0.95, Math.max(7, u * 0.85), t);
+  }
   c.restore();
 }
 
@@ -2844,7 +4009,12 @@ function drawSorceress(c, ch, w, h, ground, t) {
   const speed = ch.mode === "run" ? 11 : 6;
   const bob = walking ? Math.abs(Math.sin(t * speed)) * u * 0.12
     : Math.sin(t * 1.8) * u * 0.05;
-  const hop = ch.mode === "hop" ? Math.abs(Math.sin(t * 5)) * u * 0.6 : 0;
+  const hopping = ch.mode === "hop" || ch.mode === "jump" || ch.mode === "cheer";
+  const hop = hopping
+    ? Math.abs(Math.sin(t * 5))
+      * u * (ch.mode === "hop" ? 0.6 : 0.85) : 0;
+  const flying = ch.mode === "fly"
+    ? u * 0.8 + Math.sin(t * 2.5) * u * 0.15 : 0;
   const sway = walking ? Math.sin(t * speed) * 0.04
     : Math.sin(t * 0.9) * 0.012;
   const robe = "#4b2a86";
@@ -2856,7 +4026,7 @@ function drawSorceress(c, ch, w, h, ground, t) {
   const hat = "#3a1f66";
 
   c.save();
-  c.translate(ch.x * w, ground - bob - hop);
+  c.translate(ch.x * w, ground - bob - hop - flying);
   c.scale(ch.facing < 0 ? -1 : 1, 1);
   c.rotate(sway);
   if (ch.mode === "sit") c.scale(1, 0.86);
@@ -2866,6 +4036,18 @@ function drawSorceress(c, ch, w, h, ground, t) {
     c.translate(0, -u * 0.12);
     c.rotate(0.10);
   }
+  if (ch.mode === "lie" || ch.mode === "sleep") {
+    const breath = Math.sin(t * (ch.mode === "sleep" ? 1.4 : 2.2)) * 0.025;
+    c.scale(1.12, 0.56 + breath);
+  }
+  if (ch.mode === "kneel") c.scale(1.03, 0.80);
+  if (ch.mode === "crouch") c.scale(1.05, 0.84);
+  if (ch.mode === "stretch") c.scale(1, 1.05 + Math.sin(t * 2.4) * 0.02);
+  if (ch.mode === "swim") c.rotate(Math.sin(t * 4.5) * 0.12);
+  if (ch.mode === "sneak") c.translate(0, Math.sin(t * 3.2) * u * 0.05);
+  if (ch.mode === "clap" || ch.mode === "cheer") c.rotate(Math.sin(t * 7) * 0.05);
+  if (ch.mode === "nod") c.translate(0, Math.abs(Math.sin(t * 5)) * u * 0.05);
+  if (ch.mode === "kick") c.rotate(Math.sin(t * 6) * 0.09);
 
   c.fillStyle = "rgba(0, 0, 0, 0.24)";
   c.beginPath();
@@ -3002,6 +4184,14 @@ function drawSorceress(c, ch, w, h, ground, t) {
       c.fill();
     }
   }
+  // Her free hand holds the prop, and it follows every pose.
+  const held = castState.items.get("sorceress");
+  if (held && held.name && !itemHiddenInUse("sorceress")) {
+    const raised = ch.mode === "wave" || ch.mode === "cast";
+    const hx = raised ? -u * 0.92 : -u * 0.82;
+    const hy = raised ? -u * 3.95 : -u * 2.34;
+    drawCastItem(c, held.name, hx, hy, Math.max(7, u * 0.70), t);
+  }
   c.restore();
 }
 
@@ -3120,7 +4310,12 @@ function drawChef(c, ch, w, h, ground, t) {
   const speed = ch.mode === "run" ? 13 : 8;
   const bob = walking ? Math.abs(Math.sin(t * speed)) * u * 0.11
     : Math.sin(t * 2.0) * u * 0.045;
-  const hop = ch.mode === "hop" ? Math.abs(Math.sin(t * 5)) * u * 0.6 : 0;
+  const hopping = ch.mode === "hop" || ch.mode === "jump" || ch.mode === "cheer";
+  const hop = hopping
+    ? Math.abs(Math.sin(t * 5))
+      * u * (ch.mode === "hop" ? 0.6 : 0.85) : 0;
+  const flying = ch.mode === "fly"
+    ? u * 0.8 + Math.sin(t * 2.5) * u * 0.15 : 0;
   const lick = ch.mode === "lick";
   const skin = "#f6c8a0";
   const jacket = "#f8f8fc";
@@ -3129,7 +4324,7 @@ function drawChef(c, ch, w, h, ground, t) {
   const outline = "#a6abbd";
 
   c.save();
-  c.translate(ch.x * w, ground - bob - hop);
+  c.translate(ch.x * w, ground - bob - hop - flying);
   c.scale(ch.facing < 0 ? -1 : 1, 1);
   if (ch.mode === "dance") c.rotate(Math.sin(t * 4.6) * 0.08);
   if (ch.mode === "spin") c.scale(Math.cos(t * 8), 1);
@@ -3138,6 +4333,18 @@ function drawChef(c, ch, w, h, ground, t) {
     c.rotate(0.10);
   }
   if (ch.mode === "sit") c.scale(1, 0.88);
+  if (ch.mode === "lie" || ch.mode === "sleep") {
+    const breath = Math.sin(t * (ch.mode === "sleep" ? 1.4 : 2.2)) * 0.025;
+    c.scale(1.12, 0.56 + breath);
+  }
+  if (ch.mode === "kneel") c.scale(1.03, 0.80);
+  if (ch.mode === "crouch") c.scale(1.05, 0.84);
+  if (ch.mode === "stretch") c.scale(1, 1.05 + Math.sin(t * 2.4) * 0.02);
+  if (ch.mode === "swim") c.rotate(Math.sin(t * 4.5) * 0.12);
+  if (ch.mode === "sneak") c.translate(0, Math.sin(t * 3.2) * u * 0.05);
+  if (ch.mode === "clap" || ch.mode === "cheer") c.rotate(Math.sin(t * 7) * 0.05);
+  if (ch.mode === "nod") c.translate(0, Math.abs(Math.sin(t * 5)) * u * 0.05);
+  if (ch.mode === "kick") c.rotate(Math.sin(t * 6) * 0.09);
 
   c.fillStyle = "rgba(0, 0, 0, 0.24)";
   c.beginPath();
@@ -3295,6 +4502,14 @@ function drawChef(c, ch, w, h, ground, t) {
     c.beginPath();
     c.arc(bowlX, bowlY, u * 0.075, 0, Math.PI * 2);
     c.fill();
+  }
+  // His free hand holds the prop; it moves with his walk, hop, sit and bow.
+  const held = castState.items.get("chef");
+  if (held && held.name && !itemHiddenInUse("chef")) {
+    const hx = lick ? u * 0.62 : (ch.mode === "wave" ? u * 1.02 : u * 0.96);
+    const hy = lick ? -u * 2.82 : (ch.mode === "wave" ? -u * 3.05 : -u * 1.74);
+    drawCastItem(c, held.name, hx + u * 0.12, hy - u * 0.30,
+      Math.max(7, u * 0.88), t);
   }
   c.restore();
 }
@@ -3468,8 +4683,53 @@ function starShape(c, x, y, outer, inner, points) {
   c.closePath();
 }
 
+/* A prop picture Adam made. The hand grips the lower part of the
+   picture, so the prop sits in the hand like a built-in one, with the
+   same small bob and tilt. `onSurface` rests the picture on y instead
+   (for the stage and tables). A soft placeholder shows while loading. */
+function drawCustomPropItem(c, prop, x, y, s, t, onSurface) {
+  const img = prop && prop.image;
+  if (!img) return;
+  const lift = onSurface ? 0 : s * 0.35;
+  c.save();
+  c.translate(x, y);
+  if (!img.complete || !img.naturalWidth) {
+    c.save();
+    c.translate(0, -s * 0.8 + Math.sin(t * 1.8) * s * 0.06);
+    c.fillStyle = "rgba(255, 255, 255, 0.72)";
+    c.strokeStyle = "rgba(60, 70, 100, 0.45)";
+    c.lineWidth = Math.max(1, s * 0.08);
+    const side = s * 1.6;
+    c.beginPath();
+    if (c.roundRect) c.roundRect(-side / 2, -side / 2, side, side, s * 0.25);
+    else c.rect(-side / 2, -side / 2, side, side);
+    c.fill();
+    c.stroke();
+    c.restore();
+    c.restore();
+    return;
+  }
+  const maxW = s * 1.8;
+  const maxH = s * 2.0;
+  const scale = Math.min(maxW / img.naturalWidth, maxH / img.naturalHeight);
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  const bob = Math.sin(t * 1.8) * s * 0.06;
+  const tilt = Math.sin(t * 1.3) * 0.05;
+  /* Pivot at the grip, near the bottom of the picture. */
+  c.translate(0, lift + bob);
+  c.rotate(tilt);
+  c.drawImage(img, -dw / 2, -dh, dw, dh);
+  c.restore();
+}
+
 function drawCastItem(c, name, x, y, s, t) {
   if (!name) return;
+  const custom = castState.customProps.get(name);
+  if (custom) {
+    drawCustomPropItem(c, custom, x, y, s, t);
+    return;
+  }
   c.save();
   c.translate(x, y + Math.sin(t * 1.8) * s * 0.06);
   c.rotate(Math.sin(t * 1.3) * 0.05);
@@ -3823,6 +5083,676 @@ function drawCastItem(c, name, x, y, s, t) {
       c.fill();
       break;
     }
+    case "ball": {
+      c.fillStyle = "#4d9de0";
+      c.beginPath();
+      c.arc(0, 0, s * 0.42, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffd34d";
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.42, s * 0.14, 0.6, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#e84545";
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.14, s * 0.42, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "rgba(255, 255, 255, 0.5)";
+      c.beginPath();
+      c.arc(-s * 0.14, -s * 0.16, s * 0.08, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "party_hat": {
+      c.fillStyle = "#ff6b8a";
+      c.beginPath();
+      c.moveTo(-s * 0.36, s * 0.36);
+      c.lineTo(0, -s * 0.44);
+      c.lineTo(s * 0.36, s * 0.36);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = s * 0.09;
+      c.beginPath();
+      c.moveTo(-s * 0.24, s * 0.10);
+      c.lineTo(s * 0.16, -s * 0.12);
+      c.moveTo(-s * 0.12, s * 0.30);
+      c.lineTo(s * 0.26, s * 0.08);
+      c.stroke();
+      c.fillStyle = "#4d9de0";
+      c.beginPath();
+      c.arc(0, -s * 0.48, s * 0.10, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "kite": {
+      c.fillStyle = "#f472b6";
+      c.beginPath();
+      c.moveTo(0, -s * 0.46);
+      c.lineTo(s * 0.34, -s * 0.06);
+      c.lineTo(0, s * 0.40);
+      c.lineTo(-s * 0.34, -s * 0.06);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "#fff3d6";
+      c.lineWidth = s * 0.05;
+      c.beginPath();
+      c.moveTo(0, -s * 0.46);
+      c.lineTo(0, s * 0.40);
+      c.moveTo(-s * 0.34, -s * 0.06);
+      c.lineTo(s * 0.34, -s * 0.06);
+      c.stroke();
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = s * 0.05;
+      c.beginPath();
+      c.moveTo(0, s * 0.40);
+      c.quadraticCurveTo(s * 0.18, s * 0.58, -s * 0.04, s * 0.76);
+      c.stroke();
+      break;
+    }
+    case "drum": {
+      c.fillStyle = "#e84545";
+      c.fillRect(-s * 0.36, -s * 0.22, s * 0.72, s * 0.52);
+      c.fillStyle = "#f8f0e0";
+      c.beginPath();
+      c.ellipse(0, -s * 0.22, s * 0.36, s * 0.12, 0, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = s * 0.05;
+      c.beginPath();
+      c.moveTo(-s * 0.36, s * 0.02);
+      c.lineTo(s * 0.36, s * 0.02);
+      c.moveTo(-s * 0.30, -s * 0.22);
+      c.lineTo(-s * 0.30, s * 0.30);
+      c.moveTo(s * 0.30, -s * 0.22);
+      c.lineTo(s * 0.30, s * 0.30);
+      c.stroke();
+      c.strokeStyle = "#c99a2e";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.moveTo(-s * 0.42, -s * 0.42);
+      c.lineTo(-s * 0.14, -s * 0.18);
+      c.moveTo(s * 0.42, -s * 0.42);
+      c.lineTo(s * 0.14, -s * 0.18);
+      c.stroke();
+      break;
+    }
+    case "guitar": {
+      c.fillStyle = "#c98a4b";
+      c.beginPath();
+      c.ellipse(-s * 0.16, s * 0.10, s * 0.32, s * 0.30, -0.4, 0, Math.PI * 2);
+      c.ellipse(-s * 0.02, -s * 0.10, s * 0.22, s * 0.20, -0.4, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#7a4a2a";
+      c.lineWidth = s * 0.10;
+      c.beginPath();
+      c.moveTo(s * 0.12, -s * 0.20);
+      c.lineTo(s * 0.40, -s * 0.48);
+      c.stroke();
+      c.fillStyle = "#5a3418";
+      c.fillRect(s * 0.35, -s * 0.53, s * 0.14, s * 0.14);
+      c.fillStyle = "#3a2412";
+      c.beginPath();
+      c.arc(-s * 0.10, s * 0.04, s * 0.09, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#f2dfb0";
+      c.lineWidth = s * 0.02;
+      for (const dy of [-0.03, 0.02, 0.07]) {
+        c.beginPath();
+        c.moveTo(-s * 0.36, s * 0.12 + dy * s);
+        c.lineTo(s * 0.38, -s * 0.46 + dy * s);
+        c.stroke();
+      }
+      break;
+    }
+    case "pencil": {
+      c.fillStyle = "#f2c744";
+      c.fillRect(-s * 0.42, -s * 0.12, s * 0.68, s * 0.24);
+      c.fillStyle = "#d9a05b";
+      c.beginPath();
+      c.moveTo(s * 0.26, -s * 0.12);
+      c.lineTo(s * 0.46, 0);
+      c.lineTo(s * 0.26, s * 0.12);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#3a2a1a";
+      c.beginPath();
+      c.moveTo(s * 0.40, -s * 0.035);
+      c.lineTo(s * 0.46, 0);
+      c.lineTo(s * 0.40, s * 0.035);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#ff8a9a";
+      c.fillRect(-s * 0.48, -s * 0.13, s * 0.10, s * 0.26);
+      c.fillStyle = "#9aa0aa";
+      c.fillRect(-s * 0.38, -s * 0.13, s * 0.06, s * 0.26);
+      break;
+    }
+    case "sandwich": {
+      c.fillStyle = "#e8c27a";
+      c.beginPath();
+      c.moveTo(-s * 0.40, s * 0.30);
+      c.lineTo(s * 0.40, s * 0.30);
+      c.lineTo(0, -s * 0.44);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#5aa45a";
+      c.beginPath();
+      c.moveTo(-s * 0.30, s * 0.16);
+      c.lineTo(s * 0.30, s * 0.16);
+      c.lineTo(s * 0.24, s * 0.04);
+      c.lineTo(-s * 0.24, s * 0.04);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#e84545";
+      c.fillRect(-s * 0.20, s * 0.06, s * 0.40, s * 0.07);
+      c.fillStyle = "#d9a05b";
+      c.beginPath();
+      c.moveTo(-s * 0.40, s * 0.30);
+      c.lineTo(s * 0.40, s * 0.30);
+      c.lineTo(s * 0.36, s * 0.38);
+      c.lineTo(-s * 0.36, s * 0.38);
+      c.closePath();
+      c.fill();
+      break;
+    }
+    case "cookie": {
+      c.fillStyle = "#d9a05b";
+      c.beginPath();
+      c.arc(0, 0, s * 0.38, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#5a3418";
+      for (const [cx, cy] of [[-0.14, -0.10], [0.12, -0.16], [0.04, 0.10],
+                              [-0.16, 0.14], [0.20, 0.12]]) {
+        c.beginPath();
+        c.arc(cx * s, cy * s, s * 0.06, 0, Math.PI * 2);
+        c.fill();
+      }
+      break;
+    }
+    case "pizza": {
+      c.fillStyle = "#f2c744";
+      c.beginPath();
+      c.moveTo(0, -s * 0.42);
+      c.lineTo(s * 0.42, s * 0.34);
+      c.lineTo(-s * 0.42, s * 0.34);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#d9943a";
+      c.beginPath();
+      c.ellipse(0, s * 0.32, s * 0.42, s * 0.12, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#e84545";
+      for (const [px, py] of [[-0.12, -0.04], [0.14, 0.02], [-0.04, 0.18]]) {
+        c.beginPath();
+        c.arc(px * s, py * s, s * 0.07, 0, Math.PI * 2);
+        c.fill();
+      }
+      break;
+    }
+    case "banana": {
+      c.strokeStyle = "#f2c744";
+      c.lineWidth = s * 0.20;
+      c.beginPath();
+      c.arc(0, -s * 0.14, s * 0.42, Math.PI * 0.12, Math.PI * 0.88);
+      c.stroke();
+      c.fillStyle = "#6b4a2a";
+      c.beginPath();
+      c.arc(-s * 0.40, s * 0.04, s * 0.06, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "bone": {
+      c.strokeStyle = "#f4f1e6";
+      c.lineWidth = s * 0.20;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(-s * 0.26, s * 0.12);
+      c.lineTo(s * 0.26, -s * 0.12);
+      c.stroke();
+      c.fillStyle = "#f4f1e6";
+      for (const [bx, by] of [[-0.34, -0.02], [-0.30, 0.22], [0.34, 0.02],
+                              [0.30, -0.22]]) {
+        c.beginPath();
+        c.arc(bx * s, by * s, s * 0.16, 0, Math.PI * 2);
+        c.fill();
+      }
+      break;
+    }
+    case "rocket": {
+      c.fillStyle = "#f4f1e6";
+      c.beginPath();
+      c.moveTo(0, -s * 0.48);
+      c.quadraticCurveTo(s * 0.24, -s * 0.16, s * 0.20, s * 0.26);
+      c.lineTo(-s * 0.20, s * 0.26);
+      c.quadraticCurveTo(-s * 0.24, -s * 0.16, 0, -s * 0.48);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#e84545";
+      c.beginPath();
+      c.moveTo(0, -s * 0.48);
+      c.quadraticCurveTo(s * 0.14, -s * 0.32, s * 0.12, -s * 0.22);
+      c.lineTo(-s * 0.12, -s * 0.22);
+      c.quadraticCurveTo(-s * 0.14, -s * 0.32, 0, -s * 0.48);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#4d9de0";
+      c.beginPath();
+      c.arc(0, -s * 0.02, s * 0.11, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#e84545";
+      c.beginPath();
+      c.moveTo(-s * 0.20, s * 0.06);
+      c.lineTo(-s * 0.36, s * 0.32);
+      c.lineTo(-s * 0.20, s * 0.26);
+      c.closePath();
+      c.fill();
+      c.beginPath();
+      c.moveTo(s * 0.20, s * 0.06);
+      c.lineTo(s * 0.36, s * 0.32);
+      c.lineTo(s * 0.20, s * 0.26);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#ffd34d";
+      c.beginPath();
+      c.moveTo(-s * 0.10, s * 0.28);
+      c.lineTo(0, s * 0.56);
+      c.lineTo(s * 0.10, s * 0.28);
+      c.closePath();
+      c.fill();
+      break;
+    }
+    case "telescope": {
+      c.strokeStyle = "#c99a2e";
+      c.lineWidth = s * 0.22;
+      c.lineCap = "butt";
+      c.beginPath();
+      c.moveTo(-s * 0.36, s * 0.28);
+      c.lineTo(s * 0.34, -s * 0.30);
+      c.stroke();
+      c.strokeStyle = "#f2c744";
+      c.lineWidth = s * 0.14;
+      c.beginPath();
+      c.moveTo(-s * 0.30, s * 0.22);
+      c.lineTo(s * 0.40, -s * 0.36);
+      c.stroke();
+      c.fillStyle = "#4d9de0";
+      c.beginPath();
+      c.ellipse(s * 0.42, -s * 0.38, s * 0.07, s * 0.14, -0.7, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#7a4a2a";
+      c.lineWidth = s * 0.08;
+      c.beginPath();
+      c.moveTo(-s * 0.12, s * 0.06);
+      c.lineTo(-s * 0.20, s * 0.40);
+      c.stroke();
+      break;
+    }
+    case "shield": {
+      c.fillStyle = "#a9743f";
+      c.beginPath();
+      c.arc(0, 0, s * 0.40, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#d9d9e2";
+      c.lineWidth = s * 0.08;
+      c.beginPath();
+      c.arc(0, 0, s * 0.36, 0, Math.PI * 2);
+      c.stroke();
+      c.fillStyle = "#e84545";
+      c.beginPath();
+      c.arc(0, 0, s * 0.16, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#ffd34d";
+      c.beginPath();
+      c.arc(0, 0, s * 0.06, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "sword": {
+      c.fillStyle = "#d9dee8";
+      c.beginPath();
+      c.moveTo(-s * 0.10, s * 0.14);
+      c.lineTo(s * 0.08, s * 0.16);
+      c.lineTo(s * 0.42, -s * 0.42);
+      c.lineTo(s * 0.32, -s * 0.44);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "#9aa0aa";
+      c.lineWidth = s * 0.04;
+      c.beginPath();
+      c.moveTo(-s * 0.04, s * 0.12);
+      c.lineTo(s * 0.34, -s * 0.40);
+      c.stroke();
+      c.strokeStyle = "#c99a2e";
+      c.lineWidth = s * 0.10;
+      c.beginPath();
+      c.moveTo(-s * 0.24, s * 0.08);
+      c.lineTo(s * 0.02, s * 0.28);
+      c.stroke();
+      c.fillStyle = "#7a4a2a";
+      c.beginPath();
+      c.moveTo(-s * 0.08, s * 0.16);
+      c.lineTo(-s * 0.26, s * 0.46);
+      c.lineWidth = s * 0.14;
+      c.strokeStyle = "#7a4a2a";
+      c.stroke();
+      c.fillStyle = "#ffd34d";
+      c.beginPath();
+      c.arc(-s * 0.28, s * 0.48, s * 0.07, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "bell": {
+      c.fillStyle = "#ffd34d";
+      c.beginPath();
+      c.moveTo(-s * 0.10, -s * 0.34);
+      c.quadraticCurveTo(-s * 0.36, -s * 0.10, -s * 0.34, s * 0.22);
+      c.lineTo(s * 0.34, s * 0.22);
+      c.quadraticCurveTo(s * 0.36, -s * 0.10, s * 0.10, -s * 0.34);
+      c.closePath();
+      c.fill();
+      c.fillStyle = "#c99a2e";
+      c.fillRect(-s * 0.38, s * 0.20, s * 0.76, s * 0.09);
+      c.beginPath();
+      c.arc(0, s * 0.32, s * 0.10, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#c99a2e";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.moveTo(-s * 0.06, -s * 0.34);
+      c.lineTo(0, -s * 0.48);
+      c.lineTo(s * 0.06, -s * 0.34);
+      c.stroke();
+      break;
+    }
+    case "shell": {
+      c.fillStyle = "#ffd9c2";
+      c.beginPath();
+      c.moveTo(0, s * 0.36);
+      c.arc(0, -s * 0.04, s * 0.44, Math.PI * 0.16, Math.PI * 0.84, true);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "#e8a98a";
+      c.lineWidth = s * 0.04;
+      for (const dx of [-0.22, -0.08, 0.08, 0.22]) {
+        c.beginPath();
+        c.moveTo(0, s * 0.32);
+        c.lineTo(dx * s, -s * 0.32);
+        c.stroke();
+      }
+      break;
+    }
+    case "bowl": {
+      c.fillStyle = "#f4f7fb";
+      c.strokeStyle = "#7d93b4";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.moveTo(-s * 0.55, -s * 0.10);
+      c.quadraticCurveTo(-s * 0.46, s * 0.42, 0, s * 0.42);
+      c.quadraticCurveTo(s * 0.46, s * 0.42, s * 0.55, -s * 0.10);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#dfe8f4";
+      c.beginPath();
+      c.ellipse(0, -s * 0.10, s * 0.55, s * 0.14, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      break;
+    }
+    case "wooden_spoon": {
+      c.strokeStyle = "#a9743f";
+      c.lineWidth = s * 0.14;
+      c.beginPath();
+      c.moveTo(-s * 0.42, s * 0.50);
+      c.lineTo(s * 0.20, -s * 0.22);
+      c.stroke();
+      c.fillStyle = "#c98f52";
+      c.beginPath();
+      c.ellipse(s * 0.28, -s * 0.32, s * 0.20, s * 0.30, 0.75, 0,
+        Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "egg": {
+      c.fillStyle = "#fff4dc";
+      c.strokeStyle = "#d9b98a";
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.34, s * 0.46, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "rgba(255, 255, 255, 0.65)";
+      c.beginPath();
+      c.ellipse(-s * 0.11, -s * 0.18, s * 0.08, s * 0.14, -0.4, 0,
+        Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "measuring_cup": {
+      c.fillStyle = "rgba(220, 240, 255, 0.85)";
+      c.strokeStyle = "#7d93b4";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.moveTo(-s * 0.36, -s * 0.34);
+      c.lineTo(s * 0.36, -s * 0.34);
+      c.lineTo(s * 0.28, s * 0.34);
+      c.lineTo(-s * 0.28, s * 0.34);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.beginPath();
+      c.moveTo(-s * 0.36, -s * 0.34);
+      c.lineTo(-s * 0.52, -s * 0.42);
+      c.lineTo(-s * 0.34, -s * 0.22);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.beginPath();
+      c.arc(s * 0.40, -s * 0.02, s * 0.18, -Math.PI * 0.5, Math.PI * 0.5);
+      c.stroke();
+      c.strokeStyle = "#5d7fa8";
+      c.lineWidth = s * 0.04;
+      for (const dy of [-0.14, 0.02, 0.18]) {
+        c.beginPath();
+        c.moveTo(-s * 0.20, s * dy);
+        c.lineTo(-s * 0.02, s * dy);
+        c.stroke();
+      }
+      break;
+    }
+    case "pan": {
+      c.strokeStyle = "#3a3a44";
+      c.lineWidth = s * 0.13;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(s * 0.42, -s * 0.02);
+      c.lineTo(s * 0.86, -s * 0.20);
+      c.stroke();
+      c.fillStyle = "#3f424c";
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.48, s * 0.22, 0, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = "#565a66";
+      c.beginPath();
+      c.ellipse(0, -s * 0.02, s * 0.40, s * 0.16, 0, 0, Math.PI * 2);
+      c.fill();
+      c.strokeStyle = "#8a90a0";
+      c.lineWidth = s * 0.04;
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.48, s * 0.22, 0, 0, Math.PI * 2);
+      c.stroke();
+      break;
+    }
+    case "pot": {
+      c.fillStyle = "#8a929e";
+      c.strokeStyle = "#4d525c";
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.moveTo(-s * 0.42, -s * 0.20);
+      c.lineTo(-s * 0.36, s * 0.40);
+      c.quadraticCurveTo(0, s * 0.52, s * 0.36, s * 0.40);
+      c.lineTo(s * 0.42, -s * 0.20);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.strokeStyle = "#4d525c";
+      c.lineWidth = s * 0.08;
+      c.beginPath();
+      c.arc(-s * 0.46, -s * 0.04, s * 0.12, Math.PI * 0.5, Math.PI * 1.5);
+      c.arc(s * 0.46, -s * 0.04, s * 0.12, -Math.PI * 0.5, Math.PI * 0.5);
+      c.stroke();
+      c.fillStyle = "#aab2be";
+      c.beginPath();
+      c.ellipse(0, -s * 0.22, s * 0.44, s * 0.13, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#4d525c";
+      c.beginPath();
+      c.arc(0, -s * 0.34, s * 0.07, 0, Math.PI * 2);
+      c.fill();
+      break;
+    }
+    case "dough": {
+      c.fillStyle = "#f0d8a8";
+      c.strokeStyle = "#d2ab6e";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.arc(0, 0, s * 0.42, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#fff6e4";
+      for (const [dx, dy] of [[-0.16, -0.14], [0.14, -0.02], [0.0, 0.18],
+                              [0.22, 0.16]]) {
+        c.beginPath();
+        c.arc(dx * s, dy * s, s * 0.06, 0, Math.PI * 2);
+        c.fill();
+      }
+      c.fillStyle = "#5a3418";
+      for (const [dx, dy] of [[-0.10, 0.06], [0.12, -0.16], [0.18, 0.10]]) {
+        c.beginPath();
+        c.arc(dx * s, dy * s, s * 0.045, 0, Math.PI * 2);
+        c.fill();
+      }
+      break;
+    }
+    case "oven_mitt": {
+      c.fillStyle = "#e04a4a";
+      c.strokeStyle = "#a52f2f";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      if (c.roundRect) c.roundRect(-s * 0.36, -s * 0.46, s * 0.72, s * 0.82,
+        s * 0.22);
+      else c.rect(-s * 0.36, -s * 0.46, s * 0.72, s * 0.82);
+      c.fill();
+      c.stroke();
+      c.beginPath();
+      c.ellipse(-s * 0.42, -s * 0.02, s * 0.18, s * 0.26, 0.5, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#f8f1e4";
+      c.fillRect(-s * 0.36, s * 0.20, s * 0.72, s * 0.14);
+      break;
+    }
+    case "tray": {
+      c.fillStyle = "#9aa0aa";
+      c.strokeStyle = "#666c78";
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.rect(-s * 0.52, -s * 0.22, s * 1.04, s * 0.50);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#c3c8d2";
+      c.fillRect(-s * 0.43, -s * 0.13, s * 0.86, s * 0.32);
+      break;
+    }
+    case "plate": {
+      c.fillStyle = "#f4f7fb";
+      c.strokeStyle = "#b9c6d8";
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.52, s * 0.22, 0, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.strokeStyle = "#dbe4ef";
+      c.lineWidth = s * 0.035;
+      c.beginPath();
+      c.ellipse(0, 0, s * 0.34, s * 0.13, 0, 0, Math.PI * 2);
+      c.stroke();
+      break;
+    }
+    case "bicycle": {
+      drawBikeShape(c, 0, s * 0.62, s * 0.42, t, 1);
+      break;
+    }
+    case "jump_rope": {
+      c.strokeStyle = "#8a5a30";
+      c.lineWidth = s * 0.16;
+      c.lineCap = "round";
+      for (const side of [-1, 1]) {
+        c.beginPath();
+        c.moveTo(side * s * 0.42, -s * 0.10);
+        c.lineTo(side * s * 0.52, s * 0.22);
+        c.stroke();
+      }
+      c.strokeStyle = "#ffd34d";
+      c.lineWidth = s * 0.09;
+      c.beginPath();
+      c.moveTo(-s * 0.42, -s * 0.10);
+      c.bezierCurveTo(-s * 0.30, -s * 0.62, s * 0.30, -s * 0.62,
+        s * 0.42, -s * 0.10);
+      c.stroke();
+      break;
+    }
+    case "soccer_ball": {
+      c.fillStyle = "#f8f8f8";
+      c.strokeStyle = "#2a2a33";
+      c.lineWidth = s * 0.07;
+      c.beginPath();
+      c.arc(0, 0, s * 0.44, 0, Math.PI * 2);
+      c.fill();
+      c.stroke();
+      c.fillStyle = "#2a2a33";
+      const patches = [[0, 0], [-0.27, -0.22], [0.27, -0.22],
+        [-0.27, 0.22], [0.27, 0.22]];
+      for (const [px, py] of patches) {
+        c.beginPath();
+        c.moveTo(px * s, (py - 0.10) * s);
+        c.lineTo((px + 0.10) * s, py * s);
+        c.lineTo((px + 0.06) * s, (py + 0.11) * s);
+        c.lineTo((px - 0.06) * s, (py + 0.11) * s);
+        c.lineTo((px - 0.10) * s, py * s);
+        c.closePath();
+        c.fill();
+      }
+      break;
+    }
+    case "basket": {
+      c.fillStyle = "#c8904f";
+      c.strokeStyle = "#8a5a30";
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.moveTo(-s * 0.42, -s * 0.12);
+      c.lineTo(s * 0.42, -s * 0.12);
+      c.lineTo(s * 0.32, s * 0.36);
+      c.lineTo(-s * 0.32, s * 0.36);
+      c.closePath();
+      c.fill();
+      c.stroke();
+      c.strokeStyle = "#a26b35";
+      c.lineWidth = s * 0.04;
+      for (let i = 0; i < 3; i += 1) {
+        c.beginPath();
+        c.moveTo(-s * (0.36 - i * 0.02), -s * 0.02 + i * s * 0.13);
+        c.lineTo(s * (0.36 - i * 0.02), -s * 0.02 + i * s * 0.13);
+        c.stroke();
+      }
+      c.strokeStyle = "#8a5a30";
+      c.lineWidth = s * 0.08;
+      c.beginPath();
+      c.arc(0, -s * 0.12, s * 0.34, Math.PI, Math.PI * 2);
+      c.stroke();
+      break;
+    }
     default:
       c.fillStyle = "#ffd34d";
       starShape(c, 0, 0, s * 0.45, s * 0.20, 5);
@@ -3831,45 +5761,598 @@ function drawCastItem(c, name, x, y, s, t) {
   c.restore();
 }
 
-/* Draw every item where its holder's hand is. A stage item sits on the
-   ground with a small shadow. */
+/* The props sitting on a kitchen appliance: sink, stove or oven. */
+function kitchenItemsFor(holder) {
+  const out = [];
+  for (const held of castState.items.values()) {
+    if (held && held.kitchen && held.holder === holder) out.push(held);
+  }
+  out.sort((a, b) => (a.slot || 0) - (b.slot || 0));
+  return out;
+}
+
+function drawKitchenHolderItem(c, held, x, y, size) {
+  if (!held || !held.name) return;
+  const custom = castState.customProps.get(held.name);
+  if (custom) drawCustomPropItem(c, custom, x, y, size, 0);
+  else drawCastItem(c, held.name, x, y, size, 0);
+}
+
+/* Adam's kitchen actions. A mixing bowl sits in front of him, and the
+   wooden spoon, the egg or the measuring cup works over it. The bowl
+   stays still, so the action reads clearly on the stage. */
+const KITCHEN_ACTIONS = new Set(["stir", "add_egg", "pour"]);
+
+function adamKitchenAction() {
+  if (!castState.adamOn) return "";     // Adam is out of the show
+  const act = castState.adamMove || cartoon.motion || "";
+  return KITCHEN_ACTIONS.has(act) ? act : "";
+}
+
+function drawMixingBowl(c, x, y, s, fill, level) {
+  c.fillStyle = "#f4f7fb";
+  c.strokeStyle = "#7d93b4";
+  c.lineWidth = s * 0.07;
+  c.beginPath();
+  c.moveTo(x - s * 0.95, y);
+  c.quadraticCurveTo(x - s * 0.78, y + s * 0.72, x, y + s * 0.72);
+  c.quadraticCurveTo(x + s * 0.78, y + s * 0.72, x + s * 0.95, y);
+  c.closePath();
+  c.fill();
+  c.stroke();
+  c.fillStyle = "#dfe8f4";
+  c.beginPath();
+  c.ellipse(x, y, s * 0.95, s * 0.20, 0, 0, Math.PI * 2);
+  c.fill();
+  c.stroke();
+  if (level > 0) {
+    const k = Math.max(0.2, Math.min(1, level));
+    c.fillStyle = fill || "#ffe08a";
+    c.beginPath();
+    c.ellipse(x, y + s * 0.04 - (k - 0.2) * s * 0.06,
+      s * 0.82 * k, s * 0.14 * k + s * 0.02, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+}
+
+function drawKitchenAction(c, w, h, ground, t) {
+  const act = adamKitchenAction();
+  if (!act) return;
+  const s = Math.max(10, h * 0.075);
+  const x = w * (0.5 + (castState.adamX - 0.5) * 0.35) + w * 0.085;
+  const y = h * 0.705;
+  const hand = adamHandPoint(w, h);
+  c.save();
+  c.lineJoin = "round";
+  c.lineCap = "round";
+  c.fillStyle = "rgba(0, 0, 0, 0.18)";
+  c.beginPath();
+  c.ellipse(x, y + s * 0.78, s * 0.95, s * 0.16, 0, 0, Math.PI * 2);
+  c.fill();
+  if (act === "stir") {
+    drawMixingBowl(c, x, y, s, "#ffe08a", 1);
+    // The spoon tip circles inside the bowl with the lean of the body.
+    const p = t * 6.5;
+    const tipX = x + Math.cos(p) * s * 0.46;
+    const tipY = y + s * 0.02 + Math.sin(p) * s * 0.09;
+    c.strokeStyle = "#a9743f";
+    c.lineWidth = s * 0.14;
+    c.beginPath();
+    c.moveTo(hand.x, hand.y);
+    c.lineTo(tipX, tipY);
+    c.stroke();
+    c.fillStyle = "#c98f52";
+    c.beginPath();
+    c.ellipse(tipX, tipY, s * 0.20, s * 0.13, 0.4, 0, Math.PI * 2);
+    c.fill();
+    c.strokeStyle = "rgba(255, 255, 255, 0.75)";
+    c.lineWidth = s * 0.05;
+    const spin = p % (Math.PI * 2);
+    c.beginPath();
+    c.ellipse(x, y + s * 0.04, s * 0.55, s * 0.12, 0, spin, spin + 1.4);
+    c.stroke();
+  } else if (act === "add_egg") {
+    drawMixingBowl(c, x, y, s, "#ffe08a", 1);
+    const phase = (t / 1.2) % 1;
+    if (phase < 0.45) {
+      const drop = phase / 0.45;
+      drawCastItem(c, "egg", x, y - s * 1.20 + s * 0.70 * drop,
+        s * 0.85, 0);
+    } else if (phase < 0.72) {
+      // Crack: the two half shells tip apart and the yolk drops.
+      const k = (phase - 0.45) / 0.27;
+      c.save();
+      c.translate(x, y - s * 0.55);
+      for (const dir of [-1, 1]) {
+        c.save();
+        c.rotate(dir * (0.35 + k * 0.85));
+        c.translate(dir * s * 0.16, 0);
+        c.fillStyle = "#fff4dc";
+        c.strokeStyle = "#d9b98a";
+        c.lineWidth = s * 0.055;
+        c.beginPath();
+        c.ellipse(0, 0, s * 0.17, s * 0.25, 0,
+          dir < 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
+          dir < 0 ? Math.PI * 1.5 : Math.PI * 0.5);
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+      c.fillStyle = "#ffcf3f";
+      c.beginPath();
+      c.arc(0, s * 0.10 + k * s * 0.55, s * 0.13, 0, Math.PI * 2);
+      c.fill();
+      c.restore();
+    } else {
+      const k = (phase - 0.72) / 0.28;
+      c.strokeStyle = `rgba(255, 255, 255, ${(1 - k) * 0.85})`;
+      c.lineWidth = s * 0.06;
+      c.beginPath();
+      c.ellipse(x, y + s * 0.03, s * (0.20 + k * 0.5),
+        s * (0.05 + k * 0.11), 0, 0, Math.PI * 2);
+      c.stroke();
+    }
+  } else if (act === "pour") {
+    const phase = (t / 2.6) % 1;
+    const level = 0.35 + 0.65 * Math.min(1, phase / 0.85);
+    drawMixingBowl(c, x, y, s, "#fff0b8", level);
+    const tilt = phase < 0.15 ? 0
+      : (phase < 0.40 ? ((phase - 0.15) / 0.25) * 1.15
+        : (phase < 0.80 ? 1.15 : 1.15 - ((phase - 0.80) / 0.20) * 1.15));
+    const pouring = phase >= 0.38 && phase <= 0.80;
+    const cx = x - s * 0.10 + tilt * s * 0.28;
+    const cy = y - s * 0.95;
+    if (pouring) {
+      c.strokeStyle = "#fff3c4";
+      c.lineWidth = s * 0.13;
+      c.beginPath();
+      c.moveTo(cx + s * 0.36 + tilt * s * 0.15,
+        cy - s * 0.15 + tilt * s * 0.32);
+      c.quadraticCurveTo(x - s * 0.05, y - s * 0.55, x, y + s * 0.02);
+      c.stroke();
+    }
+    c.save();
+    c.translate(cx, cy);
+    c.rotate(tilt);
+    drawCastItem(c, "measuring_cup", 0, 0, s * 0.95, 0);
+    c.restore();
+  }
+  c.restore();
+}
+
+function cssMatrix(text) {
+  const value = String(text || "");
+  if (!value || value === "none") return null;
+  try {
+    return new DOMMatrixReadOnly(value);
+  } catch (e) {
+    return null;
+  }
+}
+
+/* Where Adam's hand is right now. His body art moves by CSS (a jump, a
+   sit, a lie-down, a sway, a side-step), so the hand is read from the
+   sprite's live transform instead of a fixed spot on the stage. */
+function adamHandPoint(w, h) {
+  const stack = $("#face-stack");
+  const body = $("#face-body");
+  const sprite = $("#face-sprite");
+  const fx = 0.575;
+  const fy = 0.635;
+  if (stack && body && sprite && window.getComputedStyle) {
+    const rect = stack.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      let x = fx * w;
+      let y = fy * h;
+      const ox = 0.5 * w;
+      const oy = 0.92 * h;
+      const sm = cssMatrix(getComputedStyle(sprite).transform);
+      if (sm) {
+        try {
+          const p = new DOMPoint(x - ox, y - oy).matrixTransform(sm);
+          x = ox + p.x;
+          y = oy + p.y;
+        } catch (e) { /* keep the standing hand */ }
+      }
+      const bm = cssMatrix(getComputedStyle(body).transform);
+      if (bm) {
+        x += bm.m41 || 0;
+        y += bm.m42 || 0;
+      }
+      return { x, y };
+    }
+  }
+  return { x: w * (0.5 + (castState.adamX - 0.5) * 0.35 + 0.075),
+    y: h * 0.635 };
+}
+
+/* A character picture Adam made with make_character. It stands on the
+   ground with a soft shadow, faces the way it walks, bobs, hops, dances
+   and spins like the drawn characters, and shows a small reaction to a
+   step's feel. */
+function drawCustomCharacter(c, prop, ch, w, h, ground, t) {
+  const img = prop && prop.image;
+  const x = ch.x * w;
+  const maxH = h * 0.40;
+  const maxW = h * 0.34;
+  const mode = String(ch.mode || "idle");
+  const face = ch.facing < 0 ? -1 : 1;
+  const lying = mode === "lie" || mode === "sleep";
+  const flying = mode === "fly";
+  const walking = mode === "walk" || mode === "run";
+  const hopping = mode === "hop" || mode === "jump" || mode === "cheer";
+  const dancing = mode === "dance";
+  c.save();
+  c.translate(x, ground);
+  if (!img || !img.complete || !img.naturalWidth) {
+    c.fillStyle = "rgba(255, 255, 255, 0.70)";
+    c.strokeStyle = "rgba(60, 70, 100, 0.40)";
+    c.lineWidth = Math.max(1, h * 0.004);
+    const bw = Math.min(maxW, maxH) * 0.8;
+    const bh = maxH * 0.8;
+    c.beginPath();
+    if (c.roundRect) c.roundRect(-bw / 2, -bh, bw, bh, bh * 0.18);
+    else c.rect(-bw / 2, -bh, bw, bh);
+    c.fill();
+    c.stroke();
+    c.restore();
+    return;
+  }
+  const scale = Math.min(maxH / img.naturalHeight, maxW / img.naturalWidth);
+  const dw = img.naturalWidth * scale;
+  const dh = img.naturalHeight * scale;
+  const feel = String(ch.feel || "").toLowerCase();
+  const speed = mode === "run" ? 13 : 8;
+  let bob = walking ? Math.abs(Math.sin(t * speed)) * dh * 0.03
+    : Math.sin(t * 1.8) * dh * 0.012;
+  if (feel === "happy" || feel === "silly") bob += Math.abs(Math.sin(t * 4)) * dh * 0.02;
+  let hop = 0;
+  if (hopping) hop = Math.abs(Math.sin(t * 5)) * dh * (mode === "hop" ? 0.06 : 0.10);
+  else if (dancing) hop = Math.abs(Math.sin(t * 3.2)) * dh * 0.04;
+  let lift = flying ? dh * 0.22 + Math.sin(t * 1.6) * dh * 0.03 : 0;
+  let tilt = Math.sin(t * 1.6) * 0.015;
+  if (dancing) tilt = Math.sin(t * 3.4) * 0.09;
+  else if (mode === "wave") tilt = Math.sin(t * 3.6) * 0.04;
+  else if (mode === "bow") tilt = Math.sin(t * 2.2) * 0.10;
+  if (feel === "sad") tilt += 0.07;
+  else if (feel === "angry") tilt += Math.sin(t * 24) * 0.012;
+  /* Shadow on the ground; smaller while the character is in the air. */
+  const air = flying || hop > 0;
+  c.fillStyle = air ? "rgba(0, 0, 0, 0.14)" : "rgba(0, 0, 0, 0.20)";
+  c.beginPath();
+  c.ellipse(0, 0, Math.max(dw * 0.34, maxH * 0.16),
+    Math.max(dh * 0.04, h * 0.012), 0, 0, Math.PI * 2);
+  c.fill();
+  if (lying) {
+    c.translate(0, -dh * 0.10);
+    c.rotate(face * Math.PI / 2);
+    c.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+    c.restore();
+    return;
+  }
+  c.translate(0, -lift - hop - bob);
+  const spin = mode === "spin" ? Math.cos(t * 4.5) : 0;
+  if (mode === "spin") {
+    const sx = Math.abs(spin) < 0.18 ? (spin < 0 ? -0.18 : 0.18) : spin;
+    c.scale(sx, 1);
+  } else {
+    c.scale(face, 1);
+  }
+  c.rotate(tilt);
+  if (mode === "sit" || mode === "kneel" || mode === "crouch") {
+    c.scale(1, 0.88);
+  } else if (mode === "stretch") {
+    c.scale(1, 1.05);
+  }
+  c.drawImage(img, -dw / 2, -dh, dw, dh);
+  c.restore();
+}
+
+/* Where a made character's hand is, for a prop it holds. */
+function customCharHand(actor, w, h, ground) {
+  const face = actor.facing < 0 ? -1 : 1;
+  return { x: actor.x * w + face * h * 0.085, y: ground - h * 0.16 };
+}
+
+/* Draw every item where its holder's hand is. The side characters draw
+   their own props inside their pose, so this covers Adam and the stage.
+   A stage item sits on the ground with a small shadow. */
 function drawStageItems(c, w, h, ground, t, pet, mage, chef) {
   const s = Math.max(7, h * 0.058);
   for (const [who, held] of castState.items) {
     if (!held || !held.name) continue;
     if (held.table) continue;          // drawn on its table instead
+    if (held.kitchen) continue;        // drawn on its kitchen appliance instead
+    if (itemHiddenInUse(who)) continue; // drawn in its own action pose
     if (who === "stage") {
-      const x = w * (CAST_PLACES[held.place] || 0.5);
+      const x = w * (Number.isFinite(held.x) ? held.x
+        : (CAST_PLACES[held.place] || 0.5));
       c.fillStyle = "rgba(0, 0, 0, 0.22)";
       c.beginPath();
       c.ellipse(x, ground, s * 0.72, s * 0.14, 0, 0, Math.PI * 2);
       c.fill();
-      drawCastItem(c, held.name, x, ground - s * 0.85, s, t);
+      const custom = castState.customProps.get(held.name);
+      if (custom) drawCustomPropItem(c, custom, x, ground, s, t, true);
+      else drawCastItem(c, held.name, x, ground - s * 0.85, s, t);
     } else if (who === "adam") {
-      const x = w * (0.5 + (castState.adamX - 0.5) * 0.35 + 0.075);
-      drawCastItem(c, held.name, x, h * 0.635, s, t);
+      if (!castState.adamOn) continue;   // Adam is out of the show
+      const hand = adamHandPoint(w, h);
+      drawCastItem(c, held.name, hand.x, hand.y, s, t);
     } else if (who === "pet" && pet) {
-      // In front of the paws, not over the mouth: the pet's face has to
-      // stay readable for its expression.
-      const dir = pet.facing < 0 ? -1 : 1;
-      drawCastItem(c, held.name, pet.x * w + dir * s * 1.95,
-        ground - h * 0.045, s * 0.85, t);
+      // Puff draws his own prop in his local pose (see drawPet).
+      continue;
     } else if (who === "sorceress" && mage) {
-      // Her free hand can sit past the stage edge, so keep the prop on
-      // screen; a clamped item still reads as held beside her.
-      const dir = mage.facing < 0 ? -1 : 1;
-      const u = h * 0.083;
-      const handX = mage.x * w - dir * u * 0.85;
-      const x = Math.min(w - s * 0.85, Math.max(s * 0.85, handX));
-      drawCastItem(c, held.name, x, ground - u * 2.35, s, t);
+      // The Sorceress draws her own prop in her local pose.
+      continue;
     } else if (who === "chef" && chef) {
-      // His other hand is free; the jar stays in the first one.
-      const dir = chef.facing < 0 ? -1 : 1;
-      const u = h * 0.060;
-      drawCastItem(c, held.name, chef.x * w + dir * u * 1.70,
-        ground - u * 1.55, s * 0.9, t);
+      // Chef Wardo draws his own prop beside his free hand.
+      continue;
+    } else if (castState.customChars.has(who)) {
+      const actor = castState.chars.get(who);
+      if (!actor) continue;
+      const hand = customCharHand(actor, w, h, ground);
+      drawCastItem(c, held.name, hand.x, hand.y, Math.max(7, h * 0.052), t);
     }
   }
+}
+
+function actorUsePoint(who, w, h, ground) {
+  if (who === "adam") {
+    const hand = adamHandPoint(w, h);
+    return { x: hand.x, y: Math.min(hand.y, h * 0.60) };
+  }
+  const x = actorX(who) * w + h * 0.075;
+  if (who === "pet") return { x, y: ground - h * 0.16 };
+  return { x, y: ground - h * 0.30 };
+}
+
+/* A small effect around the actor's hand while they use an item. */
+function drawItemUse(c, w, h, ground, t) {
+  const use = castState.use;
+  if (!use) return;
+  const now = performance.now();
+  const span = Math.max(0.4, use.seconds);
+  const p = Math.min(1, Math.max(0, 1 - (use.until - now) / (span * 1000)));
+  const at = actorUsePoint(use.who, w, h, ground);
+  const x = at.x;
+  const y = at.y;
+  const s = Math.max(8, h * 0.058);
+  const fade = Math.max(0.18, Math.sin(Math.max(0.04, p) * Math.PI));
+  c.save();
+  c.globalAlpha = fade;
+  if (use.action === "eat") {
+    c.fillStyle = "#c98a4a";
+    for (let i = 0; i < 5; i += 1) {
+      const a = p * 5 + i * 1.3;
+      c.beginPath();
+      c.arc(x + Math.cos(a) * s * (0.5 + p), y + s * 0.4 + p * s * 1.6
+        + Math.sin(a) * s * 0.3, s * 0.11, 0, Math.PI * 2);
+      c.fill();
+    }
+  } else if (use.action === "drink") {
+    c.strokeStyle = "#7fd3ff";
+    c.lineWidth = Math.max(1.5, s * 0.10);
+    for (let i = 0; i < 3; i += 1) {
+      c.beginPath();
+      c.arc(x - s * 0.55 + i * s * 0.55, y + s * (0.5 + p * 0.7),
+        s * 0.17, 0.2, Math.PI - 0.2);
+      c.stroke();
+    }
+  } else if (use.action === "play") {
+    c.fillStyle = "#ffe066";
+    c.font = `700 ${Math.round(s * 1.15)}px sans-serif`;
+    c.textAlign = "center";
+    c.fillText("\u266a", x - s * 0.8, y - s * 0.5 - p * s);
+    c.fillText("\u266b", x + s * 0.8, y - s * 1.0 - p * s * 1.3);
+  } else if (use.action === "blow") {
+    c.strokeStyle = "rgba(255, 255, 255, 0.78)";
+    c.lineWidth = Math.max(1.4, s * 0.09);
+    c.lineCap = "round";
+    for (let i = 0; i < 3; i += 1) {
+      const bx = x + s * (0.35 + p * 1.1) * (0.7 + i * 0.22);
+      const by = y - s * 0.10 + (i - 1) * s * 0.28;
+      c.beginPath();
+      c.arc(bx, by, s * (0.16 + p * 0.16), -0.6, 0.6);
+      c.stroke();
+    }
+  } else if (use.action === "taste") {
+    c.fillStyle = "#f4c97a";
+    for (let i = 0; i < 4; i += 1) {
+      const a = i * 1.5 + p * 2;
+      c.beginPath();
+      c.arc(x + Math.cos(a) * s * 0.5, y + s * 0.2 + p * s * 0.7
+        + Math.sin(a) * s * 0.2, s * 0.10, 0, Math.PI * 2);
+      c.fill();
+    }
+  } else if (use.action === "open" || use.action === "close") {
+    c.strokeStyle = "rgba(255, 255, 255, 0.75)";
+    c.lineWidth = Math.max(1.4, s * 0.08);
+    c.lineCap = "round";
+    for (let i = 0; i < 3; i += 1) {
+      const r = s * (0.5 + i * 0.35 + p * 0.3);
+      c.beginPath();
+      c.arc(x, y, r, -0.85, -0.15);
+      c.stroke();
+    }
+  } else if (use.action === "ride") {
+    drawBikeRide(c, use.who, w, h, ground, t);
+  } else if (use.action === "skip") {
+    drawRopeSkip(c, use.who, w, h, ground, t, p);
+  } else if (use.action === "throw" || use.action === "kick") {
+    const tx = (Number.isFinite(use.toX) ? use.toX : 0.5) * w;
+    const sx = Number.isFinite(use.fromX) ? use.fromX * w : x;
+    const startY = use.who === "adam" ? h * 0.60
+      : (use.who === "pet" ? ground - h * 0.16 : ground - h * 0.30);
+    const endY = ground - s * 0.7;
+    const bx = sx + (tx - sx) * p;
+    const by = startY + (endY - startY) * p
+      - Math.sin(p * Math.PI) * h * 0.18;
+    c.strokeStyle = "rgba(255, 240, 180, 0.85)";
+    c.lineWidth = Math.max(1.5, s * 0.08);
+    c.setLineDash([s * 0.28, s * 0.26]);
+    c.beginPath();
+    c.moveTo(sx, startY);
+    c.quadraticCurveTo((sx + tx) / 2,
+      Math.min(startY - h * 0.20, startY - s * 2), tx, endY);
+    c.stroke();
+    c.setLineDash([]);
+    if (p > 0.85) {
+      c.fillStyle = "#ffe066";
+      c.beginPath();
+      c.arc(tx, endY, s * 0.35, 0, Math.PI * 2);
+      c.fill();
+    }
+    c.globalAlpha = 1;
+    const flying = use.thing
+      || (use.action === "kick" ? "soccer_ball" : "ball");
+    drawCastItem(c, flying, bx, by, s * 1.05, t);
+    c.globalAlpha = fade;
+  } else {
+    const glow = c.createRadialGradient(x, y, 0, x, y, s * 1.6);
+    glow.addColorStop(0, "rgba(255, 236, 150, 0.55)");
+    glow.addColorStop(1, "rgba(255, 236, 150, 0)");
+    c.fillStyle = glow;
+    c.beginPath();
+    c.arc(x, y, s * 1.6, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#fff3b0";
+    for (let i = 0; i < 6; i += 1) {
+      const a = p * 4 + i * Math.PI / 3;
+      const r = s * (0.7 + p * 0.7);
+      c.beginPath();
+      c.arc(x + Math.cos(a) * r, y + Math.sin(a) * r * 0.75,
+        s * 0.11, 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+  c.restore();
+}
+
+/* A bicycle drawn from the side: two wheels with turning spokes, a
+   frame, a seat and handlebars. `r` is the wheel radius in pixels. */
+function drawBikeShape(c, cx, ground, r, t, facing) {
+  c.save();
+  c.translate(cx, ground);
+  c.scale(facing < 0 ? -1 : 1, 1);
+  const rear = -r * 1.15;
+  const front = r * 1.25;
+  const pedal = { x: -r * 0.08, y: -r };
+  const seat = { x: -r * 0.48, y: -r * 2.15 };
+  const bar = { x: r * 0.78, y: -r * 2.15 };
+  for (const wx of [rear, front]) {
+    c.strokeStyle = "#26262e";
+    c.lineWidth = Math.max(2, r * 0.15);
+    c.beginPath();
+    c.arc(wx, -r, r, 0, Math.PI * 2);
+    c.stroke();
+    c.strokeStyle = "#a9b2c3";
+    c.lineWidth = Math.max(1, r * 0.06);
+    for (let i = 0; i < 6; i += 1) {
+      const a = t * 6 + i * Math.PI / 3;
+      c.beginPath();
+      c.moveTo(wx, -r);
+      c.lineTo(wx + Math.cos(a) * r * 0.84, -r + Math.sin(a) * r * 0.84);
+      c.stroke();
+    }
+    c.fillStyle = "#5b6472";
+    c.beginPath();
+    c.arc(wx, -r, Math.max(1.5, r * 0.12), 0, Math.PI * 2);
+    c.fill();
+  }
+  c.strokeStyle = "#e84545";
+  c.lineWidth = Math.max(2, r * 0.16);
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  c.beginPath();
+  c.moveTo(rear, -r);
+  c.lineTo(pedal.x, pedal.y);
+  c.lineTo(seat.x, seat.y);
+  c.lineTo(rear, -r);
+  c.moveTo(seat.x, seat.y);
+  c.lineTo(bar.x, bar.y);
+  c.lineTo(pedal.x, pedal.y);
+  c.moveTo(bar.x, bar.y);
+  c.lineTo(front, -r);
+  c.stroke();
+  c.strokeStyle = "#7a1f1f";
+  c.lineWidth = Math.max(2, r * 0.12);
+  c.beginPath();
+  c.moveTo(seat.x, seat.y);
+  c.lineTo(seat.x - r * 0.12, seat.y - r * 0.42);
+  c.moveTo(bar.x, bar.y);
+  c.lineTo(bar.x + r * 0.16, bar.y - r * 0.36);
+  c.lineTo(bar.x + r * 0.52, bar.y - r * 0.36);
+  c.stroke();
+  c.fillStyle = "#2e2e38";
+  c.beginPath();
+  c.ellipse(seat.x - r * 0.12, seat.y - r * 0.46, r * 0.38,
+    r * 0.14, 0, 0, Math.PI * 2);
+  c.fill();
+  const pa = t * 7;
+  for (const side of [0, Math.PI]) {
+    c.strokeStyle = "#3a3a46";
+    c.lineWidth = Math.max(1.5, r * 0.10);
+    c.beginPath();
+    c.moveTo(pedal.x, pedal.y);
+    c.lineTo(pedal.x + Math.cos(pa + side) * r * 0.42,
+      pedal.y + Math.sin(pa + side) * r * 0.42);
+    c.stroke();
+  }
+  c.restore();
+}
+
+function drawBikeRide(c, who, w, h, ground, t) {
+  if (who === "adam") {
+    const cx = w * (0.5 + (castState.adamX - 0.5) * 0.35);
+    const r = Math.max(10, h * 0.085);
+    drawBikeShape(c, cx, h * 0.93, r, t, 1);
+    return;
+  }
+  const actor = castState.chars.get(who);
+  const r = Math.max(8, h * 0.045);
+  drawBikeShape(c, actorX(who) * w, ground, r, t,
+    actor && actor.facing < 0 ? -1 : 1);
+}
+
+/* The skipping rope swings over the skipper's head and under the feet. */
+function drawRopeSkip(c, who, w, h, ground, t, p) {
+  const isAdam = who === "adam";
+  const cx = isAdam ? w * (0.5 + (castState.adamX - 0.5) * 0.35)
+    : actorX(who) * w;
+  const half = isAdam ? w * 0.15 : h * 0.11;
+  const handY = isAdam ? h * 0.60 : ground - h * 0.22;
+  const topY = isAdam ? h * 0.16 : ground - h * 0.44;
+  const lowY = isAdam ? h * 0.88 : ground - h * 0.02;
+  const swing = Math.sin(t * 9);
+  const arcY = swing > 0 ? topY : lowY;
+  c.save();
+  c.strokeStyle = "#ffd34d";
+  c.lineWidth = Math.max(2, h * 0.008);
+  c.lineCap = "round";
+  c.beginPath();
+  c.moveTo(cx - half, handY);
+  c.quadraticCurveTo(cx, arcY * 2 - handY, cx + half, handY);
+  c.stroke();
+  c.strokeStyle = "#8a5a30";
+  c.lineWidth = Math.max(3, h * 0.013);
+  for (const side of [-1, 1]) {
+    c.beginPath();
+    c.moveTo(cx + side * half, handY);
+    c.lineTo(cx + side * (half + h * 0.025), handY - h * 0.02);
+    c.stroke();
+  }
+  if (swing > 0) {
+    c.fillStyle = "rgba(255, 240, 180, 0.8)";
+    for (let i = 0; i < 4; i += 1) {
+      const a = p * 6 + i * Math.PI / 2;
+      c.beginPath();
+      c.arc(cx + Math.cos(a) * h * 0.07,
+        (topY + handY) / 2 + Math.sin(a) * h * 0.03,
+        Math.max(1.5, h * 0.007), 0, Math.PI * 2);
+      c.fill();
+    }
+  }
+  c.restore();
 }
 
 /* ------------------------------------------------------------------ */
@@ -3946,7 +6429,9 @@ function drawTables(c, w, h, ground, t) {
     const gap = props.length > 1 ? spread / (props.length - 1) : 0;
     props.forEach((held, index) => {
       const x = cx - spread / 2 + gap * index;
-      drawCastItem(c, held.name, x, topY - size * 0.95, size, t);
+      const custom = castState.customProps.get(held.name);
+      if (custom) drawCustomPropItem(c, custom, x, topY, size, t, true);
+      else drawCastItem(c, held.name, x, topY - size * 0.95, size, t);
     });
   }
 }
@@ -4152,8 +6637,10 @@ function phoneHoldForReply() {
   phone.holdToken += 1;
   phone.hold = true;
   clearTimeout(phone.restartTimer);
-  if (phone.recording) stopPhoneUtterance(true);
-  setPhoneUI(true, "Phone conversation paused while Sepian speaks…");
+  pausePhoneRecorder();
+  setPhoneUI(true, phone.wake
+    ? "Wake mode paused while Sepian speaks…"
+    : "Phone conversation paused while Sepian speaks…");
 }
 
 function phoneReleaseReply() {
@@ -4172,33 +6659,98 @@ function phoneReleaseReply() {
       return;
     }
     phone.hold = false;
-    setPhoneUI(true, "Phone conversation on — listening.");
+    setPhoneUI(true, phoneIdleText());
+    startPhoneRecorder();
     drainPhoneQueue();
   };
   phone.restartTimer = setTimeout(tryRelease, 450);
 }
 
-function playHostAudio(url) {
+/* Mouth track sent with a reply clip: [[viseme, ms], ...]. The page walks
+   it against the audio element's currentTime, so the lips match the sound
+   on the device that actually plays it. */
+function localVisemeAt(ms) {
+  const seq = view.localVisemes;
+  if (!seq || !seq.length) return null;
+  let acc = 0;
+  for (const step of seq) {
+    acc += Number(step[1]) || 0;
+    if (ms < acc) return step[0] || null;
+  }
+  return null;
+}
+
+function syncLocalViseme() {
+  const audio = hostAudio;
+  if (!audio || !view.localSpeech) return;
+  const ms = Math.max(0, Number(audio.currentTime) || 0) * 1000;
+  const shape = localVisemeAt(ms);
+  if (shape === view.localViseme) return;
+  view.localViseme = shape;
+  if (view.lastHead) applyHead(view.lastHead);
+}
+
+function stopLocalViseme(hold) {
+  if (view.localSpeechTimer) {
+    clearInterval(view.localSpeechTimer);
+    view.localSpeechTimer = null;
+  }
+  const was = view.localSpeech;
+  view.localSpeech = false;
+  view.localViseme = null;
+  view.localVisemes = null;
+  // After our own clip ends, hold the mouth still until the host stream
+  // also reports speech over, so a later host playback clock never wins.
+  if (hold && was) view.localSpeechHold = true;
+  if (was && view.lastHead) applyHead(view.lastHead);
+}
+
+function startLocalViseme(seq) {
+  if (view.localSpeechTimer) {
+    clearInterval(view.localSpeechTimer);
+    view.localSpeechTimer = null;
+  }
+  view.localVisemes = Array.isArray(seq) && seq.length ? seq : null;
+  view.localSpeech = true;
+  view.localSpeechHold = false;
+  view.localViseme = null;
+  view.localSpeechTimer = setInterval(syncLocalViseme, 30);
+  if (view.lastHead) applyHead(view.lastHead);
+}
+
+function playHostAudio(url, visemes) {
   if (!$("#opt-speak").checked) return;
   // The script is the answer. Do not speak a separate explanation for
   // this turn, even if its voice arrives after the last step.
   if (castState.replyHold) return;
   phoneHoldForReply();
+  stopLocalViseme(true);
   try {
     if (!hostAudio) hostAudio = new Audio();
     hostAudio.pause();
-    hostAudio.onended = phoneReleaseReply;
-    hostAudio.onerror = phoneReleaseReply;
+    const begin = () => {
+      if (hostAudio && !hostAudio.paused && !hostAudio.ended
+          && !view.localSpeech) {
+        startLocalViseme(visemes);
+      }
+    };
+    hostAudio.onplaying = begin;
+    hostAudio.onended = () => { stopLocalViseme(true); phoneReleaseReply(); };
+    hostAudio.onerror = () => { stopLocalViseme(true); phoneReleaseReply(); };
     hostAudio.src = url;
     const started = hostAudio.play();
-    if (started && typeof started.catch === "function") {
-      started.catch(() => {
+    if (started && typeof started.then === "function") {
+      started.then(begin).catch(() => {
+        stopLocalViseme(false);
         phoneReleaseReply();
         toast("Tap the page once so the browser allows sound, then replies "
               + "play here too.");
       });
+    } else {
+      begin();
     }
   } catch (e) {
+    stopLocalViseme(false);
     phoneReleaseReply();
     /* sound is never an error path */
   }
@@ -4208,6 +6760,7 @@ function stopHostAudio() {
   try {
     if (hostAudio) { hostAudio.pause(); hostAudio.currentTime = 0; }
   } catch (e) { /* ignore */ }
+  stopLocalViseme(true);
   phoneReleaseReply();
 }
 
@@ -4297,7 +6850,9 @@ function browserVoiceFor(who) {
   if (!("speechSynthesis" in window)) return null;
   const voices = window.speechSynthesis.getVoices() || [];
   if (!voices.length) return null;
-  const style = CAST_VOICE_STYLE[who] || CAST_VOICE_STYLE.adam;
+  const style = CAST_VOICE_STYLE[who]
+    || (castState.customChars.has(who) ? CAST_VOICE_STYLE.chef
+      : CAST_VOICE_STYLE.adam);
   const english = voices.filter((v) => /^en([-_]|$)/i.test(v.lang || ""));
   const pool = english.length ? english : voices;
   for (const hint of style.match) {
@@ -4312,7 +6867,9 @@ function browserVoiceFor(who) {
    device with only one installed voice keeps the three speakers apart. */
 function speakCastLine(who, text) {
   if (!castSoundOn() || !text || !("speechSynthesis" in window)) return;
-  const style = CAST_VOICE_STYLE[who] || CAST_VOICE_STYLE.adam;
+  const style = CAST_VOICE_STYLE[who]
+    || (castState.customChars.has(who) ? CAST_VOICE_STYLE.chef
+      : CAST_VOICE_STYLE.adam);
   try {
     window.speechSynthesis.cancel();
     castSpeechActive = true;
@@ -4937,6 +7494,7 @@ function applyFlags(flags) {
   $("#mi-terminal").setAttribute("aria-checked", f.terminal_chat ? "true" : "false");
   $("#mi-dev").setAttribute("aria-checked", f.dev_mode ? "true" : "false");
   $("#mi-game").setAttribute("aria-checked", f.game_mode ? "true" : "false");
+  $("#mi-uncensored").setAttribute("aria-checked", f.uncensored ? "true" : "false");
   $("#mi-detector").setAttribute("aria-checked", f.person_detector ? "true" : "false");
   $("#mi-video-auto").setAttribute("aria-checked", f.video_auto ? "true" : "false");
   for (const modeBtn of $$("[data-mode]", $("#menu-detector"))) {
@@ -5033,11 +7591,8 @@ function openAccount() {
   const status = $("#account-status");
   const error = $("#account-error");
   if (error) error.hidden = true;
-  if (status) {
-    status.textContent = accountName
-      ? `Signed in as ${accountName}. Your conversation is saved under this account, and Sepian knows your name.`
-      : "An account is required to use Sepian. Sign in or create one on the sign-in page; it keeps your conversation saved and lets Sepian know your name.";
-  }
+  loadLightsHouse().then(renderAccountHouseSetup);
+  if (status) status.textContent = accountStatusText();
   const submit = $("#account-submit");
   const create = $("#account-create");
   const out = $("#account-signout");
@@ -5059,7 +7614,14 @@ async function submitAccount(path) {
     closeDialog("dlg-account");
     toast(`Signed in as ${accountName}.`);
     /* The chat is chosen from the sign-in cookie on the server, so reload
-       to attach this page to the account's conversation. */
+       to attach this page to the account's conversation. A new account
+       has no house yet, so ask for one on the next page. */
+    if (path === "/api/account/register") {
+      const url = new URL(location.href);
+      url.searchParams.set("setup_house", "1");
+      location.href = url.toString();
+      return;
+    }
     location.reload();
   } catch (e) {
     if (error) {
@@ -5088,6 +7650,316 @@ async function submitAccount(path) {
     location.reload();
   });
   if (close) close.addEventListener("click", () => closeDialog("dlg-account"));
+}
+
+/* ---- lights houses -------------------------------------------------- */
+/* Each signed-in account belongs to one house. The server chooses that
+   house from the session; the page only shows what the server returns. */
+
+let lightsHouse = null;
+let lightsOwner = false;
+let lightsAccount = "";
+
+function accountStatusText() {
+  if (!accountName) {
+    return "An account is required to use Sepian. Sign in or create one on the sign-in page; it keeps your conversation saved and lets Sepian know your name.";
+  }
+  if (lightsHouse) {
+    return `Signed in as ${accountName}. Your chat and lights belong to the ${lightsHouse.name} house, and Sepian knows your name.`;
+  }
+  return `Signed in as ${accountName}. You do not have a lights house yet. Create one below to use the Lights menu.`;
+}
+
+function applyLightsHouse() {
+  const label = $("#lights-house");
+  const note = $("#lights-beat-note");
+  const house = lightsHouse;
+  const noHouse = !house;
+  const remote = !!(house && house.remote);
+  for (const btn of $$("#menu-lights [data-action]")) {
+    const actionName = btn.dataset.action || "";
+    const beat = actionName.indexOf("beat_lights_") === 0
+      || actionName.endsWith("_beat_on");
+    btn.disabled = noHouse || (beat && remote);
+  }
+  const accountStatus = $("#account-status");
+  if (accountStatus) accountStatus.textContent = accountStatusText();
+  const createForm = $("#account-house-form");
+  if (createForm) createForm.hidden = !(lightsAccount && !house);
+  const setupBox = $("#account-house-setup");
+  if (setupBox && !(lightsAccount && house && remote)) {
+    setupBox.textContent = "";
+    setupBox.hidden = true;
+  }
+  if (label) {
+    if (house) {
+      let text = `House: ${house.name}`;
+      if (remote) text += house.online ? " (helper online)" : " (helper offline)";
+      else text += " (this computer)";
+      label.textContent = text;
+    } else {
+      label.textContent = lightsAccount
+        ? `House: none assigned to ${lightsAccount}`
+        : "House: none assigned";
+    }
+  }
+  if (note) note.hidden = !remote;
+  const accountHouse = $("#account-house");
+  if (accountHouse) {
+    let text = "";
+    if (lightsAccount) {
+      text = house
+        ? `Lights house: ${house.name}.`
+        : "Lights house: none yet. Create one below.";
+    } else if (lightsOwner) {
+      text = house ? `This computer uses the ${house.name} lights.` : "";
+    }
+    accountHouse.textContent = text;
+    accountHouse.hidden = !text;
+  }
+}
+
+async function loadLightsHouse() {
+  try {
+    const data = await api("/api/lights/state", { quiet: true });
+    lightsHouse = (data && data.house) || null;
+    lightsOwner = !!(data && data.owner);
+    lightsAccount = (data && data.account) || "";
+  } catch (e) {
+    if (!e.locked && !e.needsAccount) {
+      lightsHouse = null;
+      lightsOwner = false;
+      lightsAccount = "";
+    }
+  }
+  applyLightsHouse();
+}
+
+async function renderAccountHouseSetup() {
+  const box = $("#account-house-setup");
+  if (!box) return;
+  box.textContent = "";
+  box.hidden = true;
+  if (!lightsAccount || !lightsHouse || !lightsHouse.remote) return;
+  try {
+    const data = await api("/api/lights/house/setup", { quiet: true });
+    const house = data && data.house;
+    if (!house || !house.token) return;
+    const command = `python wiz_helper.py --server ${location.origin} --house ${house.id} --token ${house.token}`;
+    box.append(
+      el("p", { class: "hint", text: `To connect the lights at ${house.name}, download the helper and run this command on a device there:` }),
+      el("p", { class: "hint" },
+        el("a", { href: "/api/lights/house/helper.py", text: "Download wiz_helper.py" })),
+      el("p", { class: "hint" }, el("code", { text: command })),
+    );
+    const copyBtn = el("button", { type: "button", class: "btn small", text: "Copy setup command" });
+    copyBtn.addEventListener("click", () => {
+      copyText(command).then(() => toast("Setup command copied."))
+        .catch(() => toast("Could not copy the setup command.", true));
+    });
+    box.append(copyBtn);
+    box.hidden = false;
+  } catch (e) {
+    /* No setup info is needed for a signed-out visitor or the Home house. */
+  }
+}
+
+function housesError(message) {
+  const node = $("#houses-error");
+  if (!node) return;
+  node.textContent = message || "";
+  node.hidden = !message;
+}
+
+function renderHouses(data) {
+  const listBox = $("#houses-list");
+  const accountBox = $("#houses-accounts");
+  if (!listBox || !accountBox) return;
+  listBox.textContent = "";
+  accountBox.textContent = "";
+  const houses = (data && data.houses) || [];
+  const accounts = (data && data.accounts) || [];
+
+  for (const h of houses) {
+    const row = el("div", { class: "house-row" });
+    row.append(el("strong", { text: h.name }));
+    if (!h.remote) {
+      row.append(el("p", {
+        class: "hint",
+        text: "This computer's local network. Uses the bulbs configured for WizPlugin.",
+      }));
+      const names = (h.devices || []).map((d) => d.name || d.ip || "").filter(Boolean);
+      row.append(el("p", {
+        class: "hint",
+        text: names.length ? `Bulbs: ${names.join(", ")}` : "No bulbs are configured yet.",
+      }));
+    } else {
+      const status = h.online ? "Helper online" : "Helper offline";
+      const count = (h.devices || []).length;
+      row.append(el("p", { class: "hint", text: `${status} · ${count} bulb(s) known` }));
+      const names = (h.devices || []).map((d) => d.name || d.ip || "").filter(Boolean);
+      if (names.length) {
+        row.append(el("p", { class: "hint", text: `Bulbs: ${names.join(", ")}` }));
+      }
+      const command = `python wiz_helper.py --server ${location.origin} --house ${h.id} --token ${h.token}`;
+      row.append(el("p", { class: "hint" },
+        "On a device at this house, download ",
+        el("a", { href: "/api/lights/helper/script", text: "wiz_helper.py" }),
+        " and run:"));
+      row.append(el("p", { class: "hint" }, el("code", { text: command })));
+      const actions = el("p", { class: "hint" });
+      const copyBtn = el("button", { type: "button", class: "btn small", text: "Copy setup command" });
+      copyBtn.addEventListener("click", () => {
+        copyText(command).then(() => toast("Setup command copied."))
+          .catch(() => toast("Could not copy the setup command.", true));
+      });
+      actions.append(copyBtn, " ");
+      const discoverBtn = el("button", { type: "button", class: "btn small", text: "Discover bulbs" });
+      discoverBtn.addEventListener("click", async () => {
+        discoverBtn.disabled = true;
+        discoverBtn.textContent = "Looking…";
+        try {
+          const res = await api("/api/lights/houses", {
+            method: "POST", body: { action: "discover", id: h.id },
+          });
+          if (res && res.ok) toast(`Found ${(res.devices || []).length} light(s) at ${h.name}.`);
+          else toast((res && res.error) || `Discovery failed at ${h.name}.`, true);
+          await refreshHousesDialog();
+        } catch (e) {
+          discoverBtn.disabled = false;
+          discoverBtn.textContent = "Discover bulbs";
+          if (!e.locked) toast(`Discovery failed: ${e.message}`, true);
+        }
+      });
+      actions.append(discoverBtn, " ");
+      const rotateBtn = el("button", { type: "button", class: "btn small", text: "New helper token" });
+      rotateBtn.addEventListener("click", async () => {
+        if (!window.confirm(`Make a new token for "${h.name}"? The helper there must be set up again with the new command.`)) return;
+        try {
+          await api("/api/lights/houses", { method: "POST", body: { action: "rotate", id: h.id } });
+          toast(`New helper token made for ${h.name}.`);
+          await refreshHousesDialog();
+        } catch (e) { if (!e.locked) housesError(e.message); }
+      });
+      actions.append(rotateBtn, " ");
+      const deleteBtn = el("button", { type: "button", class: "btn small", text: "Delete house" });
+      deleteBtn.addEventListener("click", async () => {
+        if (!window.confirm(`Delete the house "${h.name}"? Accounts assigned to it will have no house, and its chat will be removed.`)) return;
+        try {
+          const current = !!(lightsHouse && lightsHouse.id === h.id);
+          await api("/api/lights/houses", { method: "POST", body: { action: "delete", id: h.id } });
+          toast(`Deleted ${h.name}.`);
+          if (current) { location.reload(); return; }
+          await refreshHousesDialog();
+        } catch (e) { if (!e.locked) housesError(e.message); }
+      });
+      actions.append(deleteBtn);
+      row.append(actions);
+    }
+    listBox.append(row);
+  }
+
+  const byId = new Map(houses.map((h) => [h.id, h]));
+  if (!accounts.length) {
+    accountBox.append(el("p", { class: "hint", text: "No accounts yet." }));
+  }
+  for (const a of accounts) {
+    const select = el("select", { "aria-label": `House for ${a.name}` });
+    select.append(el("option", { value: "", text: "No house" }));
+    for (const h of houses) {
+      select.append(el("option", { value: h.id, text: h.name }));
+    }
+    select.value = byId.has(a.house) ? a.house : "";
+    select.addEventListener("change", async () => {
+      housesError("");
+      const own = Boolean(lightsAccount) && a.name === lightsAccount;
+      const houseName = select.value
+        ? ((byId.get(select.value) || {}).name || select.value) : "no house";
+      try {
+        await api("/api/accounts/house", {
+          method: "POST", body: { key: a.key, house: select.value },
+        });
+        toast(`${a.name} now uses ${houseName}.`);
+        /* Your own chat follows your house, so attach this page to it. */
+        if (own) { location.reload(); return; }
+        await refreshHousesDialog();
+      } catch (e) {
+        if (!e.locked) housesError(e.message || "Could not change the house.");
+        await refreshHousesDialog();
+      }
+    });
+    accountBox.append(el("label", { class: "house-account-row" },
+      el("span", { text: a.name }), " ", select));
+  }
+}
+
+async function refreshHousesDialog() {
+  try {
+    const data = await api("/api/lights/houses");
+    renderHouses(data);
+  } catch (e) {
+    if (!e.locked) housesError(e.message || "Could not load the houses.");
+  }
+  loadLightsHouse();
+}
+
+async function openHouses() {
+  closeDialog("dlg-account");
+  housesError("");
+  try {
+    const data = await api("/api/lights/houses");
+    renderHouses(data);
+    showDialog("dlg-lights-houses");
+  } catch (e) {
+    if (!e.locked) toast(`Could not open houses: ${e.message}`, true);
+  }
+}
+
+{
+  const housesBtn = $("#account-houses");
+  if (housesBtn) housesBtn.addEventListener("click", openHouses);
+  const closeHouses = $("#houses-close");
+  if (closeHouses) closeHouses.addEventListener("click", () => closeDialog("dlg-lights-houses"));
+  const accountHouseForm = $("#account-house-form");
+  if (accountHouseForm) accountHouseForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("#account-house-name");
+    const error = $("#account-error");
+    const name = ((input && input.value) || "").trim();
+    if (!name) return;
+    if (error) error.hidden = true;
+    try {
+      const res = await api("/api/lights/house", {
+        method: "POST", body: { name },
+      });
+      const created = (res && res.house) || {};
+      closeDialog("dlg-account");
+      toast(`Created the ${created.name || name} house.`);
+      location.reload();
+    } catch (e) {
+      if (error) {
+        error.textContent = e.message || "Could not create the house.";
+        error.hidden = false;
+      }
+    }
+  });
+  const form = $("#house-create-form");
+  if (form) form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("#house-name");
+    const name = ((input && input.value) || "").trim();
+    if (!name) return;
+    housesError("");
+    try {
+      await api("/api/lights/houses", {
+        method: "POST", body: { action: "create", name },
+      });
+      if (input) input.value = "";
+      await refreshHousesDialog();
+    } catch (e) {
+      if (!e.locked) housesError(e.message || "Could not add the house.");
+    }
+  });
 }
 
 /* ---- camera preview ---- */
@@ -5198,6 +8070,7 @@ function approvalText(a) {
     homo_coder: "Sepian wants to open a file in HoMo Coder.",
     homo_vision: "Sepian wants to play media in HoMo Vision.",
     homo_tunes: "Sepian wants to play a song in HoMo Tunes.",
+    homo_tunes_playlist: "Sepian wants to make a HoMo Tunes playlist.",
   };
   return map[a.kind] || `Sepian dev approval: ${a.kind}`;
 }
@@ -5219,6 +8092,15 @@ function approvalMeta(a) {
       const label = [track.title, track.artist].filter(Boolean).join(" — ");
       if (label) parts.push(`track: ${label}`);
       if (track.preview) parts.push("30-second iTunes preview");
+      if (a.rationale) parts.push(`reason: ${a.rationale}`);
+      return parts.join("   |   ");
+    }
+
+    if (a.kind === "homo_tunes_playlist") {
+      const playlist = a.playlist || {};
+      const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+      if (playlist.name) parts.push(`playlist: ${playlist.name}`);
+      parts.push(`songs: ${tracks.length}`);
       if (a.rationale) parts.push(`reason: ${a.rationale}`);
       return parts.join("   |   ");
     }
@@ -6027,6 +8909,7 @@ composer.addEventListener("submit", (event) => {
   if (!text.trim()) return;
   messageBox.value = "";
   api("/api/send", { method: "POST", body: { text, chat: CHAT_ID } })
+    .then((res) => { if (res && res.chat) noteServerChat(res.chat); })
     .catch((e) => { messageBox.value = text; toast(`Send failed: ${e.message}`, true); });
   messageBox.focus();
 });
@@ -6066,10 +8949,19 @@ if (generationOverBtn) {
 
 /* attachments */
 $("#btn-attach").addEventListener("click", () => $("#file-input").click());
+$("#btn-document").addEventListener("click", () => $("#document-input").click());
 
 /* ---- photo from this device's camera ---- */
 
-const snap = { stream: null, busy: false, facing: "environment" };
+const snap = {
+  stream: null,
+  busy: false,
+  facing: "environment",
+  sharing: false,
+  shareTimer: null,
+  shareBusy: false,
+};
+const SNAP_SHARE_MS = 1000;
 
 /* Why this page cannot open a camera, or null when it can. Same rules as the
    microphone: the browser only offers getUserMedia on a trusted page, so a
@@ -6159,17 +9051,15 @@ async function switchSnapCamera() {
   report(`photo: switched to the ${wanted === "user" ? "front" : "rear"} camera`);
 }
 
-function closeSnap() {
-  stopSnapStream();
-  closeDialog("dlg-snap");
-}
-
-async function takeSnap() {
+/* One JPEG still of the current preview frame. 1600px on the long edge is
+   plenty for a vision model and keeps the upload small on a phone
+   connection. */
+function snapGrab(maxEdge = 1600, quality = 0.9) {
   const video = $("#snap-video");
-  if (!video || !video.videoWidth || snap.busy) return;
-  // 1600px on the long edge is plenty for a vision model and keeps the
-  // upload small on a phone connection.
-  const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight));
+  if (!video || !video.videoWidth || !video.videoHeight) {
+    return Promise.resolve(null);
+  }
+  const scale = Math.min(1, maxEdge / Math.max(video.videoWidth, video.videoHeight));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(video.videoWidth * scale);
   canvas.height = Math.round(video.videoHeight * scale);
@@ -6180,10 +9070,87 @@ async function takeSnap() {
     ctx.scale(-1, 1);
   }
   ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+}
+
+function snapShareUI() {
+  const btn = $("#snap-share");
+  if (btn) {
+    btn.textContent = snap.sharing ? "Stop sharing with Adam" : "Let Adam see live";
+    btn.setAttribute("aria-pressed", snap.sharing ? "true" : "false");
+  }
+  const note = $("#snap-share-note");
+  if (note) {
+    note.textContent = snap.sharing
+      ? "Adam can see this camera now. His camera vision uses it until you stop."
+      : "";
+  }
+}
+
+async function sendSnapFrame() {
+  if (!snap.sharing || snap.shareBusy) return;
+  snap.shareBusy = true;
+  try {
+    const blob = await snapGrab(1280, 0.75);
+    if (!blob) return;
+    await api("/api/camera/phone/frame", {
+      method: "POST",
+      body: blob,
+      headers: { "Content-Type": "image/jpeg" },
+      quiet: true,
+    });
+  } catch (e) {
+    if (snap.sharing) {
+      toast(`live camera: ${e.message}`, true);
+      stopSnapShare();
+    }
+  } finally {
+    snap.shareBusy = false;
+  }
+}
+
+function startSnapShare() {
+  if (snap.sharing) return;
+  snap.sharing = true;
+  snapShareUI();
+  sendSnapFrame();
+  snap.shareTimer = setInterval(sendSnapFrame, SNAP_SHARE_MS);
+  report("photo: sharing this camera live with Adam");
+}
+
+function stopSnapShare() {
+  if (!snap.sharing) return;
+  snap.sharing = false;
+  if (snap.shareTimer) clearInterval(snap.shareTimer);
+  snap.shareTimer = null;
+  snapShareUI();
+  api("/api/camera/phone/stop", { method: "POST", body: {}, quiet: true })
+    .catch(() => {});
+  report("photo: stopped live camera sharing");
+}
+
+function toggleSnapShare() {
+  const problem = snapProblem();
+  if (problem) {
+    toast(problem, true);
+    return;
+  }
+  if (snap.sharing) stopSnapShare();
+  else startSnapShare();
+}
+
+function closeSnap() {
+  stopSnapShare();
+  stopSnapStream();
+  closeDialog("dlg-snap");
+}
+
+async function takeSnap() {
+  const video = $("#snap-video");
+  if (!video || !video.videoWidth || snap.busy) return;
   snap.busy = true;
   try {
-    const blob = await new Promise((resolve) =>
-      canvas.toBlob(resolve, "image/jpeg", 0.9));
+    const blob = await snapGrab(1600, 0.9);
     if (!blob) throw new Error("could not encode the photo");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     await api("/api/attach?name=" + encodeURIComponent(`photo-${stamp}.jpg`), {
@@ -6202,24 +9169,41 @@ async function takeSnap() {
 
 $("#btn-snap").addEventListener("click", openSnap);
 $("#snap-switch").addEventListener("click", switchSnapCamera);
+$("#snap-share").addEventListener("click", toggleSnapShare);
 $("#snap-take").addEventListener("click", takeSnap);
 $("#snap-close").addEventListener("click", closeSnap);
 /* Esc or a backdrop close must release the camera too, or the indicator
    light stays on with nothing using it. */
-$("#dlg-snap").addEventListener("close", stopSnapStream);
+$("#dlg-snap").addEventListener("close", () => {
+  stopSnapShare();
+  stopSnapStream();
+});
 
-$("#file-input").addEventListener("change", async (event) => {
-  for (const file of Array.from(event.target.files || [])) {
+async function attachFiles(files) {
+  for (const file of Array.from(files || [])) {
     try {
-      await api("/api/attach?name=" + encodeURIComponent(file.name), {
+      const res = await api("/api/attach?name=" + encodeURIComponent(file.name), {
         method: "POST",
         body: file,
         headers: { "Content-Type": "application/octet-stream" },
       });
+      if (res && res.ok === false) {
+        throw new Error(res.error || "could not attach this file");
+      }
+      toast(`${file.name} attached to your next message.`);
     } catch (e) {
       toast(`${file.name}: ${e.message}`, true);
     }
   }
+}
+
+$("#file-input").addEventListener("change", async (event) => {
+  await attachFiles(event.target.files);
+  event.target.value = "";
+});
+
+$("#document-input").addEventListener("change", async (event) => {
+  await attachFiles(event.target.files);
   event.target.value = "";
 });
 
@@ -6264,7 +9248,8 @@ function applyAttachments(items) {
   for (const item of items || []) {
     const label = item.kind === "image"
       ? item.name
-      : `${item.name} (${(item.size / 1024).toFixed(1)} KB)${item.truncated ? " — truncated" : ""}`;
+      : `${item.name}${item.kind === "document" ? " (document)" : ""} `
+        + `(${(item.size / 1024).toFixed(1)} KB)${item.truncated ? " — truncated" : ""}`;
     list.append(el("li", { text: label }));
   }
   $("#attachments").hidden = !(items && items.length);
@@ -6372,8 +9357,10 @@ if (tvCopyBtn) {
   });
 }
 
-refreshTvLink();
-setInterval(refreshTvLink, 120000);
+if (!PUBLIC_MODE) {
+  refreshTvLink();
+  setInterval(refreshTvLink, 120000);
+}
 
 /* ------------------------------------------------------------------ */
 /* HoMo Browser launcher                                               */
@@ -6388,7 +9375,8 @@ const HOMO_LAUNCHES = [
   ["#btn-memory", "/memory", "homo-memory", "popup=yes,width=1120,height=880"],
   ["#btn-pics", "/pics/", "homo-pics", "popup=yes,width=1280,height=900"],
   ["#btn-terminal", "/terminal", "homo-terminal", "popup=yes,width=1180,height=760"],
-  // Blink is not a HoMo app; it just opens the same way, in its own window.
+  ["#btn-write", "/write/", "homo-write", "popup=yes,width=1380,height=900"],
+  // Blink is not a HoMo plugin; it just opens the same way, in its own window.
   ["#btn-blink", "/blink", "blink-cameras", "popup=yes,width=1280,height=900"],
   ["#btn-wyze", "/wyze", "wyze-cameras", "popup=yes,width=1240,height=900"],
 ];
@@ -6670,7 +9658,7 @@ if (visionOpenWindow) {
 const tunesPanel = $("#tunes-panel");
 const tunesFrame = $("#tunes-frame");
 const tunesCurrent = $("#tunes-current");
-const tunesState = { ready: false, pending: null, track: null };
+const tunesState = { ready: false, pending: null, playlistPending: null, track: null };
 
 function tunesPost(message) {
   if (!tunesFrame || !tunesFrame.contentWindow) return false;
@@ -6709,25 +9697,47 @@ function tunesOpen(track) {
   }
 }
 
+function tunesPlaylistOpen(playlist) {
+  if (!playlist || typeof playlist !== "object") return;
+  const name = String(playlist.name || "").trim();
+  const tracks = Array.isArray(playlist.tracks) ? playlist.tracks : [];
+  if (!name || !tracks.length) return;
+  const value = { name: name.slice(0, 60), tracks };
+  if (tunesPanel) {
+    tunesPanel.hidden = false;
+    if (tunesPanel.scrollIntoView) {
+      tunesPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+  tunesState.playlistPending = value;
+  if (tunesState.ready
+      && tunesPost({ type: "homo-tunes-playlist", playlist: value })) {
+    tunesState.playlistPending = null;
+  }
+}
+
+function flushTunesPending() {
+  if (tunesState.pending && tunesPost({
+    type: "homo-tunes-open", track: tunesState.pending,
+  })) {
+    tunesState.pending = null;
+  }
+  if (tunesState.playlistPending && tunesPost({
+    type: "homo-tunes-playlist", playlist: tunesState.playlistPending,
+  })) {
+    tunesState.playlistPending = null;
+  }
+}
+
 function tunesReady() {
   tunesState.ready = true;
-  if (tunesState.pending) {
-    const track = tunesState.pending;
-    tunesState.pending = null;
-    tunesPost({ type: "homo-tunes-open", track });
-  }
+  flushTunesPending();
 }
 
 if (tunesFrame) {
   tunesFrame.addEventListener("load", () => {
-    if (tunesState.pending) {
-      setTimeout(() => {
-        if (tunesState.pending && tunesPost({
-          type: "homo-tunes-open", track: tunesState.pending,
-        })) {
-          tunesState.pending = null;
-        }
-      }, 120);
+    if (tunesState.pending || tunesState.playlistPending) {
+      setTimeout(flushTunesPending, 120);
     }
   });
 }
@@ -6770,6 +9780,41 @@ if (tunesOpenWindow) {
       "/tunes", "homo-tunes", "popup=yes,width=1320,height=880");
     if (opened) opened.focus();
     else window.location.assign("/tunes");
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* chat history: three lines on a phone, full screen on request         */
+/* ------------------------------------------------------------------ */
+
+const chatFullBtn = $("#btn-chat-full");
+const chatReplyBtn = $("#btn-chat-reply");
+
+function setChatFull(on) {
+  if (on && document.body.classList.contains("head-full")) setHeadFull(false);
+  document.body.classList.toggle("chat-full", on);
+  if (chatFullBtn) {
+    chatFullBtn.setAttribute("aria-pressed", on ? "true" : "false");
+    chatFullBtn.textContent = on ? "Close chat" : "Full screen";
+  }
+  if (chatReplyBtn) chatReplyBtn.hidden = !on;
+  if (on) {
+    const log = $("#log");
+    if (log) log.scrollTop = log.scrollHeight;
+    if (chatFullBtn) chatFullBtn.focus();
+  }
+}
+
+if (chatFullBtn) {
+  chatFullBtn.addEventListener("click", () => {
+    setChatFull(!document.body.classList.contains("chat-full"));
+  });
+}
+if (chatReplyBtn) {
+  chatReplyBtn.addEventListener("click", () => {
+    setChatFull(false);
+    const box = $("#msg");
+    if (box) box.focus();
   });
 }
 
@@ -6828,6 +9873,7 @@ function fitFullHead() {
    element fullscreen (iOS Safari), where the head still fills the tab. */
 function setHeadFull(on) {
   if (on && document.body.classList.contains("coder-full")) setCoderFull(false);
+  if (on && document.body.classList.contains("chat-full")) setChatFull(false);
   document.body.classList.toggle("head-full", on);
   fullBtn.setAttribute("aria-pressed", on ? "true" : "false");
   fullBtn.textContent = on ? "Exit fullscreen" : "Fullscreen";
@@ -6883,12 +9929,45 @@ function setRecUI(state, text) {
   if (!phone.active) $("#rec-status").textContent = text || "";
 }
 
+function phoneIdleText() {
+  return phone.wake
+    ? "Wake mode on — say Adam when you want a reply."
+    : "Phone conversation on — listening.";
+}
+
 function setPhoneUI(on, text) {
   if (!phoneBtn) return;
   phoneBtn.setAttribute("aria-pressed", on ? "true" : "false");
-  phoneBtn.textContent = on ? "Conversation: On" : "Conversation";
+  phoneBtn.textContent = on
+    ? (phone.wake ? "Wake: On" : "Conversation: On") : "Conversation";
   talkBtn.disabled = on || view.recording;
   $("#rec-status").textContent = text || "";
+}
+
+/* A short note beside the Wake button stays up for a few seconds, so the
+   owner can read what happened instead of it going back to the idle line at
+   once. */
+function phoneNote(text, ms) {
+  const p = phone;
+  clearTimeout(p.noteTimer);
+  p.noteUntil = Date.now() + (ms || 4000);
+  setPhoneUI(p.active, text);
+  p.noteTimer = setTimeout(() => {
+    p.noteUntil = 0;
+    if (p.active && !p.hold && !p.busy && !p.recording && !p.finishing) {
+      setPhoneUI(true, phoneIdleText());
+    }
+  }, ms || 4000);
+}
+
+function clearPhoneNote() {
+  clearTimeout(phone.noteTimer);
+  phone.noteUntil = 0;
+}
+
+function phoneIdleUI() {
+  if (phone.noteUntil && Date.now() < phone.noteUntil) return;
+  setPhoneUI(true, phoneIdleText());
 }
 
 /* The server log is the only place a phone-side failure is visible to
@@ -6936,41 +10015,144 @@ function phoneMime() {
   return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
 }
 
+/* The phone conversation recorder runs continuously in small slices. The
+   last 1.6 s of slices are kept as pre-roll, so when voice is detected the
+   utterance starts before the speech did. Starting a fresh recorder only
+   after speech begins clipped the first word (often "Adam"). */
+const PHONE_SLICE_MS = 200;
+const PHONE_PREROLL_CHUNKS = 8;
+
+function startPhoneRecorder() {
+  const p = phone;
+  if (!p.active || p.hold || p.recorder || !p.stream) return;
+  try {
+    const recorder = new MediaRecorder(
+      p.stream, p.mime ? { mimeType: p.mime } : undefined);
+    p.recorder = recorder;
+    p.recording = false;
+    p.finishing = false;
+    p.discard = false;
+    p.chunks = [];
+    p.ring = [];
+    p.headerChunk = null;
+    recorder.ondataavailable = (event) => {
+      if (!event.data || !event.data.size) return;
+      if (p.recorder !== recorder) return;
+      if (!p.headerChunk) p.headerChunk = event.data;
+      if (p.recording || p.finishing) {
+        p.chunks.push(event.data);
+      } else {
+        p.ring.push(event.data);
+        if (p.ring.length > PHONE_PREROLL_CHUNKS) p.ring.shift();
+      }
+    };
+    recorder.onstop = () => {
+      if (p.recorder !== recorder) return;
+      p.recorder = null;
+      clearTimeout(p.maxTimer);
+      const wasRecording = p.recording || p.finishing;
+      const parts = p.chunks;
+      const header = p.headerChunk;
+      const discard = p.discard || !p.active || p.hold;
+      p.chunks = [];
+      p.ring = [];
+      p.headerChunk = null;
+      p.recording = false;
+      p.finishing = false;
+      p.discard = false;
+      if (wasRecording && !discard) {
+        finishPhoneUtterance(recorder.mimeType || p.mime || "audio/webm",
+          parts, header);
+      } else if (p.active && !p.hold) {
+        setPhoneUI(true, phoneIdleText());
+      }
+      if (p.active && !p.hold) startPhoneRecorder();
+    };
+    recorder.onerror = () => {
+      if (p.recorder !== recorder) return;
+      p.recorder = null;
+      p.recording = false;
+      p.finishing = false;
+      p.chunks = [];
+      p.ring = [];
+      p.headerChunk = null;
+      report("phone conversation recorder failed");
+      if (p.active && !p.hold) {
+        setTimeout(() => startPhoneRecorder(), 500);
+      }
+    };
+    recorder.start(PHONE_SLICE_MS);
+  } catch (e) {
+    report(`phone conversation recorder failed: ${e.name}: ${e.message}`);
+    toast(`Phone microphone could not start: ${e.message}`, true);
+    stopPhoneConversation();
+  }
+}
+
+/* Stop the recorder while Sepian speaks or conversation stops. Any open
+   utterance is discarded; the next start rebuilds the pre-roll. */
+function pausePhoneRecorder() {
+  const p = phone;
+  clearTimeout(p.maxTimer);
+  p.discard = true;
+  p.ring = [];
+  const recorder = p.recorder;
+  if (recorder && recorder.state !== "inactive") {
+    try {
+      recorder.stop();
+    } catch (e) {
+      p.recorder = null;
+    }
+  } else {
+    p.recorder = null;
+    p.recording = false;
+    p.finishing = false;
+    p.chunks = [];
+    p.headerChunk = null;
+  }
+}
+
 function stopPhoneUtterance(discard) {
   const p = phone;
   clearTimeout(p.maxTimer);
   if (discard) p.discard = true;
+  if (!p.recording && !p.finishing) return;
+  p.finishing = true;
   const recorder = p.recorder;
   if (recorder && recorder.state !== "inactive") {
-    recorder.stop();
+    try {
+      recorder.stop();
+    } catch (e) { /* onstop still fires or the fallback below runs */ }
   } else {
+    const parts = p.chunks;
+    const header = p.headerChunk;
+    const drop = p.discard || !p.active || p.hold;
     p.recording = false;
-    p.recorder = null;
+    p.finishing = false;
+    p.discard = false;
+    p.chunks = [];
+    p.ring = [];
+    p.headerChunk = null;
+    if (!drop) finishPhoneUtterance(p.mime || "audio/webm", parts, header);
+    if (p.active && !p.hold && !p.recorder) startPhoneRecorder();
   }
 }
 
-function finishPhoneUtterance(mime, recorder, chunks) {
+function finishPhoneUtterance(mime, chunks, header) {
   const p = phone;
-  // A stop can race a quick restart. Never let the old recorder finish the
-  // new session's utterance.
-  if (p.recorder && p.recorder !== recorder) return;
-  p.recording = false;
-  p.recorder = null;
   clearTimeout(p.maxTimer);
-  if (p.chunks === chunks) p.chunks = [];
-  const parts = chunks || [];
-  const discard = p.discard || !p.active || p.hold;
-  p.discard = false;
-  if (discard) {
+  const parts = (chunks || []).slice();
+  if (header && parts[0] !== header) parts.unshift(header);
+  if (!parts.length || !p.active || p.hold) {
     if (p.active && !p.hold) {
-      setPhoneUI(true, "Phone conversation on — listening.");
+      setPhoneUI(true, phoneIdleText());
     }
     return;
   }
   const blob = new Blob(parts, { type: mime || p.mime || "audio/webm" });
   if (blob.size < 1200) {
     if (p.active && !p.hold) {
-      setPhoneUI(true, "Phone conversation on — listening.");
+      setPhoneUI(true, phoneIdleText());
     }
     return;
   }
@@ -6982,35 +10164,20 @@ function finishPhoneUtterance(mime, recorder, chunks) {
 function startPhoneUtterance() {
   const p = phone;
   if (!p.active || p.hold || p.recording || !p.stream) return;
-  try {
-    const recorder = new MediaRecorder(
-      p.stream, p.mime ? { mimeType: p.mime } : undefined);
-    const chunks = [];
-    p.recorder = recorder;
-    p.chunks = chunks;
-    p.recording = true;
-    p.discard = false;
-    p.silenceSince = 0;
-    recorder.ondataavailable = (event) => {
-      if (event.data && event.data.size) chunks.push(event.data);
-    };
-    recorder.onstop = () => {
-      finishPhoneUtterance(
-        recorder.mimeType || p.mime || "audio/webm", recorder, chunks);
-    };
-    recorder.onerror = () => {
-      p.discard = true;
-      stopPhoneUtterance(true);
-    };
-    recorder.start();
-    clearTimeout(p.maxTimer);
-    p.maxTimer = setTimeout(() => stopPhoneUtterance(false), 15000);
-    setPhoneUI(true, "Phone conversation: heard you…");
-  } catch (e) {
-    report(`phone conversation recorder failed: ${e.name}: ${e.message}`);
-    toast(`Phone microphone could not start: ${e.message}`, true);
-    stopPhoneConversation();
-  }
+  if (!p.recorder) startPhoneRecorder();
+  if (!p.recorder) return;
+  p.recording = true;
+  p.finishing = false;
+  p.discard = false;
+  p.silenceSince = 0;
+  clearPhoneNote();
+  // Prepend the pre-roll: the audio from before voice was detected.
+  p.chunks = p.ring.slice();
+  p.ring = [];
+  clearTimeout(p.maxTimer);
+  p.maxTimer = setTimeout(() => stopPhoneUtterance(false), 15000);
+  setPhoneUI(true, phone.wake ? "Wake mode: listening…"
+    : "Phone conversation: listening…");
 }
 
 async function drainPhoneQueue() {
@@ -7019,8 +10186,11 @@ async function drainPhoneQueue() {
   p.busy = true;
   const blob = p.queue.shift();
   let retry = false;
+  setPhoneUI(true, p.wake ? "Wake mode: transcribing…"
+    : "Phone conversation: transcribing…");
   try {
-    const res = await api("/api/voice?mode=conversation", {
+    const res = await api("/api/voice" + chatQuery()
+      + "&mode=" + (p.wake ? "wake" : "conversation"), {
       method: "POST",
       body: blob,
       headers: { "Content-Type": blob.type || "audio/webm" },
@@ -7030,17 +10200,44 @@ async function drainPhoneQueue() {
       if (/reply is still running/i.test(msg) && p.queue.length < 2) {
         p.queue.unshift(blob);
         retry = true;
-      } else if (msg && !/nothing was recognised|recording was silent|no speech/i.test(msg)) {
+        setPhoneUI(true, p.wake ? "Wake mode: waiting for Adam to finish…"
+          : "Phone conversation: waiting for Adam to finish…");
+      } else if (/could not decode/i.test(msg)) {
+        phoneNote(p.wake ? "Wake mode: that recording could not be used — say Adam again."
+          : "That recording could not be used — try again.", 4000);
+        report(`phone conversation: ${msg}`);
+      } else if (/nothing was recognised|recording was silent|no speech/i.test(msg)) {
+        phoneNote(p.wake ? "Wake mode on — I did not catch that. Say Adam again."
+          : "Phone conversation — I did not catch that.", 3500);
+      } else if (msg) {
+        phoneNote(p.wake ? `Wake mode: ${msg}` : msg, 4000);
         report(`phone conversation: ${msg}`);
       }
+    } else if (res && res.wake === true && !p.hold) {
+      // Tell the native app (HoMo Phone owner build) that Adam was woken,
+      // so it can turn the screen on to the Adam lock screen.
+      try {
+        if (window.SepianWake && window.SepianWake.onWake) {
+          window.SepianWake.onWake();
+        }
+      } catch (e) { /* page opened in a normal browser */ }
+      phoneNote(`Wake mode — heard: “${String(res.text || "").slice(0, 80)}”`, 4500);
+    } else if (res && res.wake === false && !p.hold) {
+      const heard = String(res.text || "").slice(0, 80);
+      phoneNote(heard
+        ? `Wake mode — heard: “${heard}” (say Adam to talk to him)`
+        : "Wake mode on — say Adam when you want a reply.", 4500);
     } else if (res && res.text && !p.hold) {
-      setPhoneUI(true, `Phone conversation — heard: “${res.text.slice(0, 80)}”`);
+      phoneNote(`Phone conversation — heard: “${res.text.slice(0, 80)}”`, 4500);
     }
   } catch (e) {
     if (/reply is still running/i.test(String(e.message || "")) && p.queue.length < 2) {
       p.queue.unshift(blob);
       retry = true;
+      setPhoneUI(true, "Waiting for Adam to finish…");
     } else {
+      phoneNote(p.wake ? "Wake mode: upload failed — try again."
+        : "Phone conversation: upload failed — try again.", 4000);
       report(`phone conversation upload failed: ${e.message}`);
     }
   } finally {
@@ -7049,7 +10246,7 @@ async function drainPhoneQueue() {
       await new Promise((resolve) => setTimeout(resolve, 1000));
       if (p.active) drainPhoneQueue();
     } else if (p.active && !p.hold) {
-      setPhoneUI(true, "Phone conversation on — listening.");
+      phoneIdleUI();
       drainPhoneQueue();
     }
   }
@@ -7072,8 +10269,8 @@ function phoneMonitor() {
       p.speechSince = 0;
       p.silenceSince = 0;
     } else {
-      const threshold = Math.max(0.018, p.noiseFloor * 2.5);
-      const voiced = rms > (p.recording ? threshold * 0.65 : threshold);
+      const threshold = Math.max(0.016, p.noiseFloor * 2.3);
+      const voiced = rms > (p.recording ? threshold * 0.55 : threshold);
       if (!p.recording && !voiced) {
         p.noiseFloor = p.noiseFloor * 0.97 + rms * 0.03;
       }
@@ -7082,7 +10279,7 @@ function phoneMonitor() {
           p.silenceSince = 0;
         } else if (!p.silenceSince) {
           p.silenceSince = now;
-        } else if (now - p.silenceSince >= 900) {
+        } else if (now - p.silenceSince >= 650) {
           stopPhoneUtterance(false);
         }
       } else if (voiced) {
@@ -7103,10 +10300,14 @@ function phoneMonitor() {
   p.monitorTimer = setTimeout(phoneMonitor, 80);
 }
 
-async function startPhoneConversation() {
-  if (phone.active) return;
+async function startPhoneConversation(mode) {
+  if (phone.active || phone.starting) return;
+  phone.starting = true;
+  phone.wake = mode === "wake";
   const blocked = micProblem();
   if (blocked) {
+    phone.starting = false;
+    phone.wake = false;
     setPhoneUI(false, blocked);
     report(`phone conversation unavailable: ${blocked}`);
     toast(blocked, true);
@@ -7147,8 +10348,11 @@ async function startPhoneConversation() {
     phone.mime = phoneMime();
     phone.active = true;
     phone.recording = false;
+    phone.finishing = false;
     phone.recorder = null;
     phone.chunks = [];
+    phone.ring = [];
+    phone.headerChunk = null;
     phone.queue = [];
     phone.busy = false;
     phone.hold = false;
@@ -7156,8 +10360,11 @@ async function startPhoneConversation() {
     phone.speechSince = 0;
     phone.silenceSince = 0;
     phone.noiseFloor = 0.01;
-    setPhoneUI(true, "Phone conversation on — say Adam when you want a reply.");
+    setPhoneUI(true, phone.wake
+      ? "Wake mode on — say Adam when you want a reply."
+      : "Phone conversation on — say Adam when you want a reply.");
     report(`phone conversation: microphone open (${phone.mime || "browser default"})`);
+    startPhoneRecorder();
     phoneMonitor();
   } catch (e) {
     if (phone.stream) {
@@ -7176,22 +10383,29 @@ async function startPhoneConversation() {
       : e.name === "NotFoundError"
       ? "This device reports no microphone."
       : `Microphone unavailable: ${e.message}`;
+    phone.wake = false;
     setPhoneUI(false, why);
     report(`phone conversation failed: ${e.name}: ${e.message}`);
     toast(why, true);
   } finally {
+    phone.starting = false;
     if (phoneBtn) phoneBtn.disabled = false;
   }
 }
 
 function stopPhoneConversation() {
   const wasActive = phone.active;
+  const wasWake = phone.wake;
   phone.active = false;
-  phone.hold = true;
-  clearTimeout(phone.monitorTimer);
+  phone.starting = false;
+      phone.wake = false;
+    phone.hold = true;
+    clearPhoneNote();
+    clearTimeout(phone.monitorTimer);
+
   clearTimeout(phone.maxTimer);
   clearTimeout(phone.restartTimer);
-  if (phone.recording) stopPhoneUtterance(true);
+  pausePhoneRecorder();
   if (phone.stream) {
     phone.stream.getTracks().forEach((track) => track.stop());
   }
@@ -7204,16 +10418,34 @@ function stopPhoneConversation() {
   phone.source = null;
   phone.recorder = null;
   phone.recording = false;
+  phone.finishing = false;
   phone.chunks = [];
+  phone.ring = [];
+  phone.headerChunk = null;
   phone.queue = [];
   phone.busy = false;
   if (wasActive) {
-    setPhoneUI(false, "Phone conversation off.");
+    setPhoneUI(false, wasWake ? "Wake mode off." : "Phone conversation off.");
     report("phone conversation: stopped");
   } else {
     setPhoneUI(false, "");
   }
 }
+
+/* HoMo Phone owner app wake mode: listen for the wake word, and report a
+   reply to the native layer so the screen can turn on to the Adam lock
+   screen. Exposed for the injected native boot script. */
+window.SepianWakeMode = {
+  start: function () {
+    if (!phone.active || !phone.wake) startPhoneConversation("wake");
+  },
+  stop: function () {
+    if (phone.active && phone.wake) stopPhoneConversation();
+  },
+  active: function () {
+    return !!(phone.active && phone.wake);
+  },
+};
 
 async function startRecording() {
   if (phone.active) {
@@ -7231,7 +10463,12 @@ async function startRecording() {
   setRecUI("busy", "Asking for the microphone…");
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
     });
     view.recChunks = [];
     view.recStream = stream;
@@ -7297,14 +10534,27 @@ function finishRecording(mime) {
   }
   setRecUI("busy", "Transcribing…");
   report(`talk: sending ${blob.size} bytes as ${mime}`);
-  api("/api/voice", {
+  /* A reply may still be running. The server answers "a reply is still
+     running" and keeps nothing, so try again once a second instead of
+     dropping what the user just said. */
+  const send = (attempt) => api("/api/voice" + chatQuery(), {
     method: "POST",
     body: blob,
     headers: { "Content-Type": mime },
   }).then((res) => {
-    if (res && res.ok === false) toast(res.error || "Could not transcribe that.", true);
-    else if (res && res.text) toast(`Heard: “${res.text}”`);
-  }).catch((e) => {
+    if (res && res.ok === false) {
+      const msg = String(res.error || "");
+      if (/reply is still running/i.test(msg) && attempt < 60) {
+        setRecUI("busy", "Adam is finishing a reply — your message is kept.");
+        return new Promise((resolve) =>
+          setTimeout(() => resolve(send(attempt + 1)), 1000));
+      }
+      toast(msg || "Could not transcribe that.", true);
+    } else if (res && res.text) {
+      toast(`Heard: “${res.text}”`);
+    }
+  });
+  send(0).catch((e) => {
     toast(`Transcription failed: ${e.message}`, true);
   }).finally(() => setRecUI("idle", ""));
 }
@@ -7329,6 +10579,10 @@ document.addEventListener("keydown", (event) => {
   const anyDialog = $$("dialog[open]").length > 0;
   if (event.key === "Escape" && !anyDialog) {
     /* Esc leaves the fullscreen panel first; a second press interrupts. */
+    if (document.body.classList.contains("chat-full")) {
+      setChatFull(false);
+      return;
+    }
     if (document.body.classList.contains("coder-full")) {
       setCoderFull(false);
       return;
@@ -7362,6 +10616,7 @@ document.addEventListener("keyup", (event) => {
 function handle(event) {
   switch (event.type) {
     case "state":
+      if (event.chat) noteServerChat(event.chat);
       mergeState(event.state);
       if (event.settings) buildSettings(event.settings);
       for (const approval of event.state.approvals || []) showApproval(approval);
@@ -7433,7 +10688,7 @@ function handle(event) {
       applyAttachments(event.attachments);
       break;
     case "speak":
-      if (event.url) playHostAudio(event.url);
+      if (event.url) playHostAudio(event.url, event.visemes);
       else speak(event.text);
       break;
     case "toast":
@@ -7496,6 +10751,12 @@ function handle(event) {
         toast(`Opening ${tunesLabel(event.track)} in HoMo Tunes.`);
       }
       break;
+    case "open_tunes_playlist":
+      if (event.playlist) {
+        tunesPlaylistOpen(event.playlist);
+        toast(`Making playlist ${event.playlist.name || ""} in HoMo Tunes.`);
+      }
+      break;
     case "open_homo_terminal": {
       const opened = window.open("/terminal", "homo-terminal",
         "popup=yes,width=1180,height=760");
@@ -7529,6 +10790,7 @@ function startPolling() {
   pollTimer = setInterval(async () => {
     try {
       const data = await api("/api/state" + chatQuery(), { quiet: true });
+      if (data && data.chat) noteServerChat(data.chat);
       if (data && data.state) mergeState(data.state);
     } catch (e) { /* server may be restarting; keep trying */ }
   }, 2000);
@@ -7656,7 +10918,22 @@ for (const node of $$("[data-toggle]")) {
     const on = node.getAttribute("aria-checked") !== "true";
     node.setAttribute("aria-checked", on ? "true" : "false");
     closeMenus();
-    action(name, { on });
+    action(name, { on }).then((res) => {
+      if (name !== "uncensored") return;
+      const result = res && res.result;
+      if (!result) {
+        node.setAttribute("aria-checked", on ? "false" : "true");
+        return;
+      }
+      if (res.ok === false || result.ok === false) {
+        node.setAttribute("aria-checked", on ? "false" : "true");
+        toast(result.error || res.error || "Could not switch the model.", true);
+        return;
+      }
+      node.setAttribute("aria-checked", result.on ? "true" : "false");
+      toast(result.message || (result.on ? "Uncensored model on." : "Standard model back."));
+      loadModels();
+    });
   });
 }
 
@@ -7682,7 +10959,7 @@ for (const node of $$("[data-open]")) {
 /* The launch bar's Settings button arrives as /?open=settings, so any
    Sepian page can send you straight to the settings dialog. */
 try {
-  if (new URLSearchParams(location.search).get("open") === "settings") {
+  if (!PUBLIC_MODE && new URLSearchParams(location.search).get("open") === "settings") {
     openSettings();
   }
 } catch (error) {
@@ -7690,20 +10967,41 @@ try {
 }
 
 loadPrefs();
-pollCameraStatus();
-setInterval(pollCameraStatus, 1500);
-pollResponsibilities();
-setInterval(pollResponsibilities, 30000);
-pollDreamJournal();
-setInterval(pollDreamJournal, 30000);
+if (!PUBLIC_MODE) {
+  loadLightsHouse();
+  const lightsBtn = $("#btn-lights");
+  if (lightsBtn) lightsBtn.addEventListener("click", () => loadLightsHouse());
+  pollCameraStatus();
+  setInterval(pollCameraStatus, 1500);
+  pollResponsibilities();
+  setInterval(pollResponsibilities, 30000);
+  pollDreamJournal();
+  setInterval(pollDreamJournal, 30000);
+}
 api("/api/state" + chatQuery())
   .then((data) => {
-    if (data.account && data.account.name) accountName = data.account.name;
+    if (data.chat) noteServerChat(data.chat);
+    if (data.account && data.account.name) {
+      accountName = data.account.name;
+      applyLightsHouse();
+    }
     /* One transcript path for boot and live updates, so the heard caption
        is filled from history even when the socket never opens. */
     mergeState(data.state);
     if (data.settings) buildSettings(data.settings);
     setConn("Connected", "open");
+    try {
+      const params = new URLSearchParams(location.search);
+      if (!PUBLIC_MODE && params.get("setup_house") === "1") {
+        params.delete("setup_house");
+        const rest = params.toString();
+        history.replaceState(null, "", location.pathname
+          + (rest ? "?" + rest : "") + location.hash);
+        openAccount();
+      }
+    } catch (error) {
+      /* A malformed query string just skips the shortcut. */
+    }
   })
   .catch((e) => {
     if (e.message === "unauthorized") {

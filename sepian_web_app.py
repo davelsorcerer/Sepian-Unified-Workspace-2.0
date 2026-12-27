@@ -21,6 +21,7 @@ import json
 import mimetypes
 import os
 import pty
+import re
 import subprocess
 import sys
 import threading
@@ -41,7 +42,8 @@ from sepian_env import (BASE_DIR, PIL_AVAILABLE, WHISPER_AVAILABLE, XENON_URL,
                         Image, load_whisper_model, resolve_whisper_device,
                         whisper, whisper_fp16)
 from sepian_head import _natural_key
-from sepian_tts import text_to_viseme_sequence
+from sepian_text import find_guest_name
+from sepian_tts import contains_wake_word, text_to_viseme_sequence
 import stt_utils
 from sepian_llm import _scan_for_ollama, test_server_connection
 
@@ -49,6 +51,22 @@ try:
     from sepian_env import CHAT_HISTORY_FILE
 except Exception:                                    # pragma: no cover
     CHAT_HISTORY_FILE = None
+
+
+# The local uncensored model, used by the Quick Settings "Uncensored Model"
+# toggle. The toggle changes Adam's main model only; the Supervisor keeps its
+# own model.
+UNCENSORED_MODEL = ("aiconjured/Qwen3.5-9B-Uncensored-HauhauCS-Aggressive-"
+                    "MTP-GGUF-NVFP4:latest")
+UNCENSORED_MODEL_URL = "http://127.0.0.1:11434"
+
+
+def uncensored_model_on(cfg):
+    """True when the main model is the local uncensored Qwen model."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    model = str(cfg.get("model") or "").strip()
+    url = str(cfg.get("server_url") or "").strip().rstrip("/").lower()
+    return model == UNCENSORED_MODEL and url == UNCENSORED_MODEL_URL
 
 
 # ---------------------------------------------------------------------------
@@ -454,9 +472,9 @@ class FaceAssets:
         "K": ("mouth-kg.png", "dgknstxyz.png"),
         "L": ("mouth-l.png", "l.png"),
         "M": ("mouth-closed.png", "bmp.png"),
-        "S": ("mouth-kg.png", "dgknstxyz.png"),
+        "S": ("mouth-wide.png", "ee.png"),
         "SH": ("mouth-funnel.png", "chjsh.png"),
-        "TH": ("mouth-open.png", "th.png"),
+        "TH": ("mouth-l.png", "th.png"),
         "R": ("mouth-round.png", "r.png"),
     }
     # The middle detector zones move only the eyes. The far zones use a
@@ -475,7 +493,8 @@ class FaceAssets:
     # they name were dropped here; these are full frames of the body's own
     # board and are what set_mood() validates a name against.
     EXPRESSION_FILES = ("happy", "sad", "angry", "surprised", "stressed",
-                        "shrug")
+                        "shrug", "excited", "uncertain", "sarcastic",
+                        "singing", "wink")
 
     def __init__(self, base_dir, cfg=None, generation=0):
         self.cfg = cfg or {}
@@ -556,7 +575,8 @@ class FaceAssets:
             return False
 
     def _build(self):
-        manifest = {"base": {}, "base_variants": [], "gaze": {}, "head": {},
+        manifest = {"base": {}, "base_variants": [], "base_idle": {},
+                    "gaze": {}, "head": {},
                     "visemes": {}, "mood_visemes": {}, "turn": {},
                     "moods": {}, "anims": {},
                     "base_anims": [], "combo_bases": {},
@@ -596,6 +616,15 @@ class FaceAssets:
             if self._compatible(path):
                 base_variants.append(self._url(path))
         manifest["base_variants"] = base_variants
+        # In-place breathing twins: a rest body pairs with a near-identical
+        # frame whose arms sit a little differently (base.png with
+        # base_idle.png, base1.png with base1_idle.png, and so on). The
+        # browser cross-fades the two so Adam moves while he stands still.
+        for path in base_files:
+            stem = os.path.splitext(os.path.basename(path))[0]
+            twin = self._here(f"{stem}_idle.png")
+            if twin and self._compatible(twin):
+                manifest["base_idle"][self._url(path)] = self._url(twin)
         # Full-frame teleport bodies use the same canvas but are not resting
         # variants; the stage plays them only during a room change.
         for name in ("teleportA.png", "teleport.png"):
@@ -813,6 +842,9 @@ class WebHead:
         "right": (8, 2),
     }
 
+    # When set by the app, held props survive a server restart.
+    STAGE_FILE = ""
+
     def __init__(self, cfg=None, publish=None):
         self.cfg = cfg or {}
         self._publish = publish or (lambda _e: None)
@@ -844,18 +876,39 @@ class WebHead:
         self._cast = []
         self._cast_place = {}
         self._leash = True
+        # Adam can step out of a cartoon, so only the other characters act.
+        self._adam = True
         self._script = []
         self._script_id = 0
         self._script_until = None
+        # True for a show started by a chat turn: the page hides that
+        # turn's written reply. False for a show started by a page button.
+        self._script_hold = True
         # Stage faces and props set by the standalone tools. A script
         # carries its own `feel` and `item` per step; these hold the rest,
         # so a reload keeps the face and the prop where they were.
         self._feel = {}
         self._feel_until = {}
         self._items = []
+        # Prop and character pictures Adam made: name -> {name,url,prompt}.
+        # These are assets, not stage state, so clear does not drop them.
+        self._custom_props = {}
+        self._custom_chars = {}
         # Tables that hold props: one per place, with a style name. A prop
         # with the holder "table" sits on the table of that place.
         self._tables = {}
+        # The kitchen stage: a sink that runs water, a stove with lit
+        # burners and an oven whose door opens for baking. These belong to
+        # the "kitchen" scene and are stage settings, like the tables.
+        self._kitchen = {
+            "sink": False,
+            "stove": False,
+            "oven": False,      # True while the oven door is open
+            "baking": False,
+            "bake_until": None,
+            "bake_seconds": 0.0,
+            "wash_until": None,
+        }
         # A chalkboard for lessons. It is its own DOM panel over the stage,
         # so the writing stays sharp and readable. The page also shows the
         # current question and answer there while a script waits.
@@ -1079,8 +1132,21 @@ class WebHead:
     CAST_NAMES = ("pet", "sorceress", "chef")
     CAST_HOMES = {"pet": "left", "sorceress": "right", "chef": "left"}
 
-    @classmethod
-    def _cast_names(cls, names):
+    def _cast_known(self, key):
+        return key in self.CAST_NAMES or key in self._custom_chars
+
+    def _cast_home(self, name, used=()):
+        """Where a character stands when the caller does not pick a place."""
+        if name in self.CAST_HOMES:
+            return self.CAST_HOMES[name]
+        if name in self._custom_chars:
+            taken = set(used)
+            for place in ("right", "left", "center"):
+                if place not in taken:
+                    return place
+        return "center"
+
+    def _cast_names(self, names):
         """Clean a cast list: known names only, no duplicates, in order."""
         if isinstance(names, str):
             names = names.replace(",", " ").replace(";", " ").split()
@@ -1089,7 +1155,7 @@ class WebHead:
             key = str(raw).strip().lower()
             if key.startswith("the "):
                 key = key[4:]
-            if key in cls.CAST_NAMES and key not in out:
+            if self._cast_known(key) and key not in out:
                 out.append(key)
         return out
 
@@ -1110,7 +1176,8 @@ class WebHead:
                       if k in self._cast}
             for name in wanted:
                 if name in self._cast:
-                    places.setdefault(name, self.CAST_HOMES[name])
+                    places.setdefault(name,
+                                      self._cast_home(name, places.values()))
             if place and len(wanted) == 1:
                 key = str(place).strip().lower()
                 if key in ("left", "center", "right", "middle"):
@@ -1124,6 +1191,15 @@ class WebHead:
         self.publish(force=True)
         return list(self._cast)
 
+    def set_adam(self, on=True):
+        """Show Adam on stage, or hide him so the others act alone."""
+        with self._lock:
+            self._adam = bool(on)
+        print(f"[HEAD] Adam on stage: {'yes' if self._adam else 'no'}",
+              flush=True)
+        self.publish(force=True)
+        return self._adam
+
     def dismiss(self, name=None):
         """Take one side character off stage, or all of them.
 
@@ -1131,7 +1207,7 @@ class WebHead:
         """
         key = None if name is None else str(name).strip().lower()
         with self._lock:
-            if key is not None and key not in self.CAST_NAMES:
+            if key is not None and not self._cast_known(key):
                 return list(self._cast)
             if key is not None:
                 self._cast = [c for c in self._cast if c != key]
@@ -1139,8 +1215,10 @@ class WebHead:
             else:
                 self._cast = []
                 self._cast_place = {}
+                self._adam = True
             # A face or a prop belongs to the actor holding it.
-            for name in (self.CAST_NAMES if key is None else (key,)):
+            everyone = tuple(self.CAST_NAMES) + tuple(self._custom_chars)
+            for name in (everyone if key is None else (key,)):
                 self._feel.pop(name, None)
                 self._feel_until.pop(name, None)
             if key is None:
@@ -1160,8 +1238,13 @@ class WebHead:
 
     STEP_DURATIONS = {
         "idle": 1.5, "walk": 1.9, "run": 1.3, "float": 5.0, "hop": 1.3,
-        "wave": 1.6, "dance": 2.4, "sit": 2.6, "cast": 2.4, "bow": 1.6,
-        "bark": 1.3, "spin": 1.7,
+        "jump": 1.4, "wave": 1.6, "dance": 2.4, "sit": 2.6,
+        "lie": 2.6, "sleep": 4.0, "kneel": 2.2, "crouch": 2.2,
+        "stretch": 2.2, "fly": 4.0, "swim": 2.4, "sneak": 2.0,
+        "clap": 1.8, "cheer": 1.6, "nod": 1.4, "kick": 1.4,
+        "cast": 2.4, "bow": 1.6, "bark": 1.3, "spin": 1.7,
+        "stir": 2.6, "add_egg": 2.4, "pour": 2.6,
+        "reach": 1.6, "blow": 1.8, "taste": 1.8, "wipe": 2.0,
     }
     SCRIPT_MAX_SECONDS = 900.0     # 15 minutes of cartoon
     STEP_MAX_SECONDS = 60.0        # one scene can hold for a minute
@@ -1190,29 +1273,36 @@ class WebHead:
             wait = 0.0
         return min(120.0, max(5.0, wait)) if wait > 0 else 90.0
 
-    def play_script(self, steps):
+    def play_script(self, steps, hold_reply=True):
         """Run an ordered list of moves and lines on the cast.
 
         Each step is a plain dict: who (adam/pet/sorceress), do (an
         action), say (a line), to (left/center/right) and seconds. The
         browser plays it; a new script replaces the one running. The
         script expires after its own run time, so a page that connects
-        later does not replay a finished show.
+        later does not replay a finished show. Set hold_reply to False
+        when a page button starts the show, so no chat reply is held.
         """
         clean = [dict(step) for step in steps or []
                  if isinstance(step, dict)]
         if not clean:
             return False
         actors = []
+        adam_in_show = False
         for step in clean:
             who = str(step.get("who") or "adam").strip().lower()
             step["who"] = who
-            if who in self.CAST_NAMES and who not in actors:
+            if who == "adam":
+                adam_in_show = True
+            if self._cast_known(who) and who not in actors:
                 actors.append(who)
             # A prop can be in another actor's hand; that actor must join
             # the stage even when every step is Adam's.
-            holder = str(step.get("item_who") or "").strip().lower()
-            if holder in self.CAST_NAMES and holder not in actors:
+            holder = str(step.get("item_who") or step.get("give")
+                         or "").strip().lower()
+            if holder == "adam":
+                adam_in_show = True
+            if self._cast_known(holder) and holder not in actors:
                 actors.append(holder)
         total = sum(self._step_seconds(step) for step in clean)
         if total > self.SCRIPT_MAX_SECONDS:
@@ -1229,8 +1319,13 @@ class WebHead:
             for name in actors:
                 if name not in self._cast:
                     self._cast.append(name)
-                self._cast_place.setdefault(name, self.CAST_HOMES[name])
+                self._cast_place.setdefault(
+                    name, self._cast_home(name, self._cast_place.values()))
+            # Adam is on stage only when the show gives him a part: a
+            # cartoon with only the other characters leaves him out.
+            self._adam = adam_in_show
             self._script = clean
+            self._script_hold = bool(hold_reply)
             # The page can stretch a step when a voice line runs longer
             # than the estimate, so keep the show alive a little longer
             # than its planned time.
@@ -1247,14 +1342,16 @@ class WebHead:
     def set_expression(self, who, feel, duration=None):
         """Give one actor a face, or clear it with an empty name."""
         key = str(who or "adam").strip().lower()
-        if key not in self.STAGE_FEEL_ACTORS:
+        if key not in self.STAGE_FEEL_ACTORS and key not in self._custom_chars:
             return dict(self._feel)
         name = str(feel or "").strip().lower()
         with self._lock:
-            if name and key in self.CAST_NAMES and key not in self._cast:
+            if name and key in self.CAST_NAMES + tuple(self._custom_chars) \
+                    and key not in self._cast:
                 # A face on a side character needs that character on stage.
                 self._cast.append(key)
-                self._cast_place.setdefault(key, self.CAST_HOMES[key])
+                self._cast_place.setdefault(
+                    key, self._cast_home(key, self._cast_place.values()))
             if not name:
                 self._feel.pop(key, None)
                 self._feel_until.pop(key, None)
@@ -1292,11 +1389,25 @@ class WebHead:
     TABLE_STYLES = ("wood", "school", "picnic")
     TABLE_PLACES = ("left", "center", "right")
     TABLE_SLOTS = 5          # how many props one table holds side by side
+    # Stage spots for props and actors, from far left (0.0) to far right
+    # (1.0). The page paints the same map, so a step and a prop agree.
+    STAGE_SPOTS = {
+        "far_left": 0.08, "left": 0.16, "mid_left": 0.32,
+        "center": 0.50, "mid_right": 0.68, "right": 0.84,
+        "far_right": 0.92,
+    }
 
     @classmethod
     def _table_place(cls, place):
         key = str(place or "center").strip().lower()
         return key if key in cls.TABLE_PLACES else "center"
+
+    @classmethod
+    def _stage_place(cls, place):
+        key = str(place or "center").strip().lower().replace(" ", "_")
+        if key in ("middle", "centre", "mid"):
+            key = "center"
+        return key if key in cls.STAGE_SPOTS else "center"
 
     def set_table(self, place="center", style=None):
         """Bring a table out at one place; returns every table showing."""
@@ -1328,11 +1439,140 @@ class WebHead:
         self.publish(force=True)
         return tables
 
+    # -- the kitchen stage (sink, stove and oven) --------------------------
+    KITCHEN_HOLDERS = ("sink", "stove", "oven")
+    KITCHEN_SLOTS = {"sink": 3, "stove": 2, "oven": 3}
+    BAKE_DEFAULT_SECONDS = 8.0
+    WASH_SECONDS = 2.0
+
+    @staticmethod
+    def _kitchen_holder(who):
+        """The kitchen part a holder name means, or an empty string."""
+        key = str(who or "").strip().lower()
+        if key in ("faucet", "tap", "basin"):
+            return "sink"
+        if key in ("hob", "cooktop", "cooker", "burner", "range"):
+            return "stove"
+        if key in ("sink", "stove", "oven"):
+            return key
+        return ""
+
+    def _kitchen_finish(self, now):
+        """Advance the kitchen timers: washing in the sink and baking."""
+        k = self._kitchen
+        if k["baking"] and k["bake_until"] is not None \
+                and now >= k["bake_until"]:
+            k["baking"] = False
+            k["bake_until"] = None
+            for it in self._items:
+                if it.get("who") == "oven":
+                    it["baked"] = True
+        if not k["sink"]:
+            k["wash_until"] = None
+        else:
+            if k["wash_until"] is not None and now >= k["wash_until"]:
+                k["wash_until"] = None
+                for it in self._items:
+                    if it.get("who") == "sink":
+                        it["clean"] = True
+            if k["wash_until"] is None and any(
+                    it.get("who") == "sink" and not it.get("clean")
+                    for it in self._items):
+                k["wash_until"] = now + self.WASH_SECONDS
+
+    def _public_kitchen(self, now=None):
+        now = time.time() if now is None else now
+        k = self._kitchen
+        left = 0.0
+        if k["baking"] and k["bake_until"] is not None:
+            left = max(0.0, k["bake_until"] - now)
+        return {"sink": bool(k["sink"]), "stove": bool(k["stove"]),
+                "oven": bool(k["oven"]), "baking": bool(k["baking"]),
+                "bake_left": round(left, 1),
+                "bake_seconds": float(k.get("bake_seconds") or 0.0)}
+
+    def set_kitchen(self, sink=None, stove=None, oven=None, bake=None):
+        """Work the kitchen: water in the sink, stove burners, oven door.
+
+        `sink` and `stove` turn the water and the burners on or off.
+        `oven` opens (True) or closes (False) the oven door. `bake` true
+        starts baking at the default time, a number sets the seconds and
+        closes the door first; false stops it.
+        """
+        now = time.time()
+        with self._lock:
+            self._kitchen_finish(now)
+            k = self._kitchen
+            if sink is not None:
+                k["sink"] = bool(sink)
+                if k["sink"] and any(
+                        it.get("who") == "sink" and not it.get("clean")
+                        for it in self._items):
+                    k["wash_until"] = now + self.WASH_SECONDS
+                elif not k["sink"]:
+                    k["wash_until"] = None
+            if stove is not None:
+                k["stove"] = bool(stove)
+            if oven is not None:
+                k["oven"] = bool(oven)
+                if k["oven"] and k["baking"]:
+                    # Opening the door lets the heat out: stop baking.
+                    k["baking"] = False
+                    k["bake_until"] = None
+            if bake is not None:
+                if bake is True:
+                    seconds = self.BAKE_DEFAULT_SECONDS
+                elif bake is False or bake in ("", 0, 0.0, "0", "off"):
+                    seconds = 0.0
+                else:
+                    try:
+                        seconds = float(bake)
+                    except (TypeError, ValueError):
+                        seconds = 0.0
+                if seconds > 0:
+                    k["oven"] = False
+                    k["baking"] = True
+                    k["bake_seconds"] = min(60.0, max(1.0, seconds))
+                    k["bake_until"] = now + k["bake_seconds"]
+                else:
+                    k["baking"] = False
+                    k["bake_until"] = None
+            state = self._public_kitchen(now)
+        self._save_stage_items()
+        print(f"[HEAD] Kitchen: sink={'on' if state['sink'] else 'off'} "
+              f"stove={'on' if state['stove'] else 'off'} "
+              f"oven={'open' if state['oven'] else 'closed'}"
+              f"{' baking' if state['baking'] else ''}", flush=True)
+        self.publish(force=True)
+        return state
+
+    def clear_kitchen(self):
+        """Turn the kitchen off and take its sink, stove and oven props."""
+        with self._lock:
+            self._kitchen = {
+                "sink": False, "stove": False, "oven": False,
+                "baking": False, "bake_until": None, "bake_seconds": 0.0,
+                "wash_until": None,
+            }
+            self._items = [it for it in self._items
+                           if it.get("who") not in self.KITCHEN_HOLDERS]
+            state = self._public_kitchen(time.time())
+        self._save_stage_items()
+        self.publish(force=True)
+        return state
+
     def _public_items(self):
-        return [{"item": it["item"], "who": it["who"],
-                 "place": it.get("place", "center"),
-                 "slot": int(it.get("slot", 0))}
-                for it in self._items]
+        out = []
+        for it in self._items:
+            entry = {"item": it["item"], "who": it["who"],
+                     "place": it.get("place", "center"),
+                     "slot": int(it.get("slot", 0))}
+            if it.get("who") == "sink":
+                entry["clean"] = bool(it.get("clean"))
+            if it.get("who") == "oven":
+                entry["baked"] = bool(it.get("baked"))
+            out.append(entry)
+        return out
 
     def set_item(self, item, who="stage", place="center", duration=None):
         """Put one item in an actor's hand, or on the stage."""
@@ -1340,27 +1580,66 @@ class WebHead:
         holder = str(who or "stage").strip().lower()
         if holder in ("desk", "bench"):
             holder = "table"
-        if holder not in ("adam", "pet", "sorceress", "chef", "stage",
-                          "table"):
+        kitchen_holder = self._kitchen_holder(holder)
+        if kitchen_holder:
+            holder = kitchen_holder
+        if holder not in ("adam", "stage", "table") \
+                and holder not in self.KITCHEN_HOLDERS \
+                and not self._cast_known(holder):
             holder = "stage"
-        where = self._table_place(place)
+        if holder == "table":
+            where = self._table_place(place)
+        else:
+            where = self._stage_place(place)
         with self._lock:
-            if name and holder in self.CAST_NAMES and holder not in self._cast:
+            if name and holder in self.CAST_NAMES + tuple(self._custom_chars) \
+                    and holder not in self._cast:
                 # An item in a hand needs its actor on stage to hold it.
                 self._cast.append(holder)
-                self._cast_place.setdefault(holder, self.CAST_HOMES[holder])
-            if holder == "table":
+                self._cast_place.setdefault(
+                    holder, self._cast_home(holder, self._cast_place.values()))
+            if name:
+                # A prop is one object on the stage. Giving it to another
+                # character, putting it on the ground or setting it on a
+                # table moves it there: the old holder lets go of it.
+                self._items = [it for it in self._items
+                               if it["item"] != name]
+            if holder in self.KITCHEN_HOLDERS:
+                # The sink, the stove and the oven each hold a few things
+                # side by side, like a table holds its props.
+                cap = self.KITCHEN_SLOTS.get(holder, 3)
+                taken = {int(it.get("slot", 0)) for it in self._items
+                         if it["who"] == holder}
+                if name:
+                    slot = 0
+                    while slot in taken and slot < cap - 1:
+                        slot += 1
+                    self._items = [it for it in self._items
+                                   if not (it["who"] == holder
+                                           and int(it.get("slot", 0)) == slot)]
+                    entry = {"item": name, "who": holder, "place": where,
+                             "slot": slot, "_until": self._until(duration)}
+                    if holder == "sink":
+                        entry["clean"] = False
+                    if holder == "oven":
+                        entry["baked"] = False
+                    self._items.append(entry)
+                else:
+                    self._items = [it for it in self._items
+                                   if it["who"] != holder]
+            elif holder == "table":
                 # A table holds several props side by side. A named item
                 # also brings its table out, so the prop is never lost.
                 self._tables.setdefault(where, "wood")
-                taken = [it.get("slot", 0) for it in self._items
+                taken = {int(it.get("slot", 0)) for it in self._items
                          if it["who"] == "table"
-                         and it.get("place") == where]
+                         and it.get("place") == where}
                 if name:
+                    slot = 0
+                    while slot in taken and slot < self.TABLE_SLOTS - 1:
+                        slot += 1
                     self._items.append({"item": name, "who": "table",
-                                        "place": where,
-                                        "slot": min(len(taken),
-                                                    self.TABLE_SLOTS - 1),
+                                        "place": where, "slot": slot,
                                         "_until": self._until(duration)})
                 else:
                     self._items = [it for it in self._items
@@ -1374,6 +1653,7 @@ class WebHead:
                     self._items.append({"item": name, "who": holder,
                                         "place": where,
                                         "_until": self._until(duration)})
+        self._save_stage_items()
         print(f"[HEAD] Item: {name or 'none'} ({holder})", flush=True)
         self.publish(force=True)
         return self._public_items()
@@ -1385,15 +1665,136 @@ class WebHead:
             else:
                 key = str(who).strip().lower()
                 self._items = [it for it in self._items if it["who"] != key]
+        self._save_stage_items()
         self.publish(force=True)
+
+    def _save_stage_items(self):
+        """Write held props to disk so a restart keeps them on stage."""
+        path = self.STAGE_FILE
+        if not path:
+            return
+        try:
+            with self._lock:
+                data = {"items": [dict(it) for it in self._items]}
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh)
+            os.replace(tmp, path)
+        except Exception as exc:
+            print(f"[HEAD] stage save failed: {exc}", flush=True)
+
+    def load_stage_items(self):
+        """Put back the held props saved before the last restart."""
+        path = self.STAGE_FILE
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        now = time.time()
+        items = []
+        for it in data.get("items", []):
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("item") or "").strip().lower()
+            who = str(it.get("who") or "").strip().lower()
+            if not name or who not in ("adam", "stage", "table") \
+                    and who not in self.KITCHEN_HOLDERS \
+                    and not self._cast_known(who):
+                continue
+            until = it.get("_until")
+            if until is not None:
+                try:
+                    until = float(until)
+                except (TypeError, ValueError):
+                    until = None
+                if until is not None and until <= now:
+                    continue
+            place_raw = it.get("place") or "center"
+            entry = {"item": name, "who": who,
+                     "place": (self._table_place(place_raw)
+                               if who == "table"
+                               else self._stage_place(place_raw)),
+                     "slot": int(it.get("slot", 0) or 0)}
+            if who == "sink":
+                entry["clean"] = bool(it.get("clean"))
+            if who == "oven":
+                entry["baked"] = bool(it.get("baked"))
+            if until is not None:
+                entry["_until"] = until
+            items.append(entry)
+            if who in self.CAST_NAMES + tuple(self._custom_chars) \
+                    and who not in self._cast:
+                self._cast.append(who)
+                self._cast_place.setdefault(
+                    who, self._cast_home(who, self._cast_place.values()))
+            if who == "table":
+                self._tables.setdefault(entry["place"], "wood")
+        with self._lock:
+            self._items = items
 
     def clear_items(self):
         self.clear_item(None)
+
+    def set_custom_prop(self, name, url=None, prompt=""):
+        """Remember a picture Adam made for a cartoon prop."""
+        key = str(name or "").strip().lower()
+        if not key:
+            return {k: dict(v) for k, v in self._custom_props.items()}
+        with self._lock:
+            self._custom_props[key] = {
+                "name": key,
+                "url": str(url or ""),
+                "prompt": str(prompt or "")[:200],
+            }
+            props = {k: dict(v) for k, v in self._custom_props.items()}
+        self.publish(force=True)
+        return props
+
+    def clear_custom_props(self):
+        with self._lock:
+            self._custom_props = {}
+        self.publish(force=True)
+
+    def set_custom_character(self, name, url=None, prompt=""):
+        """Remember a character picture Adam made for the stage."""
+        key = str(name or "").strip().lower()
+        if not key:
+            return {k: dict(v) for k, v in self._custom_chars.items()}
+        with self._lock:
+            self._custom_chars[key] = {
+                "name": key,
+                "url": str(url or ""),
+                "prompt": str(prompt or "")[:200],
+            }
+            chars = {k: dict(v) for k, v in self._custom_chars.items()}
+        self.publish(force=True)
+        return chars
+
+    def clear_custom_chars(self):
+        with self._lock:
+            self._custom_chars = {}
+        self.publish(force=True)
+
+    def remove_custom_character(self, name):
+        """Forget one character Adam made and take it off stage."""
+        key = str(name or "").strip().lower()
+        if key in self._custom_chars:
+            self.dismiss(key)
+            with self._lock:
+                self._custom_chars.pop(key, None)
+            self.publish(force=True)
+        return {k: dict(v) for k, v in self._custom_chars.items()}
 
     def clear_cast(self):
         with self._lock:
             self._cast = []
             self._cast_place = {}
+            self._adam = True
             self._script = []
             self._script_until = None
             self._script_id += 1
@@ -1401,7 +1802,22 @@ class WebHead:
             self._feel_until.clear()
             self._items = []
             self._tables = {}
+            self._kitchen.update({
+                "sink": False, "stove": False, "oven": False,
+                "baking": False, "bake_until": None, "bake_seconds": 0.0,
+                "wash_until": None,
+            })
         self.publish(force=True)
+
+    def end_cartoon(self):
+        """A show is over: put its props, tables and characters away.
+
+        The page calls this when the last step finishes, so every open
+        page sees the same empty stage and a reload shows nothing left
+        over from the show.
+        """
+        self.clear_cast()
+        return True
 
     BOARD_MAX_LINES = 12
     BOARD_LINE_CHARS = 90
@@ -1541,13 +1957,14 @@ class WebHead:
             name = str(raw).strip().lower()
             if not name:
                 continue
-            # An action folder wins over a still of the same name: `happy`
-            # is the four-second performance, not the resting face. The two
-            # holds are body looks, not steps, so they are skipped.
-            if name in anims and name not in ("staff_body", "wear_speedo"):
-                steps.append(("anim", name))
-            elif name in moods:
+            # A mood picture wins over a folder of the same name, so a
+            # sequence step such as `happy` shows the same mood face as a
+            # direct call. The two holds are body looks, not steps, so
+            # they are skipped.
+            if name in moods:
                 steps.append(("mood", name))
+            elif name in anims and name not in ("staff_body", "wear_speedo"):
+                steps.append(("anim", name))
         with self._lock:
             self._queue = steps[:24]
             if self._anim in ("staff_body", "wear_speedo"):
@@ -1669,10 +2086,24 @@ class WebHead:
     def tool_anim_frame_index(self, now=None):
         return None
 
-    def start_lip_sync(self, duration_seconds=0.0, playback_start_time=None):
+    def start_lip_sync(self, duration_seconds=0.0, playback_start_time=None,
+                       viseme_seq=None):
         now = time.time()
+        duration = float(duration_seconds or 0)
         with self._lock:
-            self._lip_until = now + max(0.4, float(duration_seconds or 0))
+            if viseme_seq:
+                self._viseme_seq = list(viseme_seq)
+            else:
+                # Fit the mouth track to the clip that is playing, like
+                # VisualHead.start_lip_sync does, so the lips stop with the
+                # audio instead of holding the last shape.
+                target_ms = duration * 1000.0 if duration > 0 else None
+                try:
+                    self._viseme_seq = text_to_viseme_sequence(
+                        self._tts_text, target_ms) or []
+                except Exception:
+                    self._viseme_seq = []
+            self._lip_until = now + max(0.4, duration)
             self._viseme_start = float(playback_start_time or now)
             self._lip_active = True
         self.publish(force=True)
@@ -1699,7 +2130,9 @@ class WebHead:
             cumulative += float(duration or 0)
             if position_ms < cumulative:
                 return viseme
-        return seq[-1][0]
+        # Past the end of the track the mouth rests closed instead of
+        # freezing on the last open shape.
+        return None
 
     def start_link_client(self, message_handler=None):
         # The browser is the display now; there is no remote head to feed.
@@ -1713,9 +2146,13 @@ class WebHead:
         now = time.time()
         with self._lock:
             self._advance(now)
+            self._kitchen_finish(now)
             speaking = self.state == "SPEAKING" or now < self._lip_until
             mood = self.mood_key_now(now)
             anim = self.anim_key_now(now)
+            anim_left = 0.0
+            if anim is not None and self._anim_until is not None:
+                anim_left = max(0.0, self._anim_until - now)
             # A mood or one-shot picture sits over the worn kit for its run.
             # When it ends, put the kit back instead of silently undressing
             # him. A take-off or clear has already emptied _worn_anim.
@@ -1727,8 +2164,23 @@ class WebHead:
             tool_wait = self._tool_wait
             if self._script and self._script_until is not None \
                     and now >= self._script_until:
+                # The show is over with no page to report it: clear its
+                # script, props, tables and characters away as well.
                 self._script = []
                 self._script_until = None
+                self._cast = []
+                self._cast_place = {}
+                self._adam = True
+                self._items = []
+                self._tables = {}
+                self._kitchen.update({
+                    "sink": False, "stove": False, "oven": False,
+                    "baking": False, "bake_until": None,
+                    "bake_seconds": 0.0, "wash_until": None,
+                })
+                self._feel.clear()
+                self._feel_until.clear()
+                self._script_id += 1
             scene, motion = self._cartoon_now(now)
             snap = {
                 "board": {"title": self._board["title"],
@@ -1739,6 +2191,7 @@ class WebHead:
                 "gaze": self.gaze,
                 "mood": mood,
                 "anim": anim,
+                "anim_left": round(anim_left, 2),
                 "speaking": bool(speaking),
                 "viseme": viseme,
                 "tool_wait": bool(tool_wait),
@@ -1753,17 +2206,27 @@ class WebHead:
                 "cast": list(self._cast),
                 "cast_place": dict(self._cast_place),
                 "leash": bool(self._leash),
+                "adam": bool(self._adam),
                 "script": [dict(step) for step in self._script],
                 "script_id": self._script_id,
+                "script_hold": bool(self._script_hold),
                 "feel": dict(self._feel),
                 "items": self._public_items(),
+                "custom_props": {k: dict(v)
+                                 for k, v in self._custom_props.items()},
+                "custom_chars": {k: dict(v)
+                                 for k, v in self._custom_chars.items()},
                 "tables": dict(self._tables),
+                "kitchen": self._public_kitchen(now),
             }
         return snap
 
     def publish(self, force=False):
         now = time.time()
-        if not force and now - self._last_sent_at < 0.1:
+        # While the lips move, send the mouth shape about 25 times a second
+        # so the page shows every speech step; idle updates stay slow.
+        min_gap = 0.03 if self._lip_active else 0.1
+        if not force and now - self._last_sent_at < min_gap:
             return
         snap = self.snapshot()
         if not force and snap == self._last_sent:
@@ -1815,8 +2278,25 @@ SETTINGS_GROUPS = [
     {
         "title": "Vision and images",
         "keys": ["image_max_size", "image_jpeg_quality",
-                 "save_images_in_history", "attach_max_bytes"],
-        "help": "Image attachments use the same vision path as the Tk app.",
+                 "save_images_in_history", "send_images_to_model",
+                 "attach_max_bytes",
+                 "camera_context_enabled", "camera_context_interval_s",
+                 "camera_context_history", "camera_context_max_chars",
+                 "camera_react_enabled", "camera_watch_items",
+                 "camera_react_cooldown_s", "camera_react_repeat_s"],
+        "help": "Image attachments use the same vision path as the Tk app. "
+                "Untick send_images_to_model to send text only while a "
+                "provider's image screening is down; stored pictures stay "
+                "in the chat for local image tools. Background camera view: "
+                "while image generation is idle, the small local vision "
+                "model evaluates the camera every camera_context_interval_s "
+                "seconds and its newest view is added to Adam's prompt. "
+                "People are always watched: when the camera shows a person, "
+                "Adam checks who is around and finds out who it is. Watch "
+                "list: when the camera description also shows one of these "
+                "items (for example fire or a parcel), Adam reacts to it. "
+                "Put one item per line; commas separate alternative words "
+                "for the same item.",
     },
     {
         "title": "Context and memory",
@@ -1871,7 +2351,7 @@ SETTINGS_SELECTS = {
     "auto_recall_mode": ["hybrid", "tag"],
 }
 
-LIST_KEYS = {"dev_allowed_paths"}
+LIST_KEYS = {"dev_allowed_paths", "camera_watch_items"}
 
 try:
     import remote_stt
@@ -1886,6 +2366,27 @@ except Exception:            # module absent in an older layout
 _STT_LOCK = threading.Lock()
 _STT_MODEL = None
 _STT_MODEL_KEY = None
+
+
+def _container_start(data):
+    """Offset where a recorded WebM/Ogg/MP4 container really starts.
+
+    Returns 0 when the clip already starts with a known magic (or when no
+    magic is found), so the caller only retries on a real offset.
+    """
+    if not data:
+        return 0
+    best = 0
+    for magic in (b"\x1a\x45\xdf\xa3", b"OggS"):
+        at = data.find(magic)
+        if at > 0 and (best == 0 or at < best):
+            best = at
+    at = data.find(b"ftyp")
+    if at > 4:
+        candidate = at - 4
+        if best == 0 or candidate < best:
+            best = candidate
+    return best
 
 
 def _shared_whisper_model(cfg):
@@ -1943,10 +2444,27 @@ def transcribe_audio_bytes(data, cfg, voice_manager=None, timeout=45):
         with open(src, "wb") as fh:
             fh.write(data)
         wav = os.path.join(tmpdir, "record.wav")
-        proc = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-             "-i", src, "-ac", "1", "-ar", "16000", "-f", "wav", wav],
-            capture_output=True, text=True, timeout=timeout)
+
+        def _decode(path):
+            return subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                 "-i", path, "-ac", "1", "-ar", "16000", "-f", "wav", wav],
+                capture_output=True, text=True, timeout=timeout)
+
+        proc = _decode(src)
+        if proc.returncode != 0 or not os.path.exists(wav):
+            # A browser recorder can send a few stray bytes before the
+            # container starts. Find the WebM/Ogg/MP4 stream itself and try
+            # again before giving up on the clip.
+            start = _container_start(data)
+            if start > 0:
+                alt = os.path.join(tmpdir, "record2.bin")
+                with open(alt, "wb") as fh:
+                    fh.write(data[start:])
+                try:
+                    proc = _decode(alt)
+                except subprocess.TimeoutExpired:
+                    raise
         if proc.returncode != 0 or not os.path.exists(wav):
             detail = (proc.stderr or "").strip().splitlines()
             return {"ok": False,
@@ -2064,7 +2582,11 @@ class WebBridge:
         self._default_chat = "main"
         self._turn_chat = None        # chat owned by the turn running now
         self._turn_user = ""          # signed-in account that asked for it
-        self._last_chat = ""          # chat that most recently spoke
+        self._turn_public = False     # a visitor on the public sepian6.com site
+        self._pending_turn_public = False
+        self._turn_owner = False      # the owner on ds.sepian6.com
+        self._pending_turn_owner = False
+        self._last_chat = self._load_last_chat()  # chat most recently active
         self._cartoon_silent = False  # a performed script is the answer
         self._status_text = "Ready"
         self._pending_approvals = {}
@@ -2090,6 +2612,108 @@ class WebBridge:
         """
         return self._turn_chat or None
 
+    def _claim_background_chat(self):
+        """Route an unprompted reaction to the chat the user is watching.
+
+        A camera reaction is spoken at the same moment it is written. It
+        must land in the active conversation, or the user hears Adam but
+        sees no dialogue in the browser chat.
+        """
+        key = self._normalize_chat(
+            self._last_chat or self._default_chat)
+        self._turn_chat = key
+        self._turn_user = ""
+
+    def _remember_guest_name(self, chat, text):
+        """Store the name a public visitor gave, for this chat only."""
+        name = find_guest_name(text)
+        if not name:
+            return
+        try:
+            _key, state = self._chat_state(chat)
+        except Exception:
+            return
+        with self._web_lock:
+            if state.get("guest_name") == name:
+                return
+            state["guest_name"] = name
+        print(f"[WEB] public visitor name recorded: {name}", flush=True)
+
+    def _guest_name(self):
+        """The name this public visitor gave earlier, or ""."""
+        key = self._normalize_chat(
+            self._turn_chat or self._last_chat or self._default_chat)
+        with self._web_lock:
+            state = self._chats.get(key)
+            name = str((state or {}).get("guest_name") or "").strip()
+        return name
+
+    LAST_CHAT_FILE = os.path.expanduser(
+        "~/sepian_server_mount/web_last_chat")
+
+    @staticmethod
+    def _valid_chat_id(text):
+        text = str(text or "").strip()
+        if not text or len(text) > 64:
+            return ""
+        if all(ch.isalnum() or ch in "-_" for ch in text):
+            return text
+        return ""
+
+    def _load_last_chat(self):
+        """The chat to use after a restart, before a browser asks for state.
+
+        The last active chat id is kept in a small file. On first run, use
+        the newest saved account or house conversation instead of the
+        local main chat, so camera reactions still land where the user
+        reads.
+        """
+        try:
+            with open(self.LAST_CHAT_FILE, "r", encoding="utf-8") as f:
+                key = self._valid_chat_id(f.read().strip())
+            if key and (key == "main" or web_accounts.is_saved_chat(key)):
+                return key
+        except OSError:
+            pass
+        newest, newest_mtime = "", 0.0
+        base = os.path.expanduser("~/sepian_server_mount")
+        for folder, prefix in (("accounts", "u-"),
+                               ("house_chats", "h-")):
+            root = os.path.join(base, folder)
+            try:
+                names = os.listdir(root)
+            except OSError:
+                continue
+            for name in names:
+                path = os.path.join(root, name, "chat.json")
+                try:
+                    stamp = os.path.getmtime(path)
+                except OSError:
+                    continue
+                key = self._valid_chat_id(prefix + name)
+                if key and stamp > newest_mtime:
+                    newest, newest_mtime = key, stamp
+        return newest
+
+    def _remember_chat(self, key):
+        """Remember which conversation the user is using."""
+        key = self._normalize_chat(key)
+        if key == self._last_chat:
+            return
+        self._last_chat = key
+        if key != self._default_chat and not web_accounts.is_saved_chat(key):
+            return
+        try:
+            with self._web_lock:
+                with open(self.LAST_CHAT_FILE, "w", encoding="utf-8") as f:
+                    f.write(key + "\n")
+            try:
+                os.chmod(self.LAST_CHAT_FILE, 0o600)
+            except OSError:
+                pass
+        except OSError:
+            pass
+
     def _chat_state(self, chat_id=None):
         """The session dict for one chat, created on first use."""
         # With no turn asking, the conversation is the room's own (voice,
@@ -2107,17 +2731,18 @@ class WebBridge:
         return key, state
 
     def _new_chat_state(self, key):
-        """A fresh conversation, or the one an account saved earlier.
+        """A fresh conversation, or the one saved earlier for this chat.
 
         An anonymous connection's chat lives in memory by design; an
-        account's chat is on disk (`sepian_web_accounts`) so it is the same
-        conversation on the next device, and after a restart.
+        account's chat and a house's shared chat are on disk
+        (`sepian_web_accounts`) so they survive reloads, other devices and
+        a restart.
         """
         state = {"transcript": [], "next_id": 0,
                  "stream_item": None, "stream_tag": None,
-                 "messages": [], "logged_index": 0,
+                 "messages": [], "logged_index": 0, "guest_name": "",
                  "seen": time.time()}
-        saved = web_accounts.load_chat(key) if key.startswith("u-") else None
+        saved = web_accounts.load_chat(key) if web_accounts.is_saved_chat(key) else None
         if saved:
             transcript = [item for item in saved.get("transcript") or []
                           if isinstance(item, dict)]
@@ -2175,9 +2800,10 @@ class WebBridge:
         self._last_logged_index = state.get("logged_index", 0)
         super()._save_chat_history()
         state["logged_index"] = getattr(self, "_last_logged_index", 0)
-        if key.startswith("u-"):
-            # An account's conversation is its own file; the guard above
-            # keeps it out of chat_history.json, which stays Eva2's.
+        if web_accounts.is_saved_chat(key):
+            # An account's or house's conversation is its own file; the
+            # guard above keeps it out of chat_history.json, which stays
+            # the local Home chat's.
             with self._web_lock:
                 web_accounts.save_chat(key, list(state["messages"]),
                                        list(state["transcript"]))
@@ -2185,11 +2811,10 @@ class WebBridge:
     def _write_chat_history_file(self, messages):
         """Only the local/main chat owns chat_history.json.
 
-        A remote connection's chat lives in memory by design. It still
-        appends to docs/chat_log (that happens before this call, for every
-        chat), but it must never overwrite the conversation Eva2 keeps in
-        chat_history.json -- otherwise a phone turn would wipe the saved
-        local history.
+        An account's or house's chat is saved in its own file instead. It
+        still appends to docs/chat_log (that happens before this call, for
+        every chat), but it must never overwrite the conversation Eva2
+        keeps in chat_history.json.
         """
         key, _state = self._chat_state()
         if key != self._default_chat:
@@ -2211,6 +2836,10 @@ class WebBridge:
         if not getattr(self, "_turn_active", False):
             self._turn_chat = None
             self._turn_user = ""
+            self._turn_public = False
+            self._pending_turn_public = False
+            self._turn_owner = False
+            self._pending_turn_owner = False
 
     def mark_cartoon_performance(self):
         """A script is the whole answer: drop its separate explanation.
@@ -2282,6 +2911,23 @@ class WebBridge:
             bool(self.cfg.get("game_mode_enabled", False)))
 
         self.head = WebHead(self.cfg, self.publish)
+        self.head.STAGE_FILE = os.path.expanduser(
+            "~/sepian_server_mount/web_cartoon_stage.json")
+        # Plugins bind before the head exists, so their made prop and
+        # character pictures are registered again now that there is a
+        # stage to draw them on. Do this before loading held props, so a
+        # made character can be restored as a prop holder.
+        try:
+            plugin = self.plugin_manager.get_plugin("CartoonPlugin")
+        except Exception:
+            plugin = None
+        register = getattr(plugin, "_register_assets_on_head", None)
+        if callable(register):
+            try:
+                register(self.head)
+            except Exception as exc:
+                print(f"[WEB] custom props unavailable: {exc}", flush=True)
+        self.head.load_stage_items()
         try:
             self.face_assets = FaceAssets(BASE_DIR, self.cfg)
         except Exception as e:
@@ -2365,6 +3011,7 @@ class WebBridge:
             "require_identity": bool(self.cfg.get("boundary_require_identity", True)),
             "model": self.cfg.get("model", ""),
             "server_url": self.cfg.get("server_url", ""),
+            "uncensored": uncensored_model_on(self.cfg),
         }
 
     # ---- transcript -------------------------------------------------------
@@ -2501,6 +3148,18 @@ class WebBridge:
         self._internal_flush_id = None
         if buffered and not self._shutting_down:
             self._stream(buffered, "internal", "Internal")
+
+    def _finish_internal_line(self):
+        """Close an Internal line, so the next supervisor clue is a new line.
+
+        A decided clue is a complete line, not part of the next one. Without
+        closing, two decisions in a row joined into one chat item.
+        """
+        key, state = self._chat_state(
+            self._target_chat() or self._default_chat)
+        with self._web_lock:
+            if state.get("stream_tag") == "internal":
+                self._close_stream_locked(state)
 
     def _display_terminal(self, line):
         if self._shutting_down:
@@ -2696,10 +3355,12 @@ class WebBridge:
         """
         who = str(who or "").strip().lower()
         text = " ".join(str(text or "").split())[:160]
-        if who not in self.CAST_VOICES or not text:
+        head = getattr(self, "head", None)
+        custom_char = who in getattr(head, "_custom_chars", {})
+        if (who not in self.CAST_VOICES and not custom_char) or not text:
             return {"ok": False,
-                    "error": ("say needs who (adam, sorceress, pet or "
-                              "chef) and a short line")}
+                    "error": ("say needs who (adam, sorceress, pet, chef "
+                              "or a made character) and a short line")}
         cache = getattr(self, "_cast_voice_cache", None)
         if cache is None:
             cache = self._cast_voice_cache = {}
@@ -2723,7 +3384,8 @@ class WebBridge:
                     clip = self._espeak_voice_clip(text, who)
                     voice_kind = "espeak"
             else:
-                clip = self._espeak_voice_clip(text, who)
+                tuned = who if who in self.VOICE_SETTINGS else "chef"
+                clip = self._espeak_voice_clip(text, tuned)
                 voice_kind = "espeak"
             if not clip:
                 return {"ok": False, "who": who,
@@ -2756,6 +3418,17 @@ class WebBridge:
                 key = self._store_tts_clip(data, mime)
                 event["url"] = f"/api/tts?k={key}"
                 event["mime"] = mime
+                # Send the mouth track with the clip so the page can run
+                # the lips against the audio it is actually playing, on
+                # its own clock, not the host playback clock which starts
+                # after a second synthesis.
+                try:
+                    track = self.tts.viseme_track(
+                        full, float(_seconds or 0.0))
+                    if track:
+                        event["visemes"] = [[v, int(ms)] for v, ms in track]
+                except Exception as e:
+                    print(f"[WEB] web lip track failed: {e}", flush=True)
                 print(f"[WEB] tts clip: {len(data)} bytes as {mime}"
                       f" -> {event['url']}", flush=True)
             self.publish(event)
@@ -2829,9 +3502,26 @@ class WebBridge:
             body = "Play this song in HoMo Tunes:\n" + (label or "(unknown track)")
             if track.get("preview"):
                 body += "\n\nThis is a 30-second iTunes preview."
+        elif kind == "homo_tunes_playlist":
+            playlist = p.get("playlist") if isinstance(p.get("playlist"), dict) else {}
+            tracks = playlist.get("tracks") if isinstance(playlist.get("tracks"), list) else []
+            lines = [
+                "Make this playlist in HoMo Tunes: "
+                + str(playlist.get("name") or "(no name)"), "",
+            ]
+            for index, item in enumerate(tracks, start=1):
+                if not isinstance(item, dict):
+                    continue
+                label = " — ".join(str(part) for part in (
+                    item.get("title"), item.get("artist")) if part)
+                lines.append(
+                    f"{index}. {label or '(unknown track)'}"
+                    + (" (30-second iTunes preview)" if item.get("preview") else ""))
+            body = "\n".join(lines)
         dto.update({
             "kind": kind or "dev", "path": p.get("path", ""),
             "track": p.get("track") if isinstance(p.get("track"), dict) else {},
+            "playlist": p.get("playlist") if isinstance(p.get("playlist"), dict) else {},
             "edit_id": p.get("edit_id", ""),
             "rationale": p.get("rationale", ""),
             "cmd": p.get("cmd", ""), "cwd": p.get("cwd", ""),
@@ -3010,7 +3700,8 @@ class WebBridge:
         self._refresh_pending_badge()
 
     # ---- chat input -------------------------------------------------------
-    def submit_text(self, text, origin=NO_ORIGIN, chat="", user=""):
+    def submit_text(self, text, origin=NO_ORIGIN, chat="", user="",
+                    public=False, owner=False):
         """Feed the browser's text through the real `_send` path.
 
         `origin` is the unlock session of the browser that sent it ("" for
@@ -3024,8 +3715,26 @@ class WebBridge:
         if getattr(self, "_shutting_down", False):
             return
         key = self._normalize_chat(chat)
+        if public:
+            self._remember_guest_name(key, text)
         turn = self.turn_state()
         if turn["active"]:
+            # A silent subconscious reflection must not block a real visitor.
+            # Stop it and send the visitor's message as soon as it unwinds.
+            if getattr(self, "_subconscious_turn", False):
+                try:
+                    attempt = int(getattr(self, "_web_prompt_retry", 0))
+                except (TypeError, ValueError):
+                    attempt = 0
+                if attempt < 30:
+                    self._web_prompt_retry = attempt + 1
+                    try:
+                        self.cancel_event.set()
+                    except Exception:
+                        pass
+                    self.root.after(300, self.submit_text, text, origin,
+                                    chat, user, public, owner)
+                    return
             # `_send` would silently drop this. Say why, and how to recover
             # -- in the chat that asked, not in the one that is running.
             age = int(turn.get("age_seconds") or 0)
@@ -3035,9 +3744,12 @@ class WebBridge:
                 f"Menu -> Reset stuck turn.", "system", chat=key)
             self.publish({"type": "turn", "turn": turn})
             return
+        self._web_prompt_retry = 0
         self._turn_chat = key
         self._turn_user = str(user or "").strip()
-        self._last_chat = key
+        self._pending_turn_public = bool(public)
+        self._pending_turn_owner = bool(owner)
+        self._remember_chat(key)
         self._web_turn_started = time.time()
         self.input_entry.set(text or "")
         if origin is not NO_ORIGIN:
@@ -3056,7 +3768,18 @@ class WebBridge:
 
         A typed web turn has no voiceprint, so the physical speaker is
         unknown; the account is what Sepian can honestly know about it.
+        A visitor on the public sepian6.com site is never assumed to be
+        David or the owner of this computer.
         """
+        if getattr(self, "_turn_public", False):
+            return ("public", self._guest_name())
+        if getattr(self, "_turn_owner", False):
+            name = ""
+            try:
+                name = str(self.boundary.default_user() or "").strip()
+            except Exception:
+                name = ""
+            return ("owner", name or "the owner")
         account = str(getattr(self, "_turn_user", "") or "").strip()
         if account:
             return ("account", account)
@@ -3102,6 +3825,10 @@ class WebBridge:
             pass
         self._turn_chat = None
         self._turn_user = ""
+        self._turn_public = False
+        self._pending_turn_public = False
+        self._turn_owner = False
+        self._pending_turn_owner = False
         self._turn_active = False
         self._web_turn_started = 0
         self._empty_replies = 0
@@ -3139,7 +3866,8 @@ class WebBridge:
             self._close_stream_locked(state)
             state["messages"] = []
             state["logged_index"] = 0
-        if key.startswith("u-"):
+            state["guest_name"] = ""
+        if web_accounts.is_saved_chat(key):
             web_accounts.save_chat(key, [], [])
         if key == self._normalize_chat(self._turn_chat or self._last_chat):
             self._save_chat_history()
@@ -3153,6 +3881,16 @@ class WebBridge:
 
     def _clear_chat(self):
         self.clear_chat()
+
+    def forget_chat(self, chat=""):
+        """Drop a conversation from memory and disk when its house is deleted."""
+        key = self._normalize_chat(chat)
+        with self._web_lock:
+            state = self._chats.pop(key, None)
+            if state is not None:
+                self._close_stream_locked(state)
+        if key.startswith("h-"):
+            web_accounts.delete_chat(key)
 
     # ---- attachments ------------------------------------------------------
     def _attach_from_file(self):
@@ -3175,7 +3913,7 @@ class WebBridge:
             items.append({"name": f.get("name", "file"),
                           "size": f.get("size", 0),
                           "truncated": bool(f.get("truncated")),
-                          "kind": "file"})
+                          "kind": f.get("kind", "file")})
         self.publish({"type": "attachments", "attachments": items})
 
     def _set_pending_image(self, img):
@@ -3206,7 +3944,9 @@ class WebBridge:
             path = os.path.join(tmpdir, base)
             with open(path, "wb") as f:
                 f.write(data)
-            self._attach_one(path)
+            result = self._attach_one(path)
+            if isinstance(result, dict):
+                return result
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -3448,6 +4188,10 @@ class WebBridge:
         try:
             self.server_url = self.cfg.get("server_url", self.server_url)
             self.model_name = self.cfg.get("model", self.model_name)
+            try:
+                self._rebuild_system_prompt()
+            except Exception:
+                pass
             self.server_type = self.cfg.get("server_type", self.server_type)
             self.wake_word = self.cfg.get("wake_word", self.wake_word)
         except Exception:
@@ -3515,7 +4259,8 @@ class WebBridge:
         return {"ok": True}
 
     # ---- voice input from the browser ------------------------------------
-    def transcribe_voice(self, data, direct=True, origin=NO_ORIGIN):
+    def transcribe_voice(self, data, direct=True, origin=NO_ORIGIN,
+                         public=False, owner=False, chat="", wake=False):
         """A clip recorded in the page becomes a spoken turn.
 
         It goes through `_on_command`, the same entry point the wake-word
@@ -3523,28 +4268,80 @@ class WebBridge:
         and the reply path are identical to real speech. ``direct=False``
         is the continuous phone-conversation mode: the Conversation
         Supervisor decides whether the utterance was addressed to Adam.
+        ``wake=True`` is phone wake mode: the clip is ignored unless it
+        contains the wake word; when it does, the rest is a direct command.
         """
         if getattr(self, "_shutting_down", False):
             return {"ok": False, "error": "shutting down"}
-        if self._turn_active:
-            return {"ok": False,
-                    "error": "a reply is still running — wait for it to finish"}
-        label = "push-to-talk" if direct else "conversation"
+        # One clip at a time. Two uploads that arrive together used to both
+        # pass the _turn_active check, and the second one was then lost as
+        # "Query already in progress". The first clip claims the slot; a
+        # later clip gets the busy answer and the page retries it.
+        gate = getattr(self, "_voice_gate", None)
+        if gate is None:
+            gate = threading.Lock()
+            self._voice_gate = gate
+        with gate:
+            busy = bool(self._turn_active) or bool(
+                getattr(self, "_web_voice_busy", False))
+            if busy:
+                return {"ok": False,
+                        "error": "a reply is still running — wait for it to finish"}
+            self._web_voice_busy = True
+        label = "wake" if wake else ("push-to-talk" if direct else "conversation")
+        started = time.time()
         print(f"[WEB] voice clip ({label}): {len(data)} bytes", flush=True)
-        result = transcribe_audio_bytes(
-            data, self.cfg, getattr(self, "voice", None))
+        try:
+            result = transcribe_audio_bytes(
+                data, self.cfg, getattr(self, "voice", None))
+        except BaseException:
+            self._web_voice_busy = False
+            raise
         result["direct"] = bool(direct)
+        elapsed = time.time() - started
         if result.get("ok"):
-            print(f"[WEB] voice ({label}): {result['text'][:90]!r}",
-                  flush=True)
+            spoken = result.get("text") or ""
+            if wake:
+                wake_word = str(
+                    self.cfg.get("wake_word", "adam") or "adam").strip()
+                if not contains_wake_word(spoken, self.cfg):
+                    result["wake"] = False
+                    self._web_voice_busy = False
+                    print(f"[WEB] wake ({label}, {elapsed:.2f}s): no "
+                          f"'{wake_word}' in {spoken[:90]!r}", flush=True)
+                    return result
+                result["wake"] = True
+                command = _strip_wake_word_prefix(spoken, wake_word)
+                if command:
+                    spoken = command
+                print(f"[WEB] wake word heard ({label}, {elapsed:.2f}s): "
+                      f"{spoken[:90]!r}", flush=True)
+            else:
+                print(f"[WEB] voice ({label}, {elapsed:.2f}s): "
+                      f"{spoken[:90]!r}", flush=True)
             # Pass an empty dict on no match, not None: None means "use the
             # hardware result" to _on_command, which would be stale here.
-            self._after(0, lambda: self._on_command(
-                result["text"], result.get("speaker") or {}, direct,
-                origin=origin))
+            if public:
+                self._remember_guest_name(
+                    chat or self._last_chat or self._default_chat,
+                    spoken)
+            self._pending_turn_public = bool(public)
+            self._pending_turn_owner = bool(owner)
+
+            def dispatch():
+                try:
+                    self._on_command(
+                        spoken, result.get("speaker") or {},
+                        True if wake else direct,
+                        origin=origin, chat=chat)
+                finally:
+                    self._web_voice_busy = False
+
+            self._after(0, dispatch)
         else:
-            print(f"[WEB] voice failed ({label}): {result.get('error')}",
-                  flush=True)
+            self._web_voice_busy = False
+            print(f"[WEB] voice failed ({label}, {elapsed:.2f}s): "
+                  f"{result.get('error')}", flush=True)
         return result
 
     def _show_settings(self):
@@ -3765,6 +4562,10 @@ class WebBridge:
     # ---- state for the browser -------------------------------------------
     def snapshot(self, chat_id=None):
         _key, state = self._chat_state(chat_id)
+        if chat_id is not None:
+            # A connection asking for its state makes that chat the one
+            # the user is watching, so background speech lands there.
+            self._remember_chat(_key)
         with self._web_lock:
             transcript = list(state["transcript"])
         return {
@@ -3778,6 +4579,17 @@ class WebBridge:
             "approvals": [self._approval_dto(e)
                           for e in self._pending_approvals.values()],
         }
+
+
+def _strip_wake_word_prefix(text, wake_word):
+    """Remove a leading wake word and punctuation from a transcript."""
+    raw = str(text or "").strip()
+    wake = str(wake_word or "").strip()
+    if not wake:
+        return raw
+    pattern = (r"^(?:hey\s+|ok(?:ay)?\s+|hi\s+)?"
+               + re.escape(wake) + r"\b[\s,.:;!?\-]*")
+    return re.sub(pattern, "", raw, flags=re.IGNORECASE).strip()
 
 
 class SepianWebApp(WebBridge, AppApproval, AppVoice, AppLLM, AppConsole,

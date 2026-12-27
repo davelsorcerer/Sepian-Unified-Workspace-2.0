@@ -7,6 +7,11 @@ extension, so only Adam is on the screen, and it stays above other windows.
 It is a quarter of the screen high by default. There is no title bar to grab,
 so a press and drag on the body moves him; the drag stops at the screen edge.
 
+The body follows to every screen (workspace): the window asks the window
+manager to keep it on all desktops, so switching to another desktop does
+not leave Adam behind. A quick double tap on the body takes him off view;
+he stays hidden until someone turns desktop mode on again.
+
 The mouth, the mood and the blink come from the same VisualHead the app
 draws, so the desktop body and the head in the app always agree: the same
 viseme at the same moment, the same mood, the same blink.
@@ -40,7 +45,7 @@ MOOD_ALIASES = {
 MOUTH_SHAPES = {
     "AEI": "open", "O": "round", "U": "funnel", "E": "wide",
     "F": "fv", "K": "kg", "L": "l", "M": "closed",
-    "S": "kg", "SH": "funnel", "TH": "open", "R": "round",
+    "S": "wide", "SH": "funnel", "TH": "l", "R": "round",
 }
 SHAPE_BOUNDING = 0
 SHAPE_INPUT = 2
@@ -62,6 +67,13 @@ def _x11():
                                           ctypes.c_uint]
     x11.XFreePixmap.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XInternAtom.restype = ctypes.c_ulong
+    x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+    x11.XChangeProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                    ctypes.c_ulong, ctypes.c_ulong,
+                                    ctypes.c_int, ctypes.c_int,
+                                    ctypes.POINTER(ctypes.c_ulong),
+                                    ctypes.c_int]
     x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
     x11.XQueryTree.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                ctypes.POINTER(ctypes.c_ulong),
@@ -78,7 +90,10 @@ def _x11():
 class DesktopAvatar:
     """The body-only window. One instance per app."""
 
-    def __init__(self, master, cfg=None, head=None):
+    DOUBLE_TAP_S = 0.45      # two taps closer in time than this hide Adam
+    TAP_SLOP = 24            # and closer in space than this many pixels
+
+    def __init__(self, master, cfg=None, head=None, on_close=None):
         if not PIL_AVAILABLE:
             raise RuntimeError("PIL is not available")
         self.cfg = cfg or {}
@@ -92,8 +107,12 @@ class DesktopAvatar:
         self._photo = None
         self._shaped = False
         self._shape_warned = False
+        self._sticky_set = False
         self._closed = False
         self._drag = None
+        self._last_tap = 0.0
+        self._tapped = None
+        self.on_close = on_close
         self.art_dir = self._art_dir()
         self.width, self.height = self._size(master)
         self.bg = str(self.cfg.get("desktop_bg") or "#101014")
@@ -118,6 +137,7 @@ class DesktopAvatar:
         self.canvas.bind("<ButtonRelease-1>", self._drag_end)
         self._place(master)
         self.win.update_idletasks()
+        self._follow_everywhere()
         self._item = self.canvas.create_image(0, 0, anchor="nw")
         self._tick()
 
@@ -168,7 +188,21 @@ class DesktopAvatar:
 
     # ---- moving the body --------------------------------------------- #
     def _drag_start(self, event):
-        """Remember where the pointer sits inside the body."""
+        """Remember where the pointer sits; a quick second tap hides Adam."""
+        now = time.time()
+        last = getattr(self, "_last_tap", 0.0)
+        tapped = getattr(self, "_tapped", None)
+        if (tapped is not None and 0 <= now - last <= self.DOUBLE_TAP_S
+                and abs(event.x_root - tapped[0]) <= self.TAP_SLOP
+                and abs(event.y_root - tapped[1]) <= self.TAP_SLOP):
+            self._last_tap = 0.0
+            self._tapped = None
+            self._drag = None
+            print("[DESKTOP] double tap: Adam is off view", flush=True)
+            self.close()
+            return
+        self._last_tap = now
+        self._tapped = (event.x_root, event.y_root)
         self._drag = (event.x_root - self.win.winfo_x(),
                       event.y_root - self.win.winfo_y())
         try:
@@ -180,6 +214,9 @@ class DesktopAvatar:
         """Follow the pointer, but keep part of Adam on the screen."""
         if self._drag is None:
             return
+        # A real drag is not a tap: cancel the half-finished double tap.
+        self._last_tap = 0.0
+        self._tapped = None
         inside_x, inside_y = self._drag
         x, y = self._clamp(event.x_root - inside_x, event.y_root - inside_y)
         try:
@@ -247,10 +284,7 @@ class DesktopAvatar:
                         mouth = ""
                 if not mouth:
                     mouth = f"mouth-{shape}.png"
-        elif not mood and not blink:
-            # The resting closed mouth is a whole head too. It must not go
-            # over the blink, or the closed eyes are painted open again.
-            mouth = "mouth-closed.png"
+        # At rest the photo smile shows with no mouth layer on top.
         if mouth:
             layer = self._layer(mouth)
             if layer is not None:
@@ -382,13 +416,69 @@ class DesktopAvatar:
         finally:
             x11.XCloseDisplay(display)
 
+    # ---- follow to every screen -------------------------------------- #
+    def _follow_everywhere(self):
+        """Keep Adam on every workspace (virtual desktop / screen).
+
+        Override-redirect windows are shown on all workspaces by some
+        window managers (GNOME) and pinned to one by others, so the EWMH
+        hints are set too: _NET_WM_DESKTOP 0xFFFFFFFF means all desktops,
+        and the sticky state asks the manager to treat him as a panel-like
+        window. Best effort: a window manager that ignores the hints still
+        gets the body, just on one workspace.
+        """
+        if getattr(self, "_sticky_set", False):
+            return
+        x11, _ = _x11()
+        if x11 is None:
+            return
+        display = x11.XOpenDisplay(None)
+        if not display:
+            return
+        try:
+            window = int(self.win.winfo_id())
+            targets = [window]
+            parent = self._parent_window(x11, display, window)
+            if parent and parent not in targets:
+                targets.append(parent)
+            desktop = x11.XInternAtom(display, b"_NET_WM_DESKTOP", 0)
+            state = x11.XInternAtom(display, b"_NET_WM_STATE", 0)
+            cardinal = x11.XInternAtom(display, b"CARDINAL", 0)
+            atom = x11.XInternAtom(display, b"ATOM", 0)
+            states = (ctypes.c_ulong * 4)(
+                x11.XInternAtom(display, b"_NET_WM_STATE_STICKY", 0),
+                x11.XInternAtom(display, b"_NET_WM_STATE_ABOVE", 0),
+                x11.XInternAtom(display, b"_NET_WM_STATE_SKIP_TASKBAR", 0),
+                x11.XInternAtom(display, b"_NET_WM_STATE_SKIP_PAGER", 0))
+            all_desktops = (ctypes.c_ulong * 1)(0xFFFFFFFF)
+            for target in targets:
+                x11.XChangeProperty(display, target, desktop, cardinal,
+                                    32, 0, all_desktops, 1)
+                x11.XChangeProperty(display, target, state, atom,
+                                    32, 0, states, 4)
+            x11.XFlush(display)
+            self._sticky_set = True
+        except Exception:
+            pass
+        finally:
+            x11.XCloseDisplay(display)
+
     # ---- teardown ---------------------------------------------------- #
     def close(self):
+        """Take Adam off view (double tap, the menu, or a lost server)."""
+        if getattr(self, "_closed", False):
+            return
         self._closed = True
         try:
             self.win.destroy()
         except tk.TclError:
             pass
+        callback = getattr(self, "on_close", None)
+        if callable(callback):
+            try:
+                callback()
+            except Exception:
+                pass
 
 
 class WebHead:

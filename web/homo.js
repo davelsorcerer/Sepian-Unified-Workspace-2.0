@@ -944,6 +944,24 @@ function navigate(raw, options = {}) {
     /* The browser engine renders the page: sign-in, video, scripts and every
        other address work, and the window's own Back returns to this page. */
     addHistory(target, hostFor(target));
+    /* On sepian6.com HoMo Browser runs in a full-screen frame inside the
+       Sepian page. Most sites refuse to load inside a frame, so move the
+       whole window to the address instead of only this frame. In HoMo Phone
+       that also hands the address to the phone's own browser. */
+    if (window.top !== window.self) {
+      try {
+        window.top.location.assign(target);
+        return true;
+      } catch (error) {
+        /* The parent page is another origin; try a new window. */
+      }
+      try {
+        window.open(target, "_blank", "noopener");
+        return true;
+      } catch (error) {
+        /* Fall through to this frame. */
+      }
+    }
     window.location.assign(target);
     return true;
   }

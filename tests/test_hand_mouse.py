@@ -156,6 +156,21 @@ def main() -> int:
               known == "David" and stranger is None,
               f"known={known} stranger={stranger}")
 
+        # ---------------------------------------------------- scope cursor
+        scope = hand_mouse.ScopeCursor(DISPLAY)
+        scope.update(True)
+        check("a seen hand puts the bullseye scope on the windows",
+              scope.shown and window.id in scope.marked
+              and bool(scope.cursor.id),
+              f"marked {len(scope.marked)} window(s)")
+        check("the scope cursor is a square bitmap",
+              scope.cursor.id > 0, f"cursor id {scope.cursor.id}")
+        scope.update(False, now=time.time() + 5)
+        check("the normal cursor comes back when the hand leaves",
+              not scope.shown and not scope.marked,
+              f"shown={scope.shown} marked={len(scope.marked)}")
+        scope.close()
+
         window.destroy()
     finally:
         try:

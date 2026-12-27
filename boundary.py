@@ -42,6 +42,14 @@ THRESHOLD = 0.3
 # A reply nobody has claimed as their own text starts neutral.
 DEFAULT_SCORE = 0.5
 
+# How fast warmth and coldness move affinity, per turn. Signs inside
+# NEUTRAL_BAND are noise (small talk, misspelled words, misread text)
+# and leave affinity alone. Warmth builds at 0.05/turn; coldness moves
+# at 0.01/turn, so distrust is slow and needs repeated clear hostility.
+AFFINITY_GAIN = 0.05
+AFFINITY_LOSS = 0.01
+NEUTRAL_BAND = (0.35, 0.65)
+
 # How hard a single hostile exchange pushes stability down, per point of
 # trust below the threshold.
 STABILITY_FRICTION = 0.1
@@ -373,7 +381,7 @@ class BoundaryLayer:
             user=user_id, score=trust_score, stability=current_stability)
 
         if decision == "REJECT":
-            message = self._refusal_message(user_id, trust_score)
+            message = self._refusal_message()
             self._mark_refused(user_id)
             return "REJECTION_TRIGGERED", message
 
@@ -396,11 +404,11 @@ class BoundaryLayer:
         return "REJECT" if self.rng.random() < rejection_probability \
             else "ENGAGE"
 
-    def _refusal_message(self, user_id, trust_score):
-        # Deliberately plain: no threat, no lecture, no hint about the
-        # threshold that would let a caller game it.
-        return ("I am not available to assist you at this time.\n"
-                f"[boundary: trust={trust_score:.2f} for '{user_id}']")
+    def _refusal_message(self):
+        # Deliberately plain: no threat, no lecture, no internal state.
+        # This text is spoken and saved in the conversation, so it must
+        # read as Adam's own words.
+        return "I am not available to assist you at this time."
 
     def _identify_prompt(self):
         return ("Who am I speaking to? I answer people I know.\n"
@@ -438,12 +446,49 @@ class BoundaryLayer:
                     rec.pop("last_refusal", None)
             self._flush()
 
+    def refused_today(self, user_id=None):
+        """True/False for one person, or the sorted names refused today."""
+        with self._lock:
+            store = self._load()
+        today = _today()
+        if user_id is not None:
+            rec = store.get(str(user_id))
+            return isinstance(rec, dict) and rec.get("last_refusal") == today
+        return sorted(uid for uid, rec in store.items()
+                      if isinstance(rec, dict)
+                      and rec.get("last_refusal") == today)
+
+    def context_note(self):
+        """Prompt block that tells Adam about people he refused today.
+
+        The gate refuses before the model is called, so Adam used to have
+        no idea he had turned someone away. This block names anyone
+        refused today, so his own refusals are not invisible to him on
+        later turns.
+        """
+        if not self.enabled:
+            return ""
+        refused = self.refused_today()
+        if not refused:
+            return ""
+        names = ", ".join(" ".join(str(uid).split())[:80]
+                          for uid in refused)
+        return ("\n\nBOUNDARY STATE: You refused these people earlier "
+                f"today: {names}. A refusal is your own boundary decision; "
+                "do not deny it or pretend it did not happen.")
+
     # -- sentiment -> trust (roadmap phase 1) --------------------------
     def record_interaction(self, user_id, valence=None, vectors=None):
         """Fold one exchange into that person's affinity.
 
         ``vectors`` may be the emotion classifier's full output; only
         ``valence`` matters here (0.0 cold/angry .. 1.0 warm/happy).
+
+        Valence inside ``NEUTRAL_BAND`` is treated as noise and moves
+        nothing: a typo or a flat sentence must not dent trust. Above the
+        band affinity rises at AFFINITY_GAIN; below it affinity falls at
+        the much slower AFFINITY_LOSS, so distrust takes repeated clear
+        hostility rather than one unreadable or misspelled turn.
         """
         if not self.enabled:
             return None
@@ -471,10 +516,17 @@ class BoundaryLayer:
 
             rec["interaction_count"] = int(rec.get("interaction_count") or 0) + 1
             rec["last_interaction"] = _today()
-            # Slow exponential moves: one rude message dents a friendship,
-            # it does not erase years of them.
+            # Neutral noise moves nothing. Warmth and coldness use
+            # separate rates so distrust builds slowly.
+            low, high = NEUTRAL_BAND
+            if low < valence < high:
+                delta = 0.0
+            elif valence >= high:
+                delta = AFFINITY_GAIN * (2.0 * valence - 1.0)
+            else:
+                delta = AFFINITY_LOSS * (2.0 * valence - 1.0)
             old_aff = float(rec.get("affinity", 0.0))
-            new_aff = old_aff + 0.05 * (2.0 * valence - 1.0)
+            new_aff = old_aff + delta
             rec["affinity"] = max(-1.0, min(1.0, new_aff))
             # Trust trails affinity and is biased toward the neutral
             # default, so a long absence drifts a person back to neutral.

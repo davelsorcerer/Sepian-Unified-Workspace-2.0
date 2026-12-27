@@ -12,6 +12,9 @@ from sepian_audio import _safe_enumerate_microphones
 from sepian_env import (    BASE_DIR, Image, ImageGrab, ImageTk, PIL_AVAILABLE, WHISPER_AVAILABLE,
     load_whisper_model, whisper, whisper_fp16,
 )
+from sepian_documents import (
+    DOCUMENT_EXTENSIONS, decode_text_bytes, read_document,
+)
 from sepian_head import VisualHead
 from sepian_llm import (    _scan_for_ollama, list_models, non_streaming_request,
     test_server_connection,
@@ -812,7 +815,11 @@ class AppUI:
                 "num_ctx", "temperature", "keep_alive", "stream_fallback", "suppress_thinking",
                 "request_timeout", "stream_chunk_timeout", "force_non_streaming",
                 "preload_on_start", "max_retries",
-                "image_max_size", "image_jpeg_quality", "save_images_in_history"]
+                "image_max_size", "image_jpeg_quality", "save_images_in_history",
+                "send_images_to_model", "camera_context_enabled",
+                "camera_context_interval_s", "camera_context_history",
+                "camera_context_max_chars", "camera_react_enabled",
+                "camera_react_cooldown_s", "camera_react_repeat_s"]
         for key in keys:
             ttk.Label(win, text=key).grid(row=row, column=0, padx=5, pady=2, sticky="w")
             v = tk.StringVar(value=str(self.cfg.get(key, "")))
@@ -842,7 +849,10 @@ class AppUI:
                 if key in ("energy_threshold", "sample_rate", "channels", "phrase_time_limit_cmd",
                            "wake_ack_volume",
                            "num_ctx", "request_timeout", "stream_chunk_timeout", "max_retries",
-                           "image_max_size", "image_jpeg_quality"):
+                           "image_max_size", "image_jpeg_quality",
+                           "camera_context_interval_s", "camera_context_history",
+                           "camera_context_max_chars",
+                           "camera_react_cooldown_s", "camera_react_repeat_s"):
                     try: self.cfg[key] = int(v)
                     except: pass
                 elif key in ("pause_threshold", "wake_sensitivity", "echo_buffer_seconds",
@@ -850,7 +860,9 @@ class AppUI:
                     try: self.cfg[key] = float(v)
                     except: pass
                 elif key in ("tts_debug", "echo_suppression", "barge_in_enabled", "stream_fallback", "suppress_thinking",
-                             "force_non_streaming", "preload_on_start", "save_images_in_history"):
+                             "force_non_streaming", "preload_on_start", "save_images_in_history",
+                             "send_images_to_model", "camera_context_enabled",
+                             "camera_react_enabled"):
                     self.cfg[key] = v.lower() in ("true", "1", "yes")
                 else:
                     self.cfg[key] = v
@@ -1252,7 +1264,8 @@ class AppUI:
         try:
             from desktop_avatar import DesktopAvatar
             self.desktop_avatar = DesktopAvatar(
-                self.master, self.cfg, self.head)
+                self.master, self.cfg, self.head,
+                on_close=self._on_avatar_closed)
         except Exception as exc:
             self.desktop_avatar = None
             self._desktop_var.set(False)
@@ -1266,6 +1279,19 @@ class AppUI:
         avatar, self.desktop_avatar = self.desktop_avatar, None
         if avatar is not None:
             avatar.close()
+        self._desktop_var.set(False)
+        self.cfg["desktop_mode"] = False
+        self._save_config()
+
+    def _on_avatar_closed(self):
+        """The body hid itself (a double tap, or the server went away).
+
+        Sync the menu check and the saved setting so the next start of the
+        app does not think Adam is still on the desktop.
+        """
+        if self.desktop_avatar is None:
+            return
+        self.desktop_avatar = None
         self._desktop_var.set(False)
         self.cfg["desktop_mode"] = False
         self._save_config()
@@ -1295,6 +1321,7 @@ class AppUI:
             filetypes=[
                 ("All files", "*.*"),
                 ("Images", "*.png *.jpg *.jpeg *.bmp *.gif *.webp"),
+                ("Documents", "*.pdf *.docx *.odt *.rtf *.pptx *.xlsx"),
                 ("Text / code", "*.txt *.md *.py *.js *.ts *.json *.csv "
                                 "*.log *.html *.css *.xml *.yaml *.yml *.sh"),
             ],
@@ -1314,39 +1341,45 @@ class AppUI:
                 img = Image.open(path)
                 img.load()
                 self._set_pending_image(img)
-                return
+                return {"ok": True, "kind": "image", "name": name}
             except Exception:
                 pass  # not an image — fall through
-        # 2) PDF? Extract text with poppler's pdftotext (no python deps).
-        if name.lower().endswith(".pdf"):
+        ext = os.path.splitext(name)[1].lower()
+        # 2) Documents: PDF, Word, OpenDocument, RTF, PowerPoint, Excel.
+        if ext in DOCUMENT_EXTENSIONS:
             try:
-                import subprocess as _sp
-                import tempfile as _tf
-                with _tf.NamedTemporaryFile(suffix=".txt", delete=False) as tf:
-                    out_path = tf.name
-                _sp.run(["pdftotext", "-layout", path, out_path],
-                        check=True, capture_output=True, timeout=30)
-                with open(out_path, "r", encoding="utf-8", errors="replace") as fh:
-                    text = fh.read()
-                os.unlink(out_path)
-                self._append_text_file(name, text, path)
+                text = read_document(path, name)
             except Exception as e:
-                self._say(f"Could not read PDF '{name}': {e}")
-            return
+                label = "PDF" if ext == ".pdf" else "document"
+                msg = f"Could not read {label} '{name}': {e}"
+                self._say(msg)
+                return {"ok": False, "error": msg, "name": name}
+            self._append_text_file(name, text, path, kind="document")
+            return {"ok": True, "kind": "document", "name": name}
+        if ext == ".doc":
+            msg = (f"Could not read document '{name}': old Word .doc files "
+                   "are not supported; save it as .docx or PDF.")
+            self._say(msg)
+            return {"ok": False, "error": msg, "name": name}
         # 3) Regular file: read bytes, reject binary, decode as text.
         try:
             with open(path, "rb") as fh:
                 raw = fh.read()
         except Exception as e:
-            self._say(f"Could not read '{name}': {e}")
-            return
-        if b"\x00" in raw[:8192]:
-            self._say(f"'{name}' is a binary file — only images, PDFs "
-                      f"and text can be attached.")
-            return
-        self._append_text_file(name, raw.decode("utf-8", errors="replace"), path)
+            msg = f"Could not read '{name}': {e}"
+            self._say(msg)
+            return {"ok": False, "error": msg, "name": name}
+        try:
+            text = decode_text_bytes(raw)
+        except ValueError:
+            msg = (f"'{name}' is a binary file — only images, PDFs, "
+                   f"Word/OpenDocument/RTF documents and text can be attached.")
+            self._say(msg)
+            return {"ok": False, "error": msg, "name": name}
+        self._append_text_file(name, text, path)
+        return {"ok": True, "kind": "file", "name": name}
 
-    def _append_text_file(self, name, text, path):
+    def _append_text_file(self, name, text, path, kind="file"):
         limit = int(self.cfg.get("attach_max_bytes", 30000))
         try:
             size = os.path.getsize(path)
@@ -1360,7 +1393,8 @@ class AppUI:
         self._pending_files = [f for f in self._pending_files
                                if f["name"] != name]
         self._pending_files.append({"name": name, "size": size,
-                                    "text": text, "truncated": truncated})
+                                    "kind": kind, "text": text,
+                                    "truncated": truncated})
         self._update_attach_preview()
         if truncated:
             self._say(f"'{name}' truncated to {limit} chars for the "

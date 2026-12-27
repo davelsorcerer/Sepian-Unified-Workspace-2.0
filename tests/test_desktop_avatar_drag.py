@@ -23,6 +23,7 @@ class FakeWindow:
         self.screen = screen
         self.moves = []
         self.lifted = 0
+        self.destroyed = False
 
     def winfo_x(self):
         return self.x
@@ -43,6 +44,9 @@ class FakeWindow:
 
     def lift(self):
         self.lifted += 1
+
+    def destroy(self):
+        self.destroyed = True
 
 
 def make_body(x=483, y=936, width=213, height=320):
@@ -120,12 +124,44 @@ def check_drag_at_bottom_right_corner():
     print("ok: drag starts where the pointer is")
 
 
+def check_double_tap_takes_him_off_view():
+    body = make_body()
+    told = []
+    body.on_close = lambda: told.append(True)
+    press(body, 500, 1000)
+    release(body)
+    press(body, 502, 1003)
+    release(body)
+    assert body._closed is True, "a quick second tap closes the body"
+    assert body.win.destroyed is True, "the window is taken off view"
+    assert told == [True], "the owner is told he is off view"
+    move(body, 600, 1100)
+    assert body.win.moves == [], "a hidden body does not drag"
+    print("ok: double tap takes Adam off view")
+
+
+def check_a_drag_is_not_a_tap():
+    body = make_body()
+    told = []
+    body.on_close = lambda: told.append(True)
+    press(body, 500, 1000)
+    move(body, 450, 950)
+    release(body)
+    press(body, 452, 953)
+    release(body)
+    assert not told, "a drag then one tap does not hide him"
+    assert not getattr(body, "_closed", False), "a drag then one tap keeps him on view"
+    print("ok: a drag is not a tap")
+
+
 def main():
     check_drag_follows_pointer()
     check_release_stops_the_drag()
     check_motion_without_press_does_nothing()
     check_drag_stays_on_screen()
     check_drag_at_bottom_right_corner()
+    check_double_tap_takes_him_off_view()
+    check_a_drag_is_not_a_tap()
     print("all desktop body drag checks passed")
 
 

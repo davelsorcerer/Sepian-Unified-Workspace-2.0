@@ -37,14 +37,20 @@ Pollinations token is read only from the environment variable named by
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
 import os
 import re
 import secrets
+import shutil
+import subprocess
+import tempfile
+import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -104,10 +110,126 @@ except Exception:                                    # pragma: no cover
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLUGIN_NAME = "ImageGenerationPlugin"
 DEFAULT_BASE_URL = "https://image.pollinations.ai/prompt"
+# OpenAI-compatible instruction-image editor (Nano Banana 3 by default).
+# It accepts a file upload, so a local picture needs no public URL.
+DEFAULT_HOSTED_EDIT_URL = "https://gen.pollinations.ai/v1/images/edits"
+DEFAULT_HOSTED_EDIT_MODEL = "google/gemini-nano-banana-3"
+DEFAULT_HOSTED_EDIT_KEY_FILE = "~/sepian_server_mount/pollinations_api_key"
 DEFAULT_OUTPUT_DIR = "generated_images"
 MAX_PROMPT_CHARS = 1000
+MAX_SPEECH_CHARS = 1000
+DEFAULT_SPEECH_VOICE = "en-GB-RyanNeural"
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_SOURCE_BYTES = 12 * 1024 * 1024
+
+
+def _probe_media_seconds(path: str) -> float:
+    """Read a media file's duration in seconds with ffprobe."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        raise RuntimeError("ffprobe is required to add speech")
+    result = subprocess.run(
+        [ffprobe, "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=nw=1:nk=1", path],
+        capture_output=True, text=True, timeout=30)
+    try:
+        return float(result.stdout.strip())
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError("could not read the media duration") from exc
+
+
+def _synthesize_speech(text: str, voice: str, directory: str):
+    """Reuse the talkback voice: edge-tts when online, espeak-ng fallback."""
+    try:
+        from plugins.wyze_talkback import synthesize
+    except Exception:
+        try:
+            from wyze_talkback import synthesize
+        except Exception as exc:
+            raise RuntimeError("speech synthesizer is not available") from exc
+    coro = synthesize(text, voice, Path(directory))
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    # The caller is already on an event loop: do the async TTS in a thread.
+    box: Dict[str, Any] = {}
+
+    def runner():
+        try:
+            box["value"] = asyncio.run(coro)
+        except Exception as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=runner)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _add_speech(video_data: bytes, speech_text: str,
+                voice: str = DEFAULT_SPEECH_VOICE):
+    """Mux a spoken line into an MP4 and return (bytes, engine, seconds).
+
+    Silence is padded so the clip keeps its full length when the line is
+    short. When the line is longer than the clip, the last frame is held
+    until the speech finishes instead of cutting the words off.
+    """
+    if not video_data:
+        raise RuntimeError("the video is empty")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required to add speech")
+    with tempfile.TemporaryDirectory(prefix="sepian_video_speech_") as tmp:
+        silent = os.path.join(tmp, "silent.mp4")
+        with open(silent, "wb") as handle:
+            handle.write(video_data)
+        try:
+            speech_path, engine = _synthesize_speech(
+                speech_text, voice, tmp)
+        except Exception as exc:
+            raise RuntimeError(f"speech synthesis failed: {exc}") from exc
+        speech_path = os.fspath(speech_path)
+        video_seconds = _probe_media_seconds(silent)
+        audio_seconds = _probe_media_seconds(speech_path)
+        out_path = os.path.join(tmp, "out.mp4")
+        if audio_seconds > video_seconds + 0.05:
+            extra = min(30.0, audio_seconds - video_seconds + 0.3)
+            target = video_seconds + extra
+            command = [
+                ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+                "-i", silent, "-i", speech_path,
+                "-filter_complex",
+                f"[0:v]tpad=stop_mode=clone:stop_duration={extra:.2f}[v]",
+                "-map", "[v]", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                "-pix_fmt", "yuv420p",
+                "-af", "apad", "-c:a", "aac", "-b:a", "160k",
+                "-t", f"{target:.3f}", "-movflags", "+faststart",
+                out_path,
+            ]
+        else:
+            target = video_seconds
+            command = [
+                ffmpeg, "-y", "-loglevel", "error", "-nostdin",
+                "-i", silent, "-i", speech_path,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "copy",
+                "-af", "apad", "-c:a", "aac", "-b:a", "160k",
+                "-t", f"{target:.3f}", "-movflags", "+faststart",
+                out_path,
+            ]
+        result = subprocess.run(command, capture_output=True, timeout=180)
+        if result.returncode != 0:
+            detail = (result.stderr or b"").decode("utf-8", "replace")[-400:]
+            raise RuntimeError(f"ffmpeg speech mux failed: {detail.strip()}")
+        with open(out_path, "rb") as handle:
+            muxed = handle.read()
+        if not muxed:
+            raise RuntimeError("ffmpeg wrote an empty video")
+        return muxed, engine, round(target, 2)
 MAX_SOURCE_DIMENSION = 1536
 MIN_DIMENSION = 256
 MAX_DIMENSION = 1536
@@ -191,7 +313,12 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
                 "endpoint, or run local Stable Diffusion: DreamShaper 8 for "
                 "text-to-image, and an InstructPix2Pix model for edits, which "
                 "applies an instruction such as 'raise his arm' to the "
-                "picture. For photographs there is masked inpainting "
+                "picture. For instruction edits such as 'make his eyes "
+                "blue', 'put a jacket on him' or 'put him in an office', "
+                "local_edit prefers a hosted instruction editor (Nano Banana "
+                "3 through Pollinations) when a Pollinations API key is set, "
+                "and falls back to the local model without one. "
+                "For photographs there is masked inpainting "
                 "(local_inpaint, only the masked area changes) and DiffEdit "
                 "(local_redraw, the region is found from two descriptions of "
                 "the picture). 'animate' sends a picture to the model box, where "
@@ -232,6 +359,15 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "timeout_seconds": 120,
             "output_dir": DEFAULT_OUTPUT_DIR,
             "api_key_env": "POLLINATIONS_API_KEY",
+            # Hosted instruction editing for local_edit. Needs a Pollinations
+            # key in api_key_env or hosted_edit_key_file; without a key the
+            # local InstructPix2Pix model is used as before.
+            "hosted_edit_enabled": True,
+            "hosted_edit_url": DEFAULT_HOSTED_EDIT_URL,
+            "hosted_edit_model": DEFAULT_HOSTED_EDIT_MODEL,
+            "hosted_edit_timeout_seconds": 180,
+            "hosted_edit_size": "",
+            "hosted_edit_key_file": DEFAULT_HOSTED_EDIT_KEY_FILE,
             "local_model": DEFAULT_LOCAL_MODEL,
             "local_width": DEFAULT_LOCAL_WIDTH,
             "local_height": DEFAULT_LOCAL_HEIGHT,
@@ -273,6 +409,7 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "remote_url": "",
             "remote_timeout_seconds": 900,
             "video_timeout_seconds": 2400,
+            "speech_voice": DEFAULT_SPEECH_VOICE,
             "remote_token_env": "ADAM_IMAGE_TOKEN",
         }
 
@@ -543,9 +680,33 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
 
     # ---- local SDXL image-to-image ------------------------------------
 
+    @staticmethod
+    def _keep_hosted_error(result: Dict[str, Any], hosted_error: str):
+        if hosted_error and isinstance(result, dict):
+            result["hosted_error"] = hosted_error
+            if result.get("ok"):
+                result["note"] = ("The hosted instruction editor failed, so "
+                                  "the local editor was used instead.")
+        return result
+
     def _local_edit(self, prompt: str, args: Dict[str, Any],
                     cfg: Dict[str, Any]) -> Dict[str, Any]:
         self._pause_background()
+        hosted_error = ""
+        if (bool(cfg.get("hosted_edit_enabled", True))
+                and not args.get("local_only") and self._api_key(cfg)):
+            try:
+                source, source_label = self._source_image(args)
+            except Exception as e:
+                return {"ok": False,
+                        "error": f"could not read source image: {e}"}
+            hosted = self._hosted_edit(prompt, source, source_label, cfg,
+                                       args)
+            if hosted.get("ok"):
+                return hosted
+            hosted_error = str(hosted.get("error") or "hosted edit failed")
+            print("[ImageGeneration] hosted edit failed; falling back to the "
+                  f"local editor: {hosted_error}", flush=True)
         remote = self._remote_url(cfg)
         self._last_remote_error = ""
         if remote:
@@ -582,14 +743,50 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
                                        negative=negative,
                                        image_guidance=image_guidance)
             if result is not None:
-                return result
+                result = self._finish_edit(result, source)
+                kept = result.get("kept_source_percent")
+                # InstructPix2Pix sometimes returns the source untouched for
+                # a whole seed. A no-op reply used to be reported as success.
+                # Retry with the image guidance lowered so the instruction
+                # can take effect (at most two extra passes).
+                attempts = 0
+                while (isinstance(kept, (int, float)) and kept >= 99.5
+                       and not args.get("seed") and image_guidance > 1.05
+                       and attempts < 2):
+                    attempts += 1
+                    image_guidance = max(1.0, round(image_guidance - 0.5, 2))
+                    retry = self._remote_edit(
+                        prompt, source, source_label, cfg, remote,
+                        width=width, height=height, steps=steps,
+                        strength=strength, guidance=guidance,
+                        seed=_seed(None), negative=negative,
+                        image_guidance=image_guidance)
+                    if retry is None:
+                        break
+                    retry = self._finish_edit(retry, source)
+                    retry_kept = retry.get("kept_source_percent")
+                    if (isinstance(retry_kept, (int, float))
+                            and retry_kept < kept):
+                        retry["retried"] = True
+                        retry["image_guidance"] = image_guidance
+                        note = str(retry.get("note") or "").strip()
+                        retry["note"] = (
+                            note + " The first pass barely changed the "
+                            "picture, so it was retried with a stronger "
+                            "setting.").strip()
+                        result = retry
+                        kept = retry_kept
+                        break
+                return self._keep_hosted_error(result, hosted_error)
         if self.local_backend is None:
             return {
                 "ok": False,
                 "error": "the local image backend is unavailable: set "
                          "remote_url to http://<model-box>:8077 or install "
                          "diffusers, accelerate and torch in the app venv"
-                         + self._remote_detail(),
+                         + self._remote_detail()
+                         + (f" (hosted editor error: {hosted_error})"
+                            if hosted_error else ""),
             }
         try:
             source, source_label = self._source_image(args)
@@ -626,7 +823,9 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
         except Exception as e:
             return {"ok": False,
                     "error": f"local image edit failed: {e}"
-                             + self._remote_detail()}
+                             + self._remote_detail()
+                             + (f" (hosted editor error: {hosted_error})"
+                                if hosted_error else "")}
 
         pipeline = str(meta.get("pipeline") or "img2img")
         provider = ("local-sdxl-edit" if pipeline == "sdxl"
@@ -634,7 +833,7 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
                     else "local-sd15")
         label = ("instruct" if "instruct" in pipeline
                  else "SDXL" if pipeline == "sdxl" else "SD 1.5")
-        return {
+        result = {
             "ok": True,
             "prompt": prompt,
             "path": relative_path,
@@ -655,6 +854,195 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "show_to_model": True,
             "image_kind": "edited_image",
             "caption": f"Edited image (local {label}): {prompt}",
+        }
+        result = self._finish_edit(result, source)
+        return self._keep_hosted_error(result, hosted_error)
+
+    def _finish_edit(self, result: Dict[str, Any], source) -> Dict[str, Any]:
+        """Keep the full size and the sharp, unchanged parts of an edit.
+
+        The local instruct model renders at 512px and re-draws the whole
+        frame, so parts the instruction never asked about come back softer
+        and slightly shifted. The edit is scaled back to the source size and
+        only the changed pixels are laid over the original, so the face,
+        background and text that did not change stay crisp and true.
+        """
+        if Image is None or not isinstance(result, dict) or not result.get("ok"):
+            return result
+        path = str(result.get("image_path") or "")
+        if not path or not os.path.isfile(path):
+            return result
+        try:
+            from PIL import ImageChops, ImageFilter
+            edited = Image.open(path).convert("RGB")
+            original = (source.convert("RGB")
+                        if hasattr(source, "convert") else source)
+            if original is None or isinstance(original, str):
+                return result
+            ow, oh = original.size
+            if ow * oh > edited.width * edited.height:
+                target = (ow, oh)
+                base = original
+                edit = edited.resize(target, Image.LANCZOS)
+                # A 512px render stretched to a larger picture looks soft;
+                # sharpen it before it is pasted into the changed pixels.
+                edit = edit.filter(ImageFilter.UnsharpMask(
+                    radius=1.2, percent=70, threshold=3))
+            else:
+                target = edited.size
+                base = (original if original.size == target else
+                        original.resize(target, Image.LANCZOS))
+                edit = edited
+            # Compare gently blurred copies so JPEG noise and a tiny global
+            # colour drift do not count as a change.
+            smooth = ImageFilter.GaussianBlur(1.4)
+            diff = ImageChops.difference(base.filter(smooth),
+                                         edit.filter(smooth))
+            r, g, b = diff.split()
+            change = ImageChops.lighter(ImageChops.lighter(r, g), b)
+            low, high = 10, 42
+            step = 255.0 / (high - low)
+            mask = change.point(
+                lambda v: 0 if v <= low else
+                255 if v >= high else int((v - low) * step))
+            feather = max(2, round(min(target) / 180))
+            mask = mask.filter(ImageFilter.GaussianBlur(feather))
+            changed = (mask.histogram()[255]
+                       / float(max(1, target[0] * target[1])))
+            merged = Image.composite(edit, base, mask)
+            merged.save(path, format="JPEG", quality=95, optimize=True)
+            result["width"], result["height"] = merged.size
+            result["source_width"], result["source_height"] = original.size
+            result["kept_source_percent"] = round(100 * (1 - changed))
+            result["refined"] = True
+            note = str(result.get("note") or "")
+            kept = result["kept_source_percent"]
+            extra = (f"Kept {kept}% of the source pixels unchanged at "
+                     f"{merged.size[0]}x{merged.size[1]}.")
+            result["note"] = (note + " " + extra).strip()
+        except Exception as exc:
+            print(f"[ImageGeneration] edit refine skipped: {exc}",
+                  flush=True)
+        return result
+
+    # ---- hosted instruction editing (Pollinations, OpenAI-compatible) --
+
+    @staticmethod
+    def _edit_instruction(prompt: str) -> str:
+        """Wrap the user's request so a hosted editor keeps the subject."""
+        return (
+            f"Edit this picture: {prompt}.\n"
+            "Change only what this instruction asks for. Keep the same "
+            "person or subject: the same face and identity, skin tone, hair, "
+            "body shape, pose and expression. Keep the same camera angle, "
+            "framing and lighting, and keep the background unless the "
+            "instruction asks to change it. Make the change look natural "
+            "and photorealistic for the original picture. Do not add "
+            "captions, text, borders or watermarks."
+        )
+
+    def _hosted_edit(self, prompt: str, source, source_label: str,
+                     cfg: Dict[str, Any],
+                     args: Dict[str, Any]) -> Dict[str, Any]:
+        """Apply a plain-language edit with a hosted instruction model.
+
+        The local card only fits small InstructPix2Pix models, which cannot
+        reliably change an eye colour, add clothing or move a person to a new
+        place. The Pollinations edits endpoint offers strong editing models
+        (Nano Banana 3 by default) and accepts a file upload, so a local
+        picture needs no public URL. Without a key this returns ok=False and
+        the caller falls back to the local editor.
+        """
+        key = self._api_key(cfg)
+        if not key:
+            return {"ok": False, "error": "no Pollinations API key is set"}
+        if requests is None:
+            return {"ok": False,
+                    "error": "the requests package is not installed"}
+        if Image is None:
+            return {"ok": False, "error": "Pillow is not installed"}
+        url = str(cfg.get("hosted_edit_url") or
+                  DEFAULT_HOSTED_EDIT_URL).strip()
+        if not url.lower().startswith(("http://", "https://")):
+            return {"ok": False,
+                    "error": "hosted_edit_url must start with http:// or "
+                             "https://"}
+        model = str(cfg.get("hosted_edit_model") or
+                    DEFAULT_HOSTED_EDIT_MODEL).strip()
+        timeout = _int_clamped(cfg.get("hosted_edit_timeout_seconds"),
+                               180, 30, 600)
+        seed = _seed(args.get("seed"))
+        instruction = self._edit_instruction(prompt)
+        prepared = source if source.mode == "RGB" else source.convert("RGB")
+        buf = io.BytesIO()
+        prepared.save(buf, format="JPEG", quality=92, optimize=True)
+        fields: Dict[str, Any] = {
+            "prompt": instruction,
+            "model": model,
+            "response_format": "b64_json",
+        }
+        size = str(args.get("size") or cfg.get("hosted_edit_size")
+                   or "").strip()
+        if size:
+            fields["size"] = size
+        headers = {
+            "User-Agent": "Sepian-ImageGeneration/1.0 (local assistant)",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {key}",
+        }
+        try:
+            response = requests.post(
+                url, headers=headers, data=fields,
+                files={"image": ("source.jpg", buf.getvalue(),
+                                 "image/jpeg")},
+                timeout=(15, timeout))
+            status = int(getattr(response, "status_code", 200))
+            if status >= 400:
+                detail = str(getattr(response, "text", "") or "")[:400]
+                raise RuntimeError(f"HTTP {status}" +
+                                   (f": {detail.strip()}" if detail.strip()
+                                    else ""))
+            try:
+                payload = response.json()
+            except Exception as exc:
+                raise RuntimeError("server returned a non-JSON reply") from exc
+            items = payload.get("data") if isinstance(payload, dict) else None
+            item = items[0] if isinstance(items, list) and items else {}
+            if not isinstance(item, dict):
+                item = {}
+            raw: Optional[bytes] = None
+            if item.get("b64_json"):
+                raw = base64.b64decode(str(item["b64_json"]))
+            elif item.get("url"):
+                raw, _content_type, _used = self._download(
+                    str(item["url"]), {}, {}, timeout)
+            if not raw:
+                raise RuntimeError("reply did not include an image")
+        except Exception as e:
+            return {"ok": False, "error": f"hosted edit failed: {e}"}
+        try:
+            fmt, actual_w, actual_h = self._validate_image(raw, "")
+            image_path, relative_path = self._save_image(raw, fmt, prompt,
+                                                         seed)
+        except Exception as e:
+            return {"ok": False,
+                    "error": f"hosted edit image was not valid: {e}"}
+        return {
+            "ok": True,
+            "prompt": prompt,
+            "path": relative_path,
+            "image_path": image_path,
+            "width": actual_w,
+            "height": actual_h,
+            "model": model,
+            "model_used": model,
+            "seed": seed,
+            "source": source_label,
+            "provider": "pollinations-edit",
+            "edited": True,
+            "show_to_model": True,
+            "image_kind": "edited_image",
+            "caption": f"Edited image ({model}): {prompt}",
         }
 
     # ---- masked inpainting (only the mask is repainted) ---------------
@@ -835,7 +1223,7 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
 
     def _remote_video(self, prompt: str, args: Dict[str, Any],
                       cfg: Dict[str, Any]) -> Dict[str, Any]:
-        """Animate a picture on the model box: AnimateDiff, two segments."""
+        """Animate a picture on the model box: AnimateDiff, 1-4 segments."""
         self._pause_background()
         if Image is None:
             return {"ok": False, "error": "Pillow is not installed"}
@@ -860,8 +1248,14 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
         strength = _float_clamped(args.get("strength"), 0.8, 0.5, 1.0)
         continue_strength = _float_clamped(
             args.get("continue_strength"), 0.6, 0.3, 0.95)
-        segments = _int_clamped(args.get("segments"), 2, 1, 2)
+        segments = _int_clamped(args.get("segments"), 2, 1, 4)
+        interpolate = _int_clamped(args.get("interpolate"), 2, 1, 4)
         crossfade = _int_clamped(args.get("crossfade"), 4, 0, frames // 2)
+        speech_text = str(args.get("speech") or args.get("voiceover")
+                          or "").strip()[:MAX_SPEECH_CHARS]
+        speech_voice = str(args.get("voice") or cfg.get("speech_voice")
+                           or DEFAULT_SPEECH_VOICE).strip()
+        speech_voice = speech_voice or DEFAULT_SPEECH_VOICE
         seed = _seed(args.get("seed"))
         negative = str(args.get("negative_prompt") or "").strip()[:500]
 
@@ -881,6 +1275,7 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "strength": strength,
             "continue_strength": continue_strength,
             "segments": segments,
+            "interpolate": interpolate,
             "crossfade": crossfade,
             "seed": seed,
         }
@@ -897,9 +1292,29 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
                     "error": f"animation failed: {exc}"}
 
         data = base64.b64decode(str(reply.get("video") or ""))
+        speech_engine = ""
+        speech_error = ""
+        duration_seconds = None
+        if speech_text:
+            try:
+                data, speech_engine, duration_seconds = _add_speech(
+                    data, speech_text, speech_voice)
+            except Exception as exc:
+                speech_error = str(exc)
+                print(f"[ImageGeneration] video speech failed: {exc}",
+                      flush=True)
         path, relative = self._save_video(data, prompt, seed)
         seconds = reply.get("seconds")
-        return {
+        if speech_text and not speech_error:
+            note = ("Saved as an MP4 with speech; open it from the path "
+                    "above. No video display in chat yet.")
+        elif speech_error:
+            note = (f"Saved as a silent MP4; speech failed: {speech_error}. "
+                    "Open it from the path above.")
+        else:
+            note = ("Saved as an MP4; open it from the path above. "
+                    "No audio, no video display in chat yet.")
+        result = {
             "ok": True,
             "prompt": prompt,
             "path": relative,
@@ -909,6 +1324,8 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "height": reply.get("height"),
             "frames": reply.get("frames"),
             "fps": reply.get("fps"),
+            "source_fps": reply.get("source_fps"),
+            "interpolate": reply.get("interpolate", interpolate),
             "segments": reply.get("segments"),
             "crossfade": reply.get("crossfade"),
             "model": reply.get("model") or "",
@@ -919,9 +1336,15 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             "show_to_model": False,
             "source": source_label,
             "caption": f"Animated clip (model box): {prompt}",
-            "note": ("Saved as an MP4; open it from the path above. "
-                     "No audio, no video display in chat yet."),
+            "note": note,
         }
+        if speech_text:
+            result["speech"] = speech_text
+            result["speech_engine"] = speech_engine
+            result["duration_seconds"] = duration_seconds
+            if speech_error:
+                result["speech_error"] = speech_error
+        return result
 
     def _save_video(self, data: bytes, prompt: str, seed: int):
         out_dir = self._output_dir()
@@ -1137,7 +1560,13 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             raise ValueError("source image is larger than 12 MB")
         with Image.open(io.BytesIO(raw)) as img:
             img.load()
-            source = img.copy()
+            try:
+                from PIL import ImageOps
+                # Phone photos often store the rotation in EXIF only. Apply
+                # it before editing so the result is not turned on its side.
+                source = ImageOps.exif_transpose(img).copy()
+            except Exception:
+                source = img.copy()
         return source, label
 
     def _mask_image(self, args: Dict[str, Any]) -> Tuple[Any, str]:
@@ -1285,13 +1714,25 @@ class ImageGenerationPlugin(SepianPlugin if SepianPlugin is not object else obje
             base += "/prompt"
         return f"{base}/{quote(prompt, safe='')}"
 
-    def _api_key(self) -> str:
-        env_name = str(self.config.get("api_key_env") or
+    def _api_key(self, cfg: Optional[Dict[str, Any]] = None) -> str:
+        cfg = self.config if cfg is None else cfg
+        env_name = str(cfg.get("api_key_env") or
                        "POLLINATIONS_API_KEY").strip()
-        if not env_name:
-            return ""
-        return (os.environ.get(env_name) or
-                os.environ.get("IMAGE_GEN_API_KEY") or "").strip()
+        key = (os.environ.get(env_name) if env_name else "") or ""
+        if not key.strip():
+            key = os.environ.get("IMAGE_GEN_API_KEY") or ""
+        if not key.strip():
+            # A key file keeps the secret out of the service environment,
+            # like ~/sepian_server_mount/google_api_key does for the LLM.
+            key_file = os.path.expanduser(str(
+                cfg.get("hosted_edit_key_file") or
+                DEFAULT_HOSTED_EDIT_KEY_FILE).strip())
+            try:
+                with open(key_file, "r", encoding="utf-8") as handle:
+                    key = handle.read()
+            except OSError:
+                key = ""
+        return key.strip()
 
     def _download(self, url: str, params: Dict[str, Any],
                   headers: Dict[str, str], timeout: int):

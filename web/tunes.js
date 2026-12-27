@@ -5,6 +5,7 @@
 "use strict";
 
 const $ = (selector, root = document) => root.querySelector(selector);
+const PlaylistLib = window.HoMoTunesPlaylists;
 
 const els = {
   searchForm: $("#search-form"),
@@ -23,6 +24,18 @@ const els = {
   playerNote: $("#player-note"),
   recent: $("#recent"),
   recentEmpty: $("#recent-empty"),
+  playlistNew: $("#playlist-new"),
+  playlistForm: $("#playlist-form"),
+  playlistName: $("#playlist-name"),
+  playlists: $("#playlists"),
+  playlistsEmpty: $("#playlists-empty"),
+  playlistDetail: $("#playlist-detail"),
+  playlistDetailName: $("#playlist-detail-name"),
+  playlistPlayAll: $("#playlist-play-all"),
+  playlistDetailClose: $("#playlist-detail-close"),
+  playlistTracks: $("#playlist-tracks"),
+  playlistTracksEmpty: $("#playlist-tracks-empty"),
+  playlistPicker: $("#playlist-picker"),
   status: $("#status"),
   statusSource: $("#status-source"),
   toasts: $("#toasts"),
@@ -35,6 +48,12 @@ const state = {
   loadToken: 0,
   booted: false,
   pending: [],
+  playlists: [],
+  openPlaylistId: "",
+  pendingTrack: null,
+  queue: [],
+  queueIndex: -1,
+  queueName: "",
 };
 
 /* ------------------------------------------------------------------ */
@@ -131,12 +150,12 @@ async function api(path, options = {}) {
 /* Results                                                             */
 /* ------------------------------------------------------------------ */
 
-function resultNode(track, compact = false) {
+function resultNode(track) {
+  const row = el("div", { class: "result-row", role: "listitem" });
   const node = el("button", {
-    class: "result" + (compact ? " compact" : "")
+    class: "result"
       + (state.current && state.current.id === track.id ? " is-playing" : ""),
     type: "button",
-    role: "listitem",
     title: `${track.title || "Untitled"}${track.artist ? " — " + track.artist : ""}`,
   });
   const art = el("img", {
@@ -165,7 +184,20 @@ function resultNode(track, compact = false) {
   );
   node.append(art, copy, side);
   node.addEventListener("click", () => playTrack(track));
-  return node;
+  const addBtn = el("button", {
+    class: "mini-btn result-add",
+    type: "button",
+    title: `Add ${track.title || "Untitled"} to playlist`,
+    "aria-label": `Add ${track.title || "Untitled"} to playlist`,
+    text: "+",
+  });
+  addBtn.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openPickerFor(track, addBtn);
+  });
+  row.append(node, addBtn);
+  return row;
 }
 
 function renderResults() {
@@ -205,6 +237,269 @@ function renderRecent() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Playlists                                                           */
+/* ------------------------------------------------------------------ */
+
+function loadPlaylists() {
+  try {
+    const raw = window.localStorage.getItem(PlaylistLib.STORAGE_KEY);
+    state.playlists = raw ? PlaylistLib.sanitizePlaylists(JSON.parse(raw)) : [];
+  } catch (error) {
+    state.playlists = [];
+  }
+}
+
+function savePlaylists() {
+  try {
+    window.localStorage.setItem(PlaylistLib.STORAGE_KEY, JSON.stringify(state.playlists));
+  } catch (error) {
+    toast("Playlists could not be saved in this browser.", true);
+  }
+}
+
+function findOpenPlaylist() {
+  return PlaylistLib.findPlaylist(state.playlists, state.openPlaylistId);
+}
+
+function queueLabel(current) {
+  const base = sourceLabel(current);
+  if (state.queue.length && state.queueIndex >= 0) {
+    const name = state.queueName || "Playlist";
+    return `${base} · ${name} ${state.queueIndex + 1}/${state.queue.length}`;
+  }
+  return base;
+}
+
+function closePicker() {
+  els.playlistPicker.hidden = true;
+  els.playlistPicker.textContent = "";
+  state.pendingTrack = null;
+}
+
+function showPlaylistForm() {
+  state.openPlaylistId = "";
+  renderPlaylists();
+  els.playlistForm.hidden = false;
+  els.playlistNew.hidden = true;
+  els.playlistName.value = "";
+  els.playlistName.focus();
+}
+
+function openPickerFor(track, anchor) {
+  const clean = PlaylistLib.sanitizeTrack(track);
+  if (!clean) {
+    toast("That song cannot be added to a playlist.", true);
+    return;
+  }
+  els.playlistPicker.textContent = "";
+  els.playlistPicker.append(el("div", { class: "picker-title", text: "Add to playlist" }));
+  const key = PlaylistLib.trackKey(clean);
+  for (const playlist of state.playlists) {
+    const already = playlist.tracks.some((item) => PlaylistLib.trackKey(item) === key);
+    const item = el("button", {
+      type: "button",
+      role: "menuitem",
+      class: "picker-item" + (already ? " exists" : ""),
+      text: (already ? "✓ " : "+ ") + playlist.name,
+    });
+    item.addEventListener("click", () => {
+      const result = PlaylistLib.addTrack(state.playlists, playlist.id, clean);
+      closePicker();
+      if (!result.ok) {
+        toast(result.error || "Could not add that song.", true);
+        return;
+      }
+      savePlaylists();
+      renderPlaylists();
+      setStatus(`Added ${clean.title} to ${playlist.name}.`);
+      toast(`Added to ${playlist.name}.`);
+    });
+    els.playlistPicker.append(item);
+  }
+  const fresh = el("button", {
+    type: "button",
+    role: "menuitem",
+    class: "picker-item new",
+    text: "New playlist…",
+  });
+  fresh.addEventListener("click", () => {
+    closePicker();
+    state.pendingTrack = clean;
+    showPlaylistForm();
+    setStatus("Type a playlist name, then press Create.");
+  });
+  els.playlistPicker.append(fresh);
+  els.playlistPicker.hidden = false;
+  const rect = anchor.getBoundingClientRect();
+  const width = 220;
+  const height = els.playlistPicker.offsetHeight || 120;
+  const left = Math.max(8, Math.min(window.innerWidth - width - 8, rect.right - width));
+  let top = rect.bottom + 6;
+  if (top + height > window.innerHeight - 8) {
+    top = Math.max(8, rect.top - height - 6);
+  }
+  els.playlistPicker.style.left = `${Math.max(8, left)}px`;
+  els.playlistPicker.style.top = `${top}px`;
+}
+
+function renderPlaylistDetail(playlist) {
+  els.playlistDetailName.textContent = playlist.name;
+  els.playlistTracks.textContent = "";
+  els.playlistTracksEmpty.hidden = playlist.tracks.length > 0;
+  els.playlistPlayAll.disabled = !playlist.tracks.length;
+  playlist.tracks.forEach((track, index) => {
+    const row = el("div", {
+      class: "playlist-track"
+        + (state.current && state.current.id === track.id ? " is-playing" : ""),
+      role: "listitem",
+    });
+    const play = el("button", {
+      class: "playlist-track-play",
+      type: "button",
+      title: `Play ${track.title || "Untitled"}`,
+    },
+      el("span", { class: "playlist-track-title", text: track.title || "Untitled" }),
+      el("span", {
+        class: "playlist-track-meta",
+        text: [track.artist, track.preview ? "preview" : formatDuration(track.duration)]
+          .filter(Boolean).join(" · ") || "Unknown artist",
+      }),
+    );
+    play.addEventListener("click", () => playPlaylist(playlist, index));
+    const remove = el("button", {
+      class: "mini-btn danger",
+      type: "button",
+      "aria-label": `Remove ${track.title || "Untitled"} from ${playlist.name}`,
+      text: "Remove",
+    });
+    remove.addEventListener("click", () => {
+      const result = PlaylistLib.removeTrack(
+        state.playlists, playlist.id, PlaylistLib.trackKey(track));
+      if (!result.ok) {
+        toast(result.error || "Could not remove that song.", true);
+        return;
+      }
+      savePlaylists();
+      renderPlaylists();
+      setStatus(`Removed ${track.title || "song"} from ${playlist.name}.`);
+    });
+    row.append(play, remove);
+    els.playlistTracks.append(row);
+  });
+}
+
+function renderPlaylists() {
+  const open = findOpenPlaylist();
+  if (!open) state.openPlaylistId = "";
+  els.playlists.textContent = "";
+  const listVisible = !open;
+  els.playlists.hidden = !listVisible;
+  els.playlistNew.hidden = !listVisible || !els.playlistForm.hidden;
+  els.playlistsEmpty.hidden = !listVisible || state.playlists.length > 0;
+  els.playlistDetail.hidden = listVisible;
+  if (!listVisible) {
+    els.playlistForm.hidden = true;
+    renderPlaylistDetail(open);
+    return;
+  }
+  for (const playlist of state.playlists) {
+    const row = el("div", { class: "playlist-row", role: "listitem" });
+    const openBtn = el("button", {
+      class: "playlist-open",
+      type: "button",
+      title: `Open ${playlist.name}`,
+    },
+      el("span", { class: "playlist-name", text: playlist.name }),
+      el("span", {
+        class: "playlist-count",
+        text: `${playlist.tracks.length} song${playlist.tracks.length === 1 ? "" : "s"}`,
+      }),
+    );
+    openBtn.addEventListener("click", () => {
+      closePicker();
+      state.openPlaylistId = playlist.id;
+      renderPlaylists();
+    });
+    const playBtn = el("button", {
+      class: "mini-btn",
+      type: "button",
+      title: `Play ${playlist.name}`,
+      "aria-label": `Play ${playlist.name}`,
+      text: "Play",
+    });
+    playBtn.addEventListener("click", () => playPlaylist(playlist));
+    const delBtn = el("button", {
+      class: "mini-btn danger",
+      type: "button",
+      title: `Delete ${playlist.name}`,
+      "aria-label": `Delete ${playlist.name}`,
+      text: "Delete",
+    });
+    delBtn.addEventListener("click", () => deletePlaylist(playlist));
+    row.append(openBtn, playBtn, delBtn);
+    els.playlists.append(row);
+  }
+}
+
+function deletePlaylist(playlist) {
+  if (!playlist) return;
+  if (typeof window.confirm === "function"
+      && !window.confirm(`Delete the playlist “${playlist.name}”?`)) return;
+  state.playlists = PlaylistLib.deletePlaylist(state.playlists, playlist.id);
+  if (state.openPlaylistId === playlist.id) state.openPlaylistId = "";
+  savePlaylists();
+  renderPlaylists();
+  setStatus(`Deleted playlist ${playlist.name}.`);
+}
+
+function playPlaylist(playlist, startIndex = 0) {
+  if (!playlist || !playlist.tracks.length) {
+    toast("Add songs to this playlist first.", true);
+    return;
+  }
+  const index = Math.max(0, Math.min(playlist.tracks.length - 1, startIndex));
+  state.queue = playlist.tracks.slice();
+  state.queueIndex = index;
+  state.queueName = playlist.name;
+  playTrack(state.queue[index], { keepQueue: true });
+}
+
+/* Adam makes a playlist after the owner approves it in Sepian. The playlist
+   is created here, or topped up if one with the same name already exists. */
+function applyPlaylistMessage(payload) {
+  const name = PlaylistLib.cleanName(payload && payload.name);
+  if (!name) return;
+  const rawTracks = payload && Array.isArray(payload.tracks) ? payload.tracks : [];
+  const lower = name.toLowerCase();
+  let playlist = state.playlists.find((item) =>
+    item && String(item.name || "").toLowerCase() === lower);
+  if (!playlist) {
+    const created = PlaylistLib.createPlaylist(state.playlists, name);
+    if (!created.ok) {
+      setStatus(created.error || "Could not make that playlist.", true);
+      toast(created.error || "Could not make that playlist.", true);
+      return;
+    }
+    state.playlists = created.playlists;
+    playlist = created.playlist;
+  }
+  let added = 0;
+  let skipped = 0;
+  for (const raw of rawTracks) {
+    const result = PlaylistLib.addTrack(state.playlists, playlist.id, raw);
+    if (result.ok) added += 1;
+    else skipped += 1;
+  }
+  state.openPlaylistId = playlist.id;
+  savePlaylists();
+  renderPlaylists();
+  const summary = `Adam made playlist “${playlist.name}” with ${added} song${added === 1 ? "" : "s"}`
+    + (skipped ? ` (${skipped} skipped)` : "") + ".";
+  setStatus(summary);
+  toast(summary);
+}
+
+/* ------------------------------------------------------------------ */
 /* Playback                                                            */
 /* ------------------------------------------------------------------ */
 
@@ -234,10 +529,11 @@ function updateNow(track, result = {}) {
     : "Playing through HoMo Tunes. Adam's media requests always wait for your approval.";
   showArt(current);
   els.audio.hidden = false;
-  els.statusSource.textContent = sourceLabel(current);
+  els.statusSource.textContent = queueLabel(current);
   document.title = `${current.title || "HoMo Tunes"} — HoMo Tunes`;
   postState();
   renderResults();
+  renderPlaylists();
 }
 
 function tryPlay() {
@@ -247,8 +543,13 @@ function tryPlay() {
   }
 }
 
-async function playTrack(track) {
+async function playTrack(track, options = {}) {
   if (!track || !track.id) return;
+  if (!options.keepQueue) {
+    state.queue = [];
+    state.queueIndex = -1;
+    state.queueName = "";
+  }
   const token = ++state.loadToken;
   const name = track.title || "that track";
   setStatus(`Preparing ${name}…`);
@@ -288,7 +589,19 @@ els.audio.addEventListener("pause", () => {
   postState();
 });
 els.audio.addEventListener("ended", () => {
-  setStatus(`Finished ${state.current ? state.current.title : "track"}.`);
+  const finished = state.current ? state.current.title : "track";
+  if (state.queue.length && state.queueIndex >= 0
+      && state.queueIndex + 1 < state.queue.length) {
+    state.queueIndex += 1;
+    const next = state.queue[state.queueIndex];
+    setStatus(`Finished ${finished}. Next: ${next.title || "song"}.`);
+    playTrack(next, { keepQueue: true });
+    return;
+  }
+  state.queue = [];
+  state.queueIndex = -1;
+  state.queueName = "";
+  setStatus(`Finished ${finished}.`);
   postState();
 });
 els.audio.addEventListener("error", () => {
@@ -339,6 +652,60 @@ els.searchForm.addEventListener("submit", (event) => {
   runSearch(els.searchInput.value);
 });
 
+els.playlistNew.addEventListener("click", () => {
+  state.pendingTrack = null;
+  showPlaylistForm();
+});
+
+els.playlistForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const pending = state.pendingTrack;
+  const result = PlaylistLib.createPlaylist(state.playlists, els.playlistName.value);
+  if (!result.ok) {
+    toast(result.error || "Could not make that playlist.", true);
+    els.playlistName.focus();
+    return;
+  }
+  state.playlists = result.playlists;
+  const playlist = result.playlist;
+  if (pending) {
+    const added = PlaylistLib.addTrack(state.playlists, playlist.id, pending);
+    if (!added.ok) toast(added.error || "Could not add that song.", true);
+  }
+  state.pendingTrack = null;
+  els.playlistForm.hidden = true;
+  els.playlistName.value = "";
+  els.playlistNew.hidden = false;
+  state.openPlaylistId = playlist.id;
+  savePlaylists();
+  renderPlaylists();
+  if (pending) {
+    setStatus(`Added ${pending.title || "song"} to ${playlist.name}.`);
+    toast(`Added to ${playlist.name}.`);
+  } else {
+    setStatus(`Created playlist ${playlist.name}.`);
+  }
+});
+
+els.playlistPlayAll.addEventListener("click", () => playPlaylist(findOpenPlaylist(), 0));
+
+els.playlistDetailClose.addEventListener("click", () => {
+  state.openPlaylistId = "";
+  renderPlaylists();
+});
+
+document.addEventListener("click", (event) => {
+  if (els.playlistPicker.hidden) return;
+  if (els.playlistPicker.contains(event.target)) return;
+  closePicker();
+});
+document.addEventListener("scroll", () => {
+  if (!els.playlistPicker.hidden) closePicker();
+}, true);
+window.addEventListener("resize", () => {
+  if (!els.playlistPicker.hidden) closePicker();
+});
+
 els.art.addEventListener("error", () => {
   els.art.hidden = true;
   els.artFallback.hidden = false;
@@ -348,6 +715,10 @@ document.addEventListener("keydown", (event) => {
   const tag = String((event.target && event.target.tagName) || "").toUpperCase();
   if (["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(tag)) return;
   if (event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.key === "Escape" && !els.playlistPicker.hidden) {
+    closePicker();
+    return;
+  }
   if (event.code === "Space" && state.current) {
     event.preventDefault();
     if (els.audio.paused) tryPlay();
@@ -364,6 +735,8 @@ window.addEventListener("message", (event) => {
   }
   if (data.type === "homo-tunes-open" && data.track) {
     playTrack(data.track);
+  } else if (data.type === "homo-tunes-playlist" && data.playlist) {
+    applyPlaylistMessage(data.playlist);
   } else if (data.type === "homo-tunes-stop") {
     els.audio.pause();
   }
@@ -374,8 +747,10 @@ window.addEventListener("message", (event) => {
 /* ------------------------------------------------------------------ */
 
 async function boot() {
+  loadPlaylists();
   renderResults();
   renderRecent();
+  renderPlaylists();
   const params = new URLSearchParams(location.search);
   const query = params.get("q") || "";
   if (query) {
@@ -390,6 +765,9 @@ async function boot() {
   }
   for (const data of state.pending.splice(0)) {
     if (data.type === "homo-tunes-open" && data.track) playTrack(data.track);
+    else if (data.type === "homo-tunes-playlist" && data.playlist) {
+      applyPlaylistMessage(data.playlist);
+    }
   }
   postState();
 }

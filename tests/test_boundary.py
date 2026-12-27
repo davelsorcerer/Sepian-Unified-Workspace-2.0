@@ -156,9 +156,12 @@ check(b.adam_internal_decision("david", 1.0, 1.0) == "ENGAGE",
 # this test is not at the mercy of the dice.
 b, _ = fresh(cfg={"boundary_user": "ai_will_i"}, rng=random.Random(0),
              store=hostile_store(trust=0.01))
-st1 = b.pre_flight_boundary_check("ai_will_i", 0.0)[0]
+st1, refusal_msg = b.pre_flight_boundary_check("ai_will_i", 0.0)
 st2 = b.pre_flight_boundary_check("ai_will_i", 0.0)[0]
 check(st1 == "REJECTION_TRIGGERED", "first attempt is refused", st1)
+check("[" not in refusal_msg and "boundary" not in refusal_msg.lower()
+      and "trust" not in refusal_msg.lower(),
+      "the refusal text has no internal state to leak into chat", refusal_msg)
 check(st2 == "ALREADY_REFUSED", "second attempt the same day is ignored", st2)
 b.clear_refusals("ai_will_i")
 st3 = b.pre_flight_boundary_check("ai_will_i", 0.0)[0]
@@ -231,11 +234,33 @@ check(rec["trust_score"] > DEFAULT_SCORE, "warm exchanges build trust", rec)
 check(rec["interaction_count"] == 30, "every turn is counted", rec)
 check(rec["last_interaction"] is not None, "the last turn is dated", rec)
 
+b, _ = fresh(cfg={"boundary_user": "noise"})
+for _ in range(100):
+    b.record_interaction("noise", valence=0.5)
+rec = b.load_social_affinity("noise")
+check(abs(rec["trust_score"] - DEFAULT_SCORE) < 1e-9,
+      "neutral/misspelled turns do not move trust", rec)
+check(rec["interaction_count"] == 100,
+      "neutral turns are still counted", rec)
+
+b, _ = fresh(cfg={"boundary_user": "mild"})
+for _ in range(30):
+    b.record_interaction("mild", valence=0.3)
+rec = b.load_social_affinity("mild")
+check(rec["trust_score"] > THRESHOLD,
+      "30 mildly cold turns stay above the threshold", rec)
+
 b, _ = fresh(cfg={"boundary_user": "rude"}, rng=random.Random(0))
 for _ in range(30):
     b.record_interaction("rude", valence=0.05)
 rec = b.load_social_affinity("rude")
-check(rec["trust_score"] < THRESHOLD, "30 cold exchanges put someone in the danger zone", rec)
+check(rec["trust_score"] > THRESHOLD,
+      "30 hostile turns no longer push a neutral person into distrust", rec)
+for _ in range(50):
+    b.record_interaction("rude", valence=0.05)
+rec = b.load_social_affinity("rude")
+check(rec["trust_score"] < THRESHOLD,
+      "80 cold exchanges do put someone in the danger zone", rec)
 # stability 0.0 makes rejection certain for anyone below threshold
 # (probability = 1.0 + gap), so this is not another coin-flip assertion.
 status, _ = b.pre_flight_boundary_check("rude", 0.0)
@@ -403,6 +428,34 @@ def boom():
     raise RuntimeError("camera on fire")
 b.face_provider = boom
 check(b.resolve_speaker() == "david", "a broken face provider falls back to the typed name")
+
+print("Boundary Layer: Adam is told about his own refusals")
+
+b, _ = fresh(cfg={"boundary_user": "david"})
+check(b.context_note() == "", "no boundary note when nothing happened",
+      repr(b.context_note()))
+b, _ = fresh(cfg={"boundary_user": "david"}, rng=random.Random(0),
+             store=hostile_store(trust=0.1))
+status, _ = b.pre_flight_boundary_check("ai_will_i", 0.0)
+check(status == "REJECTION_TRIGGERED", "hostile speaker is refused first", status)
+check(b.refused_today("ai_will_i") is True,
+      "refused_today() knows who was refused")
+check(b.refused_today() == ["ai_will_i"],
+      "and lists them", b.refused_today())
+note = b.context_note()
+check("BOUNDARY STATE" in note and "ai_will_i" in note,
+      "the prompt note tells Adam he refused this person", note)
+b.clear_refusals("ai_will_i")
+check(b.refused_today("ai_will_i") is False,
+      "a pardon clears the refusal state")
+check(b.context_note() == "",
+      "and the note disappears once the refusal is pardoned",
+      repr(b.context_note()))
+check("refused today" not in b.context_note().lower(),
+      "and the note no longer says he refused them", b.context_note())
+
+b, _ = fresh(cfg={"boundary_user": "david", "boundary_enabled": False})
+check(b.context_note() == "", "disabled boundary adds no prompt note")
 
 print("Boundary Layer: snapshot is readable")
 

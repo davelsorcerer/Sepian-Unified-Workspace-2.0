@@ -1,6 +1,5 @@
 {
   "mode": "base",
-  "base": "base.png",
   "frames": 6,
   "duration": 4.2,
   "once": true,

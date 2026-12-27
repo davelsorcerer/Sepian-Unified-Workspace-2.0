@@ -48,6 +48,11 @@ docs/knowledge.md
 docs/project_state.md
 docs/notebook_embeddings.npz*
 
+# --- private runtime state: never commit ---
+docs/knowledge/
+docs/presence_state.json
+docs/supervisor_feedback.jsonl
+
 # --- local tooling state ---
 .freebuff/
 .cloud-attachments/
@@ -65,9 +70,14 @@ generated_images/
 /solo*.html
 /dom*.html
 *-preview.jpg
+*-preview.png
 
 # the APK is built here and served from web/tape-measure.apk
 TapeMeasure/*.apk
+TapeMeasure/*.apk.idsig
+TapeMeasure/build/
+android/*/build/
+android/*/keys/
 
 # local notes kept on this machine
 /cleanmyroom.txt

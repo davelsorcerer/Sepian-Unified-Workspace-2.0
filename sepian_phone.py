@@ -58,9 +58,10 @@ VOICE = "SEPIAN_PHONE_VOICE"
 SPEED = "SEPIAN_PHONE_SPEED"
 MAX_TURNS = "SEPIAN_PHONE_MAX_TURNS"
 MAX_CALLS_HOUR = "SEPIAN_PHONE_MAX_CALLS_PER_HOUR"
+MAX_TEXTS_HOUR = "SEPIAN_PHONE_MAX_TEXTS_PER_HOUR"
 
 CONFIG_KEYS = (SID, TOKEN, NUMBER, PUBLIC, OWNER, OWNER_NAME, ALLOW_FROM,
-               VOICE, SPEED, MAX_TURNS, MAX_CALLS_HOUR)
+               VOICE, SPEED, MAX_TURNS, MAX_CALLS_HOUR, MAX_TEXTS_HOUR)
 
 DEFAULT_PUBLIC = "https://sepian6.com"
 DEFAULT_GREETING = "Hello, this is Adam."
@@ -68,6 +69,8 @@ DEFAULT_VOICE = "en-gb"
 DEFAULT_SPEED = 165
 DEFAULT_MAX_TURNS = 20
 DEFAULT_MAX_CALLS_HOUR = 10
+DEFAULT_MAX_TEXTS_HOUR = 20
+MAX_TEXT_CHARS = 1600
 MAX_CALL_SECONDS = 20 * 60
 
 CALL_API = "https://api.twilio.com/2010-04-01/Accounts"
@@ -100,6 +103,10 @@ def contacts_path() -> Path:
 
 def log_path() -> Path:
     return phone_home() / "phone_calls.jsonl"
+
+
+def text_log_path() -> Path:
+    return phone_home() / "phone_texts.jsonl"
 
 
 def clip_dir() -> Path:
@@ -334,6 +341,7 @@ class PhoneBridge:
         self._lock = threading.RLock()
         self._sessions: dict[str, dict] = {}
         self._outbound_times: deque[float] = deque()
+        self._text_times: deque[float] = deque()
         try:
             clip_dir().mkdir(parents=True, exist_ok=True)
             os.chmod(clip_dir(), 0o700)
@@ -1004,6 +1012,67 @@ class PhoneBridge:
                 "to": number, "pretty": pretty_number(number),
                 "message": text, "number": str(cfg.get(NUMBER) or "")}
 
+    def _max_texts_per_hour(self, cfg: dict) -> int:
+        try:
+            return max(1, min(60, int(float(cfg.get(MAX_TEXTS_HOUR)
+                                            or DEFAULT_MAX_TEXTS_HOUR))))
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_TEXTS_HOUR
+
+    def _check_text_rate(self, cfg: dict) -> None:
+        now = time.time()
+        with self._lock:
+            while self._text_times and self._text_times[0] < now - 3600:
+                self._text_times.popleft()
+            if len(self._text_times) >= self._max_texts_per_hour(cfg):
+                raise RuntimeError("the hourly text message limit is reached")
+
+    def send_text(self, to: str, body: str = "") -> dict:
+        """Send an SMS from Adam's number to someone on the allow-list."""
+        cfg = load_config()
+        if not configured(cfg):
+            return {"ok": False,
+                    "error": "the phone line is not set up yet; run sepian_phone_setup.py"}
+        try:
+            number = normalize_number(to)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        allowed = self.allowed_numbers(cfg)
+        if not any(_same_number(number, person["number"]) for person in allowed):
+            return {"ok": False,
+                    "error": ("that number is not on the allow-list; add it "
+                              "on the /phone page first")}
+        text = " ".join(str(body or "").split())
+        if not text:
+            return {"ok": False, "error": "a text needs a message to send"}
+        if len(text) > MAX_TEXT_CHARS:
+            return {"ok": False,
+                    "error": f"the text is too long (max {MAX_TEXT_CHARS} characters)"}
+        try:
+            self._check_text_rate(cfg)
+        except RuntimeError as exc:
+            return {"ok": False, "error": str(exc)}
+        try:
+            result = self._twilio("POST", "/Messages.json", {
+                "To": number,
+                "From": str(cfg.get(NUMBER) or ""),
+                "Body": text,
+            }, cfg)
+        except RuntimeError as exc:
+            return {"ok": False, "error": str(exc)}
+        with self._lock:
+            self._text_times.append(time.time())
+        sid = str(result.get("sid") or "")
+        self._log({"event": "outbound_text", "sid": sid,
+                   "from": str(cfg.get(NUMBER) or ""), "to": number,
+                   "name": self.contact_name(number),
+                   "status": str(result.get("status") or "queued"),
+                   "ts": time.time(), "message": text[:200]}, path=text_log_path())
+        return {"ok": True, "sid": sid, "to": number,
+                "pretty": pretty_number(number), "text": text,
+                "status": str(result.get("status") or "queued"),
+                "number": str(cfg.get(NUMBER) or "")}
+
     def hangup(self, sid: str = "") -> dict:
         target = str(sid or "").strip()
         if not target:
@@ -1103,11 +1172,11 @@ class PhoneBridge:
 
     # -- log and chat ---------------------------------------------------
 
-    def _log(self, entry: dict) -> None:
+    def _log(self, entry: dict, path: Path | None = None) -> None:
         entry = dict(entry)
         entry.setdefault("ts", time.time())
         try:
-            path = log_path()
+            path = path or log_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             with os.fdopen(fd, "a", encoding="utf-8") as fh:

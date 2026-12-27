@@ -1,0 +1,299 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070d">
+<title>Downloads — Sepian apps</title>
+<link rel="icon" href="/static/icons/icon-192.png">
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #07070d;
+    --edge: #1b1d27;
+    --text: #e9e6ef;
+    --muted: #9494a5;
+    --amber: #ffc400;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+  }
+  .page {
+    max-width: 680px;
+    margin: 0 auto;
+    padding: 0 20px 64px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 0 8px;
+  }
+  .back {
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 600;
+    text-decoration: none;
+    border: 1px solid var(--edge);
+    border-radius: 999px;
+    padding: 6px 12px;
+  }
+  .back:hover { color: var(--text); border-color: #33374a; }
+  .tag {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--amber);
+  }
+  h1 {
+    margin: 18px 0 6px;
+    font-size: clamp(30px, 7vw, 44px);
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+  }
+  .lede {
+    margin: 0 0 26px;
+    color: var(--muted);
+    font-size: 17px;
+  }
+  h2.app {
+    margin: 42px 0 6px;
+    padding-top: 26px;
+    border-top: 1px solid var(--edge);
+    font-size: clamp(24px, 5vw, 32px);
+    line-height: 1.15;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .app-lede {
+    margin: 0 0 16px;
+    color: var(--muted);
+    font-size: 16px;
+  }
+  .download {
+    display: block;
+    padding: 20px 22px;
+    border-radius: 16px;
+    background: var(--amber);
+    color: #14100a;
+    text-decoration: none;
+    box-shadow: 0 12px 30px rgba(255, 196, 0, 0.16);
+  }
+  .download:hover { background: #ffd23a; }
+  .download:active { transform: translateY(1px); }
+  .download-title {
+    display: block;
+    font-size: 20px;
+    font-weight: 800;
+  }
+  .download-sub {
+    display: block;
+    margin-top: 2px;
+    font-size: 13px;
+    font-weight: 600;
+    opacity: 0.75;
+  }
+  .note {
+    margin: 12px 0 0;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  h3 {
+    margin: 26px 0 8px;
+    font-size: 15px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  ol, ul { margin: 0; padding-left: 22px; }
+  li { margin: 8px 0; }
+  b { color: var(--amber); font-weight: 700; }
+  .rule {
+    margin: 42px 0 0;
+    padding-top: 18px;
+    border-top: 1px solid var(--edge);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .rule p { margin: 4px 0; }
+  a.plain { color: var(--text); }
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="top">
+    <a class="back" href="/">Sepian</a>
+    <span class="tag">Android apps</span>
+  </div>
+
+  <h1>Downloads</h1>
+  <p class="lede">Android apps from Sepian. Open a downloaded file on your phone to
+    install it. Android asks you to allow installs from your browser the first time.</p>
+
+  <h2 class="app">HoMo Phone</h2>
+  <p class="app-lede">The home screen for Sepian. It shows Adam with the
+    Heard box, the dock and the Apps drawer; the Sepian button opens the full
+    Sepian page (ds.sepian6.com). Apps has a Lock screen button that locks
+    the     phone with the Adam lock screen, the Browser button opens HoMo
+    Phone Browser, and the Market button opens HoMo Market: the list of
+    Sepian's own apps, with an Install button for each app. The Tunes,
+    Vision and Write buttons open HoMo Tunes (song search and playback),
+    HoMo Vision (your audio, video and images) and HoMo Write (the
+    document editor). These three come inside HoMo Phone and also show in
+    Android's app list. HoMo Phone starts in wake mode: it listens for "Adam".
+    If the screen is off when Adam wakes and answers, the screen turns on to
+    the Adam lock screen and he speaks there. If the screen is on, Adam's
+    reply plays on the screen you are using; it does not open the lock screen.
+    The Adam lock screen does not open by itself when the screen turns off.
+    Adam also waves on the Adam lock screen, the live wallpaper and the home
+    screen when he waves in the Sepian page.</p>
+
+  <a class="download" href="/sepian-owner.apk?v=4.12" download="SepianOwner.apk">
+    <span class="download-title">Download HoMo Phone 4.12</span>
+    <span class="download-sub">SepianOwner.apk · version 4.12 · 2.8 MB · Android 7.0 and newer</span>
+  </a>
+
+  <h2 class="app">HoMo Rainbow</h2>
+  <p class="app-lede">Control the WiZ bulbs on your Wi-Fi, pick a colour, and run light effects.</p>
+
+  <a class="download" href="/static/homo-rainbow.apk?v=1.8" download="HoMoRainbow.apk">
+    <span class="download-title">Download HoMo Rainbow</span>
+    <span class="download-sub">HoMoRainbow.apk · 85 KB · Android 7.0 and newer</span>
+  </a>
+
+  <h3>What it does</h3>
+  <ul>
+    <li><b>Set up a bulb.</b> Use this for a new bulb or a reset bulb. Turn the
+      bulb off and on 3 times, 1 to 2 seconds apart, until it pulses blue. Keep
+      the phone on your 2.4 GHz home Wi-Fi. If the phone is on the 5 GHz band,
+      the app stops and tells you to switch to 2.4 GHz, because WiZ bulbs use
+      only 2.4 GHz. Tap <b>Scan for lights</b>. Lights found over Bluetooth
+      show under <b>Nearby on Bluetooth</b>. Tap a Bluetooth light to select it for setup.
+      Type the Wi-Fi name and password, then tap <b>Set up bulb</b>.
+      The app sends the details over Wi-Fi in both ESP-TOUCH encodings (V1 and
+      V2) and waits for the bulb to join. Allow <b>Location</b> when the app
+      asks, so it can read the Wi-Fi name and router address. The bulb joins in
+      10 to 60 seconds, then it is selected in the list.</li>
+    <li><b>Find the bulbs.</b> Put the phone on the same Wi-Fi as the bulbs. Allow
+      <b>Nearby devices</b> (Wi-Fi and Bluetooth) when the app asks (Android 13
+      and newer). Tap <b>Scan for lights</b>. Scan uses Wi-Fi broadcast, the WiZ
+      registration message, a sweep of every address on the Wi-Fi, and a
+      Bluetooth scan for nearby WiZ devices. Tap a light to include or exclude
+      it. The app saves your lights.</li>
+    <li><b>Bluetooth nearby.</b> Scan lists WiZ devices it finds over Bluetooth
+      under <b>Nearby on Bluetooth</b>. Bluetooth shows WiZ devices in pairing
+      mode or for a few minutes after power-on. Tap one to select it for setup,
+      then use <b>Set up bulb</b>. The app tells you when the selected light
+      joins Wi-Fi.</li>
+    <li><b>Control.</b> Use <b>All on</b>, <b>All off</b>, and the brightness
+      slider (10 to 100 per cent).</li>
+    <li><b>Pick a colour.</b> The <b>Colour</b> card has 14 colour buttons: red,
+      orange, amber, yellow, green, cyan, blue, purple, violet, magenta, pink,
+      warm white, white and cool white. Tap a colour to set every selected
+      light to it; a running effect stops. The app saves your colour.</li>
+    <li><b>Effects.</b> Pick one effect, then tap <b>Start</b>:
+      <b>Rainbow</b> sets every selected light to red, then a light moves to
+      the next colour at each step: red, orange, yellow, green, blue, indigo,
+      violet. <b>Chase</b> changes one light at a time and the others hold;
+      <b>All together</b> changes every light at once. The default step is 3
+      seconds; the slider sets 0.5 to 10.25 seconds.
+      <b>Fire</b> flickers each light in red, orange and amber.
+      <b>Fade</b> blends the selected colour with its opposite colour and back.
+      <b>Party</b> flashes random bright colours.
+      <b>Police</b> alternates red and blue across the lights.
+      <b>Strobe</b> flashes white.
+      <b>Candle</b> gives a slow warm flicker.
+      <b>Breathe</b> fades the selected colour up and down.
+      <b>Effect for each light</b> shows a button for each selected light.
+      Tap it to pick <b>Main effect</b> (the effect above) or a different
+      effect for that light. Different lights can then run different
+      effects at the same time, for example Fire on one light and
+      Rainbow on another.
+      <b>Next colour</b> moves one step by hand. <b>Stop</b> leaves each light
+      on the colour it reached.</li>
+    <li><b>Screen off.</b> A notification stays on while an effect runs, so the
+      effect keeps going in the background.</li>
+  </ul>
+
+  <h3>If Scan finds no lights</h3>
+  <ul>
+    <li>Allow <b>Nearby devices</b> (Wi-Fi and Bluetooth) when the app asks
+      (Android 13 and newer).</li>
+    <li>Check that the phone and the bulbs are on the same Wi-Fi. The screen shows
+      the phone's Wi-Fi IP address when no bulb answers.</li>
+    <li>Bluetooth shows WiZ devices near the phone. Power the bulb off and on,
+      then tap <b>Scan for lights</b> again within a few minutes. Turn on
+      Location on Android 11 and older for a Bluetooth scan.</li>
+    <li>In the WiZ app, open <b>Settings</b>, <b>Security</b> and turn on
+      <b>Allow local</b>.</li>
+    <li>Some routers block traffic between Wi-Fi devices. In that case, add a
+      light by its IP address in the app.</li>
+  </ul>
+
+  <h2 class="app">Little Tom's Big Tape</h2>
+  <p class="app-lede">An app that turns your phone into a ruler. Measure small things
+    on the screen, or measure big things from a photo.</p>
+
+  <a class="download" href="/static/tape-measure.apk" download="little-toms-big-tape.apk">
+    <span class="download-title">Download Little Tom's Big Tape</span>
+    <span class="download-sub">little-toms-big-tape.apk · 49 KB · Android 5.0 and newer</span>
+  </a>
+
+  <h3>How it measures</h3>
+  <ul>
+    <li><b>On the screen.</b> The top of the screen is a ruler with millimetre marks.
+      Drag the two round handles over the thing. It shows the length in cm and in
+      inches.</li>
+    <li><b>From a photo.</b> Take a photo of the thing with a bank card next to it. Tap
+      the two ends of the card, then tap the two ends of the thing. The app works out
+      the length.</li>
+  </ul>
+
+  <h3>Set the true size first</h3>
+  <p>Every screen is a little different, so the app does not know how big its own
+    pixels are until you tell it. Tap <b>Calibrate</b>, put a bank card flat on the
+    glass and line its short edge up with the yellow bar. Then tap <b>Save</b>.</p>
+  <p>You only do this once. Without it the ruler can be off by a few per cent.</p>
+
+  <h3>What it cannot do</h3>
+  <ul>
+    <li>The screen ruler stops at the size of your screen. Use a tape for longer
+      things.</li>
+    <li>The photo mode needs the card and the thing at the same distance from the
+      camera, and flat to it. A photo taken at an angle gives a wrong number.</li>
+  </ul>
+
+  <h2 class="app">Computational Life — Grant Argument</h2>
+  <p class="app-lede">A detailed argument for computational life, based on
+    the Sepian ("Adam") system. It explains what computational life means,
+    what Sepian already does, how to test it, and how to keep it safe. Use it
+    as a base for grant applications.</p>
+
+  <a class="download" href="/computational-life.md?download=1" download="computational-life-grant-argument.md">
+    <span class="download-title">Download the argument</span>
+    <span class="download-sub">computational-life-grant-argument.md · Markdown · about 6,200 words</span>
+  </a>
+  <p class="note"><a class="plain" href="/computational-life.md" target="_blank" rel="noopener">Read it in the browser</a></p>
+
+  <div class="rule">
+    <p><b>HoMo Rainbow</b> version 1.8 · Android 7.0 and newer · controls WiZ
+      bulbs only on your local Wi-Fi; no cloud account, no ads.</p>
+    <p><b>Little Tom's Big Tape</b> version 1.0 · Android 5.0 and newer · no ads, no network
+      use, no permissions but the camera.</p>
+    <p><b>HoMo Phone</b> version 4.12 · Android 7.0 and newer · the
+      home screen app. Adam can read the phone's GPS location and open
+      turn-by-turn directions on the phone. Adam says the destination out
+      loud on the phone before the map opens; allow Location when Android
+      asks.</p>
+    <p>These apps are signed with a test key, so they are for your own phone, not for
+      the Play Store.</p>
+  </div>
+</main>
+</body>
+</html>

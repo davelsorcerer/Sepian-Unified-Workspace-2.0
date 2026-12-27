@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Sepian — web interface</title>
+<title>HoMo os-Sepian ui — web interface</title>
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0d1220">
 <link rel="manifest" href="/static/manifest.webmanifest">
@@ -13,7 +13,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sepian">
-<link rel="stylesheet" href="/static/app.css?v=65">
+<link rel="stylesheet" href="/static/app.css?v=77">
 <link rel="stylesheet" href="/static/house.css?v=19">
 <link rel="stylesheet" href="/static/kiosk.css?v=1">
 </head>
@@ -22,7 +22,7 @@
 
 <header class="app-header">
   <div class="brand">
-    <h1>Sepian</h1>
+    <h1><span class="brand-main">HoMo</span> <span class="brand-sub">os-</span><span class="brand-main">Sepian</span> <span class="brand-sub">ui</span></h1>
     <p class="subtitle">Unified Workspace 2.0 — web interface</p>
   </div>
   <p id="status" class="status" role="status" aria-live="polite">Status: connecting…</p>
@@ -35,7 +35,7 @@
     <button type="button" id="btn-vis" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-vis">Vision</button>
     <button type="button" id="btn-life" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-life">Life</button>
     <button type="button" id="btn-soc" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-soc">Social</button>
-    <button type="button" id="btn-plugins" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-plugins">Apps</button>
+    <button type="button" id="btn-plugins" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-plugins">Plugins</button>
     <button type="button" id="btn-device" class="tb" aria-haspopup="true" aria-expanded="false" aria-controls="menu-device">Device</button>
   </nav>
 
@@ -50,7 +50,7 @@
     <a class="menu-link" href="/phone" title="Adam's telephone number and calls">Phone <span class="menu-note">his number and calls</span></a>
   </div>
 
-  <!-- The HoMo apps live in one menu instead of a button each. The ids are
+  <!-- The HoMo plugins live in one menu instead of a button each. The ids are
        unchanged, so every existing launcher hookup still finds them. -->
   <div id="menu-plugins" class="menu plugins-menu" role="menu" aria-labelledby="btn-plugins" hidden>
     <button type="button" id="btn-homo" class="homo-launch" title="Launch HoMo Browser">
@@ -85,6 +85,9 @@
             title="Play Gary the Crystal Grabber" data-action="open_gary">
       <span class="beat-mark" aria-hidden="true">◆</span> HoMo Gary
     </button>
+    <button type="button" id="btn-write" class="homo-launch" title="Launch HoMo Write">
+      <span class="beat-mark" aria-hidden="true">✎</span> HoMo Write
+    </button>
   </div>
 
   <!-- Lights: every way to drive the WiZ bulbs. The beat entries that used
@@ -92,6 +95,8 @@
        effects, each also available on the beat of the music. Every entry
        posts its data-action to /api/action. -->
   <div id="menu-lights" class="menu lights-menu" role="menu" aria-labelledby="btn-lights" hidden>
+    <p class="hint" id="lights-house" role="status" aria-live="polite">House: checking…</p>
+    <p class="hint" id="lights-beat-note" hidden>Beat modes use the audio on the computer running Sepian. They work for the Home house only.</p>
     <p class="hint" role="none">Music</p>
     <button type="button" id="btn-beat-lights" class="homo-launch"
             title="Start or stop the lights pulsing to the beat of the music"
@@ -218,6 +223,7 @@
   <div id="menu-qs" class="menu" role="menu" aria-labelledby="btn-qs" hidden>
     <button role="menuitemcheckbox" type="button" id="mi-dev" aria-checked="false" data-toggle="dev_mode">Dev Mode</button>
     <button role="menuitemcheckbox" type="button" id="mi-game" aria-checked="false" data-toggle="game_mode" title="Build complete games: plan, write, run, test and fix. Every edit and command still needs your approval.">Game Mode</button>
+    <button role="menuitemcheckbox" type="button" id="mi-uncensored" aria-checked="false" data-toggle="uncensored" title="Switch Adam's main model to the local uncensored Qwen model. Switch off to go back to the previous model. The Supervisor keeps its own model.">Uncensored Model</button>
     <hr>
     <button role="menuitem" type="button" data-action="save_settings">Save All Settings</button>
   </div>
@@ -283,6 +289,8 @@
     <p id="face-desc" class="sr-only">Sepian is idle and looking straight ahead.</p>
     <div class="stage-tools">
       <span id="wide-state" class="hint" role="status" aria-live="polite"></span>
+      <button type="button" class="btn small primary" id="btn-abc-cartoon"
+              title="Play a 15-minute cartoon: Adam and his friends teach the ABCs.">Play ABC cartoon (15 min)</button>
       <button type="button" class="btn small" id="btn-cartoon"
               aria-pressed="false"
               title="Cartoon mode: a wide stage across the page, shorter than it is wide, while the chat panel steps aside. Press again to bring the chat back.">Cartoon mode</button>
@@ -313,13 +321,19 @@
         <!-- The staff sits behind the body, so the hand can close over it. -->
         <img id="face-kit-staff" class="face-layer" alt="">
         <img id="face-base" class="face-layer" alt="">
+        <!-- The breathing twin of the resting body, faded over it so the
+             arms and shoulders move gently while he stands in place. -->
+        <img id="face-idle" class="face-layer" alt="">
         <img id="face-gaze" class="face-layer" alt="">
         <img id="face-blink" class="face-layer" alt="">
         <!-- The mood picture goes under the mouth frame: the mouth frame is
              cut from the same head, so a mood can stay up while the lips
              move. Turn frames still cover the centered mouth. -->
         <img id="face-mood" class="face-layer" alt="">
+        <!-- Two mouth layers cross-fade, so a new lip shape fades in over
+             the old one while Adam speaks. -->
         <img id="face-viseme" class="face-layer" alt="">
+        <img id="face-viseme-b" class="face-layer" alt="">
         <img id="face-head" class="face-layer" alt="">
         <img id="face-turn" class="face-layer" alt="">
         <img id="face-anim" class="face-layer" alt="">
@@ -390,8 +404,11 @@
           <button type="button" class="btn danger" id="btn-stop">Stop</button>
         </div>
         <div class="composer-more">
-          <button type="button" class="btn small" id="btn-attach">Attach</button>
+          <button type="button" class="btn small" id="btn-attach" title="Attach images or any file to your next message.">Attach</button>
+          <button type="button" class="btn small" id="btn-document" title="Attach a document for Adam to read: PDF, Word .docx, OpenDocument .odt, RTF, PowerPoint .pptx, Excel .xlsx, text, Markdown, CSV and code files.">Document</button>
           <input type="file" id="file-input" multiple hidden>
+          <input type="file" id="document-input" multiple hidden
+                 accept=".pdf,.docx,.odt,.rtf,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.log,.html,.htm,.xml,.yaml,.yml,.py,.js,.ts,.css,.sh,application/pdf,text/plain,text/markdown,text/csv,application/rtf,text/rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.oasis.opendocument.text,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
           <button type="button" class="btn small" id="btn-snap" title="Take a photo with THIS device's camera and attach it to your next message. Needs a secure https page and camera permission.">Photo</button>
           <button type="button" class="btn small" id="btn-listen" title="Turn the microphone listener on or off on the computer that runs Sepian. It listens with that computer's microphone, not this device's.">Computer mic</button>
           <button type="button" class="btn small" id="btn-full" aria-pressed="false" title="Fill the screen with Sepian's head. Talk and Computer mic stay on screen; press again or Esc to go back.">Fullscreen</button>
@@ -434,12 +451,21 @@
 
   <section class="conversation" aria-labelledby="conv-h">
     <h2 id="conv-h" class="sr-only">Conversation</h2>
+    <!-- On a phone the chat shows its newest three lines. Full screen opens
+         the whole history over the page; Reply closes it and puts the
+         cursor in the message box. -->
+    <div class="conv-bar">
+      <span class="conv-title" aria-hidden="true">Chat</span>
+      <button type="button" class="btn small" id="btn-chat-reply" hidden>Reply</button>
+      <button type="button" class="btn small" id="btn-chat-full" aria-pressed="false"
+              title="Show the whole chat, or go back to Adam">Full screen</button>
+    </div>
     <div id="log" class="log" role="log" aria-live="polite" aria-relevant="additions text" aria-atomic="false" tabindex="0">
       <ol id="messages" class="messages"></ol>
     </div>
 
     <!-- The editor is a visit, not a fixed part of the page: it stays folded
-         until Apps > HoMo Coder opens it, and Close puts the chat back. -->
+         until Plugins > HoMo Coder opens it, and Close puts the chat back. -->
     <section id="coder-panel" class="coder-panel" aria-labelledby="coder-h" hidden>
       <div class="coder-bar">
         <h3 id="coder-h">
@@ -745,10 +771,13 @@
 <dialog id="dlg-snap" class="dialog wide" aria-labelledby="snap-h">
   <div class="dialog-body">
     <h2 id="snap-h">Take a photo</h2>
-    <p id="snap-note" class="hint">Live from THIS device's camera. Each photo you take is attached to your next message. <strong>Flip camera</strong> switches between the front and rear cameras on a phone.</p>
+    <p id="snap-note" class="hint">Live from THIS device's camera. Each photo you take is attached to your next message. <strong>Flip camera</strong> switches between the front and rear cameras on a phone. <strong>Let Adam see live</strong> shares this camera with Adam's camera vision until you stop or close this window.</p>
     <video id="snap-video" class="camera-stream" playsinline muted autoplay></video>
+    <p id="snap-share-note" class="hint" role="status" aria-live="polite"></p>
     <menu class="dialog-actions">
       <button type="button" class="btn" id="snap-switch">Flip camera</button>
+      <button type="button" class="btn" id="snap-share" aria-pressed="false"
+              title="Share this device's camera live with Adam. While you share, his camera vision uses this camera instead of the USB camera.">Let Adam see live</button>
       <button type="button" class="btn primary" id="snap-take">Use this photo</button>
       <button type="button" class="btn" id="snap-close">Close</button>
     </menu>
@@ -759,7 +788,7 @@
 <dialog id="dlg-unlock" class="dialog" aria-labelledby="unlock-h">
   <div class="dialog-body">
     <h2 id="unlock-h">Password required</h2>
-    <p class="hint">Chatting stays open. Settings, Files and the other HoMo apps open only with the password saved on this computer in <code>~/sepian_server_mount/web_password</code>.</p>
+    <p class="hint">Chatting stays open. Settings, Files and the other HoMo plugins open only with the password saved on this computer in <code>~/sepian_server_mount/web_password</code>.</p>
     <form id="unlock-form">
       <label for="unlock-password">Password</label>
       <input id="unlock-password" name="password" type="password" autocomplete="current-password" required>
@@ -776,7 +805,7 @@
 <dialog id="dlg-account" class="dialog" aria-labelledby="account-h">
   <div class="dialog-body">
     <h2 id="account-h">Your Sepian account</h2>
-    <p class="hint" id="account-status">Not signed in. An account keeps your conversation saved and lets Sepian know your name. It does not open the settings or files pages.</p>
+    <p class="hint" id="account-status">Not signed in. An account saves your conversation for your house and lets Sepian know your name. It does not open the settings or files pages.</p>
     <form id="account-form">
       <label for="account-user">Username</label>
       <input id="account-user" name="user" type="text" autocomplete="username"
@@ -789,9 +818,39 @@
         <button type="submit" class="btn primary" id="account-submit">Sign in</button>
         <button type="button" class="btn" id="account-create">Create account</button>
         <button type="button" class="btn" id="account-signout" hidden>Sign out</button>
+        <button type="button" class="btn" id="account-houses">Houses and accounts…</button>
         <button type="button" class="btn" id="account-close">Close</button>
       </menu>
     </form>
+    <p id="account-house" class="hint" hidden></p>
+    <div id="account-house-setup" class="hint" hidden></div>
+    <form id="account-house-form" class="inline" hidden>
+      <label for="account-house-name">Create your house</label>
+      <input id="account-house-name" name="house_name" type="text"
+             maxlength="40" placeholder="Cabin" autocomplete="off" required>
+      <button type="submit" class="btn primary">Create house</button>
+    </form>
+  </div>
+</dialog>
+
+<!-- ============ Lights houses (owner) ============ -->
+<dialog id="dlg-lights-houses" class="dialog wide" aria-labelledby="houses-h">
+  <div class="dialog-body">
+    <h2 id="houses-h">Lights houses and accounts</h2>
+    <p class="hint">Each login account controls the lights at one house and shares that house's chat. Home is this computer's local network; its account chat is separate from this computer's local chat. A helper runs on a device at each other house. This page needs the owner password.</p>
+    <div id="houses-list"></div>
+    <form id="house-create-form" class="inline">
+      <label for="house-name">Add a house</label>
+      <input id="house-name" type="text" required maxlength="40" placeholder="Cabin" autocomplete="off">
+      <button type="submit" class="btn primary">Add house</button>
+    </form>
+    <h3>Accounts</h3>
+    <p class="hint">Pick the house each account can control. "No house" hides the light controls for that account.</p>
+    <div id="houses-accounts"></div>
+    <p id="houses-error" class="warn" role="alert" hidden></p>
+    <menu class="dialog-actions">
+      <button type="button" class="btn" id="houses-close">Close</button>
+    </menu>
   </div>
 </dialog>
 
@@ -812,8 +871,8 @@
   </div>
 </dialog>
 
-<script src="/static/launchbar.js?v=6"></script>
-<script src="/static/app.js?v=98"></script>
+<script src="/static/launchbar.js?v=8"></script>
+<script src="/static/app.js?v=134"></script>
 <script src="/static/kiosk.js?v=1"></script>
 <script src="/static/house.js?v=20"></script>
 <script>

@@ -24,6 +24,7 @@ import time
 from collections import Counter, deque
 
 import cv2
+import numpy as np
 
 # The detector is normally launched as plugins/person_detector.py, so the
 # project root is one level up. Add it before importing the local registry.
@@ -207,13 +208,199 @@ def load_haar_cascade():
     sys.exit(1)
 
 
+# ----------------------------------------------------------------------
+# Neural face detector (YuNet) on the GPU
+# ----------------------------------------------------------------------
+# YuNet is a small face detector: a 230 KB ONNX model, a few milliseconds a
+# frame on the GTX 1070 Ti. The old Haar cascade took about half a second a
+# frame on the CPU, which kept one core busy all the time.
+YUNET_MODEL_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)),
+    "face_detection_yunet_2023mar.onnx")
+YUNET_INPUT_SIZE = 640
+YUNET_NMS_THRESHOLD = 0.3
+YUNET_MIN_FACE = 20          # pixels; ignore tiny false detections
+# "" picks CUDA first and falls back to the CPU. "cpu" skips the GPU,
+# "haar" uses the old cascade. Override with SEPIAN_FACE_DEVICE.
+FACE_DEVICE = os.environ.get("SEPIAN_FACE_DEVICE", "").strip().lower()
+try:
+    YUNET_SCORE_THRESHOLD = float(
+        os.environ.get("SEPIAN_FACE_SCORE", "0.6"))
+except ValueError:
+    YUNET_SCORE_THRESHOLD = 0.6
+
+
+def _preload_cuda_libraries():
+    """Expose the CUDA/cuDNN libraries that live inside the venv to ORT.
+
+    onnxruntime-gpu opens its CUDA provider with dlopen. The nvidia-*-cu12
+    wheels that PyTorch installed keep their libraries under
+    site-packages/nvidia/<name>/lib, which is not on the loader search
+    path. Loading them here with RTLD_GLOBAL lets ORT find them without
+    touching the system library paths.
+    """
+    import ctypes
+    import glob
+    import site
+    import sysconfig
+
+    roots = []
+    for key in ("purelib", "platlib"):
+        try:
+            value = sysconfig.get_paths().get(key)
+        except Exception:
+            value = None
+        if value:
+            roots.append(value)
+    try:
+        roots.extend(site.getsitepackages())
+    except Exception:
+        pass
+
+    pending = []
+    for root in dict.fromkeys(roots):
+        pending.extend(sorted(glob.glob(os.path.join(
+            root, "nvidia", "*", "lib", "*.so*"))))
+    # cuDNN and cuBLAS pieces depend on each other, so retry the ones that
+    # fail until no more of them load.
+    for _ in range(6):
+        if not pending:
+            break
+        failed = []
+        for path in pending:
+            try:
+                ctypes.CDLL(path, mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                failed.append(path)
+        if len(failed) == len(pending):
+            break
+        pending = failed
+
+
+class YunetFaceDetector:
+    """YuNet face boxes through ONNX Runtime, on the GPU when possible."""
+
+    def __init__(self, model_path=YUNET_MODEL_FILE, prefer_gpu=True):
+        if not os.path.isfile(model_path):
+            raise FileNotFoundError(model_path)
+        if prefer_gpu and FACE_DEVICE != "cpu":
+            _preload_cuda_libraries()
+        import onnxruntime as ort
+
+        providers = []
+        if prefer_gpu and FACE_DEVICE != "cpu":
+            providers.append(("CUDAExecutionProvider", {
+                "device_id": 0,
+                "arena_extend_strategy": "kSameAsRequested",
+                "gpu_mem_limit": 256 * 1024 * 1024,
+                "do_copy_in_default_stream": True,
+            }))
+        providers.append("CPUExecutionProvider")
+        self.session = ort.InferenceSession(model_path, providers=providers)
+        active = self.session.get_providers()
+        self.device = ("cuda" if "CUDAExecutionProvider" in active
+                       else "cpu")
+        self.score_threshold = YUNET_SCORE_THRESHOLD
+        self.nms_threshold = YUNET_NMS_THRESHOLD
+        self._input_name = self.session.get_inputs()[0].name
+        self._output_names = [o.name for o in self.session.get_outputs()]
+
+    def detect(self, image, score_threshold=None):
+        """Return an (N, 4) int array of face boxes (x, y, w, h)."""
+        if image is None or getattr(image, "size", 0) == 0:
+            return np.empty((0, 4), dtype=int)
+        if image.ndim == 2:
+            image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        height, width = image.shape[:2]
+        if not height or not width:
+            return np.empty((0, 4), dtype=int)
+
+        # The model takes a fixed 640x640 input. A camera frame (640x480)
+        # goes into the top-left with zero padding below it; larger images
+        # are scaled down to fit first.
+        scale = min(1.0, YUNET_INPUT_SIZE / float(max(height, width)))
+        if scale < 1.0:
+            resized = cv2.resize(
+                image,
+                (max(1, int(round(width * scale))),
+                 max(1, int(round(height * scale)))),
+                interpolation=cv2.INTER_AREA)
+        else:
+            resized = image
+        canvas = np.zeros((YUNET_INPUT_SIZE, YUNET_INPUT_SIZE, 3),
+                          dtype=np.uint8)
+        shown_h, shown_w = resized.shape[:2]
+        shown_h = min(shown_h, YUNET_INPUT_SIZE)
+        shown_w = min(shown_w, YUNET_INPUT_SIZE)
+        canvas[:shown_h, :shown_w] = resized[:shown_h, :shown_w]
+        blob = np.ascontiguousarray(
+            canvas.transpose(2, 0, 1)[None]).astype(np.float32)
+
+        outputs = self.session.run(
+            self._output_names, {self._input_name: blob})
+        data = dict(zip(self._output_names, outputs))
+        threshold = (self.score_threshold if score_threshold is None
+                     else float(score_threshold))
+
+        boxes = []
+        scores = []
+        for stride in (8, 16, 32):
+            cells = YUNET_INPUT_SIZE // stride
+            cls = np.clip(
+                data[f"cls_{stride}"].reshape(cells, cells), 0.0, 1.0)
+            obj = np.clip(
+                data[f"obj_{stride}"].reshape(cells, cells), 0.0, 1.0)
+            bbox = data[f"bbox_{stride}"].reshape(cells, cells, 4)
+            score_map = np.sqrt(cls * obj)
+            rows, cols = np.where(score_map >= threshold)
+            for row, col in zip(rows, cols):
+                cx = (col + float(bbox[row, col, 0])) * stride
+                cy = (row + float(bbox[row, col, 1])) * stride
+                box_w = float(np.exp(bbox[row, col, 2])) * stride
+                box_h = float(np.exp(bbox[row, col, 3])) * stride
+                x1 = max(0.0, (cx - box_w / 2.0) / scale)
+                y1 = max(0.0, (cy - box_h / 2.0) / scale)
+                x2 = min(float(width), (cx + box_w / 2.0) / scale)
+                y2 = min(float(height), (cy + box_h / 2.0) / scale)
+                if x2 - x1 < YUNET_MIN_FACE or y2 - y1 < YUNET_MIN_FACE:
+                    continue
+                boxes.append([int(round(x1)), int(round(y1)),
+                              int(round(x2 - x1)), int(round(y2 - y1))])
+                scores.append(float(score_map[row, col]))
+
+        if not boxes:
+            return np.empty((0, 4), dtype=int)
+        keep = cv2.dnn.NMSBoxes(
+            boxes, scores, threshold, self.nms_threshold)
+        if keep is None or len(keep) == 0:
+            return np.empty((0, 4), dtype=int)
+        indices = np.asarray(keep).reshape(-1)
+        return np.asarray([boxes[int(i)] for i in indices], dtype=int)
+
+
+def load_detector():
+    """YuNet on the GPU, then the Haar cascade as the fallback."""
+    if FACE_DEVICE != "haar":
+        try:
+            detector = YunetFaceDetector()
+            where = ("GPU (CUDA)" if detector.device == "cuda" else "CPU")
+            print(f"Face detector: YuNet 2023mar on {where} ✓", flush=True)
+            return detector
+        except Exception as exc:                       # noqa: BLE001
+            sys.stderr.write(
+                f"WARNING: YuNet unavailable ({exc}); using Haar cascade\n")
+    return load_haar_cascade()
+
+
 def _show_preview(title, image) -> bool:
     """Draw the debug window only when OpenCV has a GUI backend.
 
-    The project venv ships opencv-python-headless (no GTK/Qt), and the
-    detector runs as a background service here, so the window is optional
-    instead of a hard crash on imshow.
+    A detector launched by the manager runs as a service with no display.
+    cv2.imshow there aborts the whole process (Qt cannot open the display),
+    which is not a Python error, so check for a display first.
     """
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        return False
     try:
         cv2.imshow(title, image)
         return True
@@ -229,15 +416,18 @@ def _close_previews() -> None:
 
 
 def _detect_faces(face_cascade, gray):
-    """Find faces with a strict pass, then a contrast-enhanced fallback.
+    """Find faces with the neural detector, or the old Haar cascade.
 
-    A single Haar pass at the old defaults was too brittle for this webcam:
-    a normally-lit face at 640x480 disappeared between frames. The fallback
-    keeps false positives in check by only running when the strict pass
-    returns nothing, and by requiring at least three neighbouring detections.
+    ``face_cascade`` is a YunetFaceDetector or a cv2.CascadeClassifier (the
+    fallback). A colour frame or a gray frame is accepted; YuNet gets the
+    colour frame, Haar gets gray.
     """
     if gray is None or getattr(gray, "size", 0) == 0:
         return ()
+    if hasattr(face_cascade, "detect"):
+        return face_cascade.detect(gray)
+    if getattr(gray, "ndim", 2) == 3:
+        gray = cv2.cvtColor(gray, cv2.COLOR_BGR2GRAY)
 
     faces = face_cascade.detectMultiScale(
         gray,
@@ -303,7 +493,7 @@ def _is_usable_enrollment_crop(crop, face_cascade):
 
     The presence detector can false-positive on bright walls, skin, or a
     shirt. Saving one of those crops teaches LBPH the wrong pattern, so a
-    second strict face detection is required on the crop itself.
+    second face detection is required on the crop itself.
     """
     if crop is None or getattr(crop, "size", 0) == 0:
         return False
@@ -313,16 +503,11 @@ def _is_usable_enrollment_crop(crop, face_cascade):
         return False
     if float(cv2.Laplacian(gray, cv2.CV_64F).var()) < 40.0:
         return False
-    faces = face_cascade.detectMultiScale(
-        gray,
-        scaleFactor=HAAR_SCALE_FACTOR,
-        minNeighbors=HAAR_MIN_NEIGHBORS,
-        minSize=(30, 30),
-        flags=cv2.CASCADE_SCALE_IMAGE,
-    )
-    if len(faces) == 0:
+    faces = _detect_faces(face_cascade, gray)
+    boxes = np.asarray(faces)
+    if boxes.ndim != 2 or len(boxes) == 0:
         return False
-    x, y, w, h = max(faces, key=lambda box: box[2] * box[3])
+    x, y, w, h = max(boxes, key=lambda box: box[2] * box[3])
     return (w * h) / max(1, gray.shape[0] * gray.shape[1]) >= 0.20
 
 
@@ -535,7 +720,7 @@ def _take_camera_back(timeout: float = 15.0):
     return None
 
 
-def _recognise_once(cap, face_cascade, registry, wait: float = 8.0):
+def _recognise_once(cap, detector, registry, wait: float = 8.0):
     """Look for a recognised face for a few seconds; None when there is none."""
     deadline = time.time() + wait
     registry.refresh_if_changed()
@@ -545,8 +730,8 @@ def _recognise_once(cap, face_cascade, registry, wait: float = 8.0):
             time.sleep(0.05)
             continue
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = _detect_faces(face_cascade, gray)
-        if faces:
+        faces = _detect_faces(detector, frame)
+        if len(faces):
             largest = max(faces, key=lambda face: face[2] * face[3])
             name, _confidence = registry.recognize(_crop_face(gray, largest))
             if name:
@@ -555,7 +740,7 @@ def _recognise_once(cap, face_cascade, registry, wait: float = 8.0):
     return None
 
 
-def _hand_off(cap, face_cascade, registry, name):
+def _hand_off(cap, detector, registry, name):
     """Give the camera to the hand mouse, then check back to keep it going.
 
     Returns the camera for the normal detection loop, or None if it could not
@@ -572,7 +757,7 @@ def _hand_off(cap, face_cascade, registry, name):
         cap = _take_camera_back()
         if cap is None:
             return None
-        again = _recognise_once(cap, face_cascade, registry)
+        again = _recognise_once(cap, detector, registry)
         if again is None:
             hand_session.end_session()
             print("[HANDOFF] nobody recognised; hand mouse is off", flush=True)
@@ -639,8 +824,7 @@ def _draw_face(display, box, name=None, confidence=None):
 # Main detector
 # ----------------------------------------------------------------------
 def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
-    face_cascade = load_haar_cascade()
-    print("Haar cascade loaded ✓")
+    detector = load_detector()
 
     # A hand session may already be running (started by an earlier detector,
     # or by another Sepian). Wait for it rather than fighting over the camera.
@@ -700,7 +884,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
                 continue
 
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = _detect_faces(face_cascade, gray)
+            faces = _detect_faces(detector, frame)
             display = frame.copy()
             # One hand reading per frame, shared by the signal and the preview.
             hand = _hand_point(frame)
@@ -731,7 +915,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
                     # A session may have finished while we were looking at
                     # this frame; only start one when there is still nobody
                     # pointing.
-                    cap = _hand_off(cap, face_cascade, registry, name)
+                    cap = _hand_off(cap, detector, registry, name)
                     if cap is None:
                         return 0
                     present = False
@@ -823,7 +1007,7 @@ def enroll_face(name, samples=20, face_dir=FACE_DIR, cam_index=CAM_INDEX,
         sys.stderr.write("ERROR: --samples must be a number\n")
         return 2
 
-    face_cascade = load_haar_cascade()
+    detector = load_detector()
     cap, opened_index, opened_backend = open_camera(cam_index)
     if cap is None:
         return 1
@@ -853,7 +1037,7 @@ def enroll_face(name, samples=20, face_dir=FACE_DIR, cam_index=CAM_INDEX,
                 continue
             frame_no += 1
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            faces = _detect_faces(face_cascade, gray)
+            faces = _detect_faces(detector, frame)
             display = frame.copy()
 
             if len(faces) > 0:
@@ -863,7 +1047,7 @@ def enroll_face(name, samples=20, face_dir=FACE_DIR, cam_index=CAM_INDEX,
                               (0, 255, 0), 2)
                 if frame_no % 3 == 0:
                     crop = _crop_face(frame, largest)
-                    if _is_usable_enrollment_crop(crop, face_cascade):
+                    if _is_usable_enrollment_crop(crop, detector):
                         filename = f"face_{next_number + captured:04d}.jpg"
                         path = os.path.join(person_dir, filename)
                         if cv2.imwrite(path, crop):

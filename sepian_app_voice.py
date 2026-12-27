@@ -51,6 +51,17 @@ class AppVoice:
 
     def _on_wake(self, text):
         self._display("System", f"Wake word heard: '{text}'", system=True)
+        # A silent background run must never keep the user waiting after
+        # they say the wake word. Cancel it now and answer the command next.
+        if (getattr(self, "_turn_active", False)
+                and (getattr(self, "_camera_silent_turn", False)
+                     or getattr(self, "_subconscious_turn", False))):
+            try:
+                self.cancel_event.set()
+            except Exception:
+                pass
+            print("[VOICE] wake word stops the silent background run",
+                  flush=True)
         if _wake_mode_of(self.cfg) == "acknowledge":
             # The chime is the whole acknowledgement -- nothing is being
             # recorded, so the status must not promise a command.
@@ -62,7 +73,7 @@ class AppVoice:
         self._set_head_state("LISTENING")
 
     def _on_command(self, cmd_text, speaker=None, direct=True, observed=False,
-                    origin=NO_ORIGIN):
+                    origin=NO_ORIGIN, chat=""):
         if not cmd_text: return
         voice = getattr(self, "voice", None)
         # A web recording passes its own speaker explicitly. Hardware speech
@@ -85,14 +96,20 @@ class AppVoice:
                     voice.last_speaker = None
                 except Exception:
                     pass
-        # Last line of defence: a recorder that was already running when
-        # TTS began can hand back a fragment after playback starts. The
-        # recorder now aborts, but never let a late transcript start a
-        # query here either — the new query would stop the reply and make
-        # Adam answer words he never heard. Barge-off means speech during
-        # playback is intentionally ignored.
+        # A reply may still be playing when the user speaks into the app.
+        # Words that match Adam's own reply are his echo: drop them so he
+        # never answers himself. Anything else is the user talking over
+        # him, so keep it and answer it as soon as the reply finishes. The
+        # old code dropped every one of these, which is why a sentence
+        # spoken during a reply was silently lost.
         if voice is not None and voice._tts_active.is_set():
-            print(f"[VOICE] ignored command captured during TTS: "
+            if self._is_tts_echo(cmd_text):
+                print(f"[VOICE] ignored TTS echo: {cmd_text[:70]!r}",
+                      flush=True)
+                return
+            self._pending_voice_prompt = (cmd_text, dict(speaker or {}),
+                                          bool(direct), origin, chat)
+            print(f"[VOICE] reply still speaking; kept command for next: "
                   f"{cmd_text[:70]!r}", flush=True)
             return
         # The manager may be waiting for the name of an unknown face.  This
@@ -103,6 +120,24 @@ class AppVoice:
             print("[VOICE] enrollment reply handled", flush=True)
             return
         if self._turn_active:
+            # A silent background reflection or camera check can be stopped
+            # by a spoken prompt. Keep the prompt and replay it once the
+            # cancelled run has unwound, so the user's words get answered
+            # next. A normal reply in flight is still protected here.
+            silent_camera = getattr(self, "_camera_silent_turn", False)
+            if getattr(self, "_subconscious_turn", False) or silent_camera:
+                label = ("camera check" if silent_camera
+                         else "silent background run")
+                print(f"[VOICE] spoken prompt stops the {label}; "
+                      "answering it next", flush=True)
+                self._pending_voice_prompt = (cmd_text,
+                                              dict(speaker or {}),
+                                              bool(direct), origin, chat)
+                try:
+                    self.cancel_event.set()
+                except Exception:
+                    pass
+                return
             print(f"[Sepian] Query already in progress, ignoring voice command",
                   flush=True)
             return
@@ -211,7 +246,7 @@ class AppVoice:
             if not self._conversation_gate_enabled():
                 direct = True
             else:
-                self._queue_ambient_command(cmd_text, speaker, origin)
+                self._queue_ambient_command(cmd_text, speaker, origin, chat)
                 return
         # Boundary Layer: a stranger at the mic gets the same "no" a
         # stranger at the keyboard would. Voice used to be the way straight
@@ -236,6 +271,11 @@ class AppVoice:
         # Accepted (not swallowed by _turn_active or the boundary gate) —
         # timestamped proof the utterance entered the pipeline at all.
         print(f"[VOICE] command accepted: {cmd_text[:70]!r}", flush=True)
+        # A clip sent by a browser page names the chat it is watching, so
+        # the spoken turn and its reply land in that same transcript.
+        if chat:
+            normalize = getattr(self, "_normalize_chat", None)
+            self._turn_chat = normalize(chat) if callable(normalize) else chat
         # Show who actually spoke when voice ID recognised them; an
         # unidentified voice still reads as "User".
         self._display(self._user_label(speaker), cmd_text, from_user=True)
@@ -253,6 +293,7 @@ class AppVoice:
             self._begin_user_turn()
         except Exception:
             pass
+        self._mark_person_turn()
         self.messages.append({"role": "user", "content": cmd_text})
         self._save_chat_history()
         # Offer the peer a copy of what David just said, so it can step in
@@ -268,7 +309,61 @@ class AppVoice:
         self._pending_turn_origin = None if origin is NO_ORIGIN else origin
         self._query_llm()
 
-    def _queue_ambient_command(self, cmd_text, speaker, origin=NO_ORIGIN):
+    @staticmethod
+    def _speech_words(text):
+        """Lower-case words only, for comparing a clip with a reply."""
+        import re
+        return re.findall(r"[a-z0-9']+", str(text or "").lower())
+
+    def _is_tts_echo(self, cmd_text):
+        """True when a transcript is only Adam's own voice coming back.
+
+        The page pauses its microphone while the reply plays, but a clip
+        sent just before playback starts can still overlap it, and other
+        pages or room speakers can feed the reply back into a mic. Compare
+        the words with the reply text: the same phrase, or most of its
+        words, means echo. A different sentence is the user, so it is kept.
+        """
+        spoken = ""
+        head = getattr(self, "head", None)
+        if head is not None:
+            getter = getattr(head, "get_tts_text", None)
+            if callable(getter):
+                try:
+                    spoken = str(getter() or "")
+                except Exception:
+                    spoken = ""
+            if not spoken:
+                spoken = str(getattr(head, "_tts_text", "") or "")
+        if not spoken:
+            try:
+                for message in reversed(self.messages[-4:]):
+                    if message.get("role") == "assistant":
+                        spoken = str(message.get("content") or "")
+                        break
+            except Exception:
+                spoken = ""
+        said = self._speech_words(cmd_text)
+        heard = self._speech_words(spoken)
+        if not said or not heard:
+            return False
+        spoken_phrase = " ".join(heard)
+        if len(said) >= 2 and " ".join(said) in spoken_phrase:
+            return True
+        if len(said) < 4:
+            return False
+        pool = {}
+        for word in heard:
+            pool[word] = pool.get(word, 0) + 1
+        hits = 0
+        for word in said:
+            if pool.get(word, 0) > 0:
+                hits += 1
+                pool[word] -= 1
+        return hits >= max(4, int(len(said) * 0.7))
+
+    def _queue_ambient_command(self, cmd_text, speaker, origin=NO_ORIGIN,
+                               chat=""):
         """Map one conversation-mode utterance without blocking Tk.
 
         The Supervisor is a separate cloud call. It must never freeze the
@@ -281,7 +376,7 @@ class AppVoice:
                 queue = []
                 self._conversation_queue = queue
             if len(queue) < 8:
-                queue.append((cmd_text, speaker, origin))
+                queue.append((cmd_text, speaker, origin, chat))
             else:
                 print("[SUPERVISOR] conversation queue full; dropping "
                       "ambient turn", flush=True)
@@ -302,13 +397,13 @@ class AppVoice:
                     "stay quiet.", "reason": "check failed",
                 }
             self._after(0, self._resume_ambient_command, cmd_text,
-                        speaker, decision, origin)
+                        speaker, decision, origin, chat)
 
         threading.Thread(target=worker, name="sepian-conversation",
                          daemon=True).start()
 
     def _resume_ambient_command(self, cmd_text, speaker, decision,
-                                origin=NO_ORIGIN):
+                                origin=NO_ORIGIN, chat=""):
         """Tk thread: show the clue, then answer only if Adam was addressed."""
         self._conversation_pending = False
         self._conversation_decision = decision
@@ -317,16 +412,32 @@ class AppVoice:
                 self.supervisor.mark_user_active()
             except Exception:
                 pass
+            # The clue is an Internal chat line. Put it in the chat the clip
+            # came from, so the phone or browser that spoke sees the
+            # supervisor's decision. Without this target it went to the
+            # shared "main" chat and vanished from the speaker's transcript.
+            target = ""
+            if chat:
+                normalize = getattr(self, "_normalize_chat", None)
+                target = normalize(chat) if callable(normalize) else chat
+                self._turn_chat = target
             self._show_supervisor_clue(decision)
             if not decision.get("respond"):
+                if target:
+                    self._turn_chat = None
+                    self._turn_user = ""
                 print(f"[VOICE] supervisor: not addressed to Adam "
                       f"({cmd_text[:60]!r})", flush=True)
                 return
+            if target:
+                # _on_command sets this chat again once its gates pass.
+                self._turn_chat = None
+                self._turn_user = ""
             # Re-enter the normal voice path as an explicitly observed turn,
             # so the map is not appended twice and boundary/TTS checks still
             # run.
             self._on_command(cmd_text, speaker, direct=True, observed=True,
-                             origin=origin)
+                             origin=origin, chat=chat)
         finally:
             queue = getattr(self, "_conversation_queue", None)
             if queue:
@@ -413,6 +524,11 @@ class AppVoice:
             self.head.clear_tts_text()
             self.head.set_state("IDLE")
         except: pass
+        # A command kept while Adam was speaking is answered now.
+        try:
+            self._replay_pending_voice_prompt()
+        except Exception as e:
+            print(f"[VOICE] queued prompt replay failed: {e}", flush=True)
 
     def _bind_push_to_talk(self):
         """Bind the push-to-talk hotkeys.
@@ -495,6 +611,16 @@ class AppVoice:
     def _interrupt(self):
         self.cancel_event.set()
         self.tts.stop()
+        # If Adam was speaking a whisper he chose to voice himself, a stop
+        # is feedback that the interruption landed: record it as interrupted.
+        try:
+            supervisor = getattr(self, "supervisor", None)
+            if (supervisor is not None
+                    and supervisor.has_pending_feedback()):
+                supervisor.record_feedback("interrupted",
+                                           text="user interrupted")
+        except Exception:
+            pass
         # Stop free-radio playback too; otherwise the Stop button silences
         # Adam but leaves the ffplay stream running in the background.
         try:

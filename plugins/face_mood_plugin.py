@@ -98,10 +98,12 @@ class FaceMoodPlugin(SepianPlugin):
         self.app = app
 
     def get_description(self):
-        return ("Cosmetic facial expressions: each command is a picture in "
-                "sepianfacemood/ (filename = tool name) or a subfolder "
-                "there, whose pictures play as an animation; a one-frame "
-                "base combo holds a still body pose.")
+        return ("Facial expressions and moods that help clarify meaning: "
+                "each command is a picture in sepianfacemood/ (filename = "
+                "tool name) or a subfolder there, whose pictures play as an "
+                "animation; a one-frame base combo holds a still body pose. "
+                "Cosmetic in side effects only: use a fitting expression to "
+                "show tone and intent.")
 
     # ------------------------------------------------------------------
     # Discovery
@@ -222,6 +224,9 @@ class FaceMoodPlugin(SepianPlugin):
         if callable(getattr(head, "play_sequence", None)):
             if "sequence" not in commands:
                 commands.append("sequence")
+        # A name can be both a mood picture and a folder (shrug, stressed,
+        # surprised); the face wins, so list each command only once.
+        commands = list(dict.fromkeys(commands))
         return commands
 
     # ------------------------------------------------------------------
@@ -313,10 +318,26 @@ class FaceMoodPlugin(SepianPlugin):
             return {"ok": True, "mood": None, "cleared": True,
                     "available": available}
 
+        # On a display with a portrait art manifest, a mood picture wins
+        # over a combo folder of the same name (happy, sad, angry,
+        # surprised, stressed, shrug). A mood picture keeps his face on
+        # screen while he speaks, because the browser has per-mood mouth
+        # frames for it; a still combo freezes the mouth. Other combos
+        # (wave, bow, laugh, slap and so on) still play as actions.
+        assets = getattr(head, "face_assets", None)
+        mood_pictures = set()
+        if assets is not None:
+            try:
+                mood_pictures = {str(k).lower()
+                                 for k in (assets.manifest.get("moods") or {})}
+            except Exception:
+                mood_pictures = set()
+        prefer_mood = stem in mood_pictures
+
         # A subfolder = a frame sequence: plays one frame per 0.75s,
         # looping, for `duration` seconds (default 30). A combo.json
         # duration gives a base pose its own default hold.
-        if stem in anims:
+        if stem in anims and not prefer_mood:
             duration = args.get("duration", args.get("seconds"))
             if duration in (None, ""):
                 duration = self._anim_default_duration(stem)
@@ -336,7 +357,7 @@ class FaceMoodPlugin(SepianPlugin):
                     else None,
                     "available": available}
 
-        if stem not in by_lower:
+        if stem not in by_lower and not prefer_mood:
             return {
                 "ok": False,
                 "error": (f"no mood picture or animation folder named "
@@ -344,7 +365,7 @@ class FaceMoodPlugin(SepianPlugin):
                 "available": available,
             }
 
-        mood = by_lower[stem]
+        mood = by_lower.get(stem, stem)
         duration = args.get("duration", args.get("seconds"))
         if not head.set_mood(mood, duration):
             return {"ok": False,

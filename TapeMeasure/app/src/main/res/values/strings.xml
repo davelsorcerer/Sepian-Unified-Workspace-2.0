@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Tape Measure</string>
+    <string name="app_name">Little Tom\'s Big Tape</string>
     <string name="calibrate">Calibrate</string>
     <string name="hint">Drag the two handles. Calibrate once with a bank card for true size.</string>
     <string name="photo_measure">Photo measure</string>

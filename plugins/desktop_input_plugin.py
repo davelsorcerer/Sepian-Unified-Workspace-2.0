@@ -726,7 +726,7 @@ class DesktopInputPlugin(SepianPlugin if SepianPlugin is not object else object)
         if not model:
             model = "moondream:latest"
         if not url:
-            url = app_url or "http://10.0.0.63:11434"
+            url = app_url or "http://10.0.0.12:11434"
         if not server_type:
             server_type = app_type if model == app_model else "ollama"
         return url, model, server_type, timeout

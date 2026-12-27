@@ -57,7 +57,12 @@ are still the older hand-painted board for the Tk head.
   the shared mouth layer by source-board pixels while that combo is
   active. Use it when a base pose moves the face away from the centre.
 - The `turn/` folder is the desktop example: his head sweeps
-  left → centre → right and loops. `wave/` is the portrait web combo:
+  left → centre → right and loops.   `nod/` is the agreement nod: five full-body frames (neutral, head
+  down, deepest down, back up, neutral) with `combo.json` (`{"mode":
+  "base", "frames": 5, "duration": 1.5, "once": true, "still": true}`).
+  The browser steps them every 260 ms and holds the last neutral frame
+  until the short run ends.
+  `wave/` is the portrait web combo:
   `1-body.png` is the full-body `bodywave` base and is named by
   `combo.json`; `2-wave-a.png`, `3-wave-mid.png`, `4-wave-b.png` and
   `5-wave-mid2.png` are the arm frames painted above it, so the hand rocks
@@ -67,13 +72,35 @@ are still the older hand-painted board for the Tk head.
   gesture is not over in a couple of seconds. The frames are drawn on the
   body's own board, so the wave wears the same face and body as the
   resting body.
+- `thumbsup/` is a four-frame base still combo: neutral body, then the
+  right arm comes up in a fist with the thumb pointing up and a smile,
+  pushes a little higher, and settles. It runs once for 6 seconds and
+  holds the final thumbs-up frame, then the normal body returns.
 - `leftpoint/`, `centerpoint/`, and `rightpoint/` are one-frame base
   poses. Each `1-body.png` is the complete pointing pose and its
   `combo.json` sets `"duration": 10`; the body is held still for ten
-  seconds with no arm animation. All three keep `"viseme_offset"` at
-  `[0, 0]`: the pose is drawn face-forward, so the speaking mouth lands on
-  the drawn face without a shift. While a base combo is active
-  the web face pauses its random resting-body swaps.
+  seconds with no arm animation. Left and right swing that arm out to the
+  side, about 11° below level. Centre folds the right forearm across the
+  chest, shortened, so the hand points forward at the viewer in front of
+  the chest centre. All three keep `"viseme_offset"` at `[0, 0]`: the
+  pose is drawn face-forward, so the speaking mouth lands on the drawn
+  face without a shift. While a base combo is active the web face pauses
+  its random resting-body swaps.
+- **Speak and show an expression together.** `happy`, `sad`, `angry`,
+  `surprised`, `stressed`, `shrug`, `excited`, `uncertain`, `sarcastic` and
+  `singing` have a mood picture in `AdamBody/` and matching
+  `mouth-*-<mood>.png` frames. On the web the picture wins over the combo
+  folder of the same name, and the browser puts the mood mouth over the
+  face while he speaks, so lips move with the expression still showing.
+  Other combos (wave, bow, laugh, slap, shocked, hellsoul, turn, walk and
+  the point poses) stay still combos with a frozen mouth.
+- **Clear background.** Every body frame and combo frame has a transparent
+  background: the source picture's room is cut away with the ISNet
+  segmentation model in `make_adam_body_from_image.py`, so the room
+  picture of the web stage shows behind Adam. Older frames without alpha
+  would cover the room again; rebuild with
+  `venv/bin/python make_adam_body_from_image.py` after changing the
+  source picture.
 - `shrug/` is a one-frame base combo. `1-body.png` is the complete shrug
   pose; it replaces the body for 3 seconds, then returns to the normal
   body. The old wide `shrug.png` art is kept as `shrug-desktop.png` for
@@ -93,6 +120,19 @@ are still the older hand-painted board for the Tk head.
   shows left → base → right → base → left → base while the torso and legs
   stay in place. `still` hides the shared eyes and mouth so the turn
   overlays are the only face visible.
+- `turn_left/` and `turn_right/` are three-frame full-body turn combos:
+  `1-front.png` faces forward, `2-turning.png` is halfway, and
+  `3-turned.png` holds the turn. `combo.json` sets
+  `{"mode": "base", "frames": 3, "duration": 2.4, "once": true,
+  "still": true}`, so he turns to look to that side, holds it, then faces
+  front again. `turn_right/` is the same art mirrored, and both front
+  frames are identical.
+- `walk/` is a six-frame full-body walk cycle (`1-walk.png` to
+  `6-walk.png`) with `combo.json` `{"mode": "base", "frames": 6,
+  "duration": 4.2, "still": true}`. His legs take alternating raised
+  steps, the arms swing the opposite way, and the upper body rises a
+  little on each passing step. It loops on the spot for about four
+  seconds, then the normal body returns.
 - `slap/` is a three-frame full-body self-slap. `1-slap.png` is the
   wind-up, `2-slap.png` the impact, and `3-slap.png` the held grin.
   `combo.json` sets `{"mode": "base", "frames": 3, "duration": 4.4,

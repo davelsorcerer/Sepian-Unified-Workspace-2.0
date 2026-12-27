@@ -1069,6 +1069,16 @@ class ManagerPlugin:
                     # Store description for potential use by the model
                     if self._app:
                         self._app.last_camera_description = description
+                        # Let the camera watcher record it now, so a person
+                        # or watch item reaches Adam without waiting for
+                        # the next background poll.
+                        ctx = getattr(self._app, "camera_context", None)
+                        record = getattr(ctx, "record_observation", None)
+                        if callable(record):
+                            try:
+                                record(description)
+                            except Exception:
+                                pass
                 else:
                     print(f"[CAMERA] Description failed: {result.get('error')}", flush=True)
             except Exception as e:
