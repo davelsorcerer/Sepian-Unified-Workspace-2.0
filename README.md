@@ -30,10 +30,17 @@ combines:
 - **Identity and boundaries.** A Boundary Layer remembers who is speaking
   (by voice, face, or signed-in account), limits what each person can ask,
   and lets Adam refuse requests that cross your limits.
+- **Adam on your Android phone.** The HoMo Phone app
+  (`android/Owner`) makes the phone another home for Adam. Adam is the
+  home screen and app launcher, the custom lock screen and the live
+  wallpaper. The phone can listen for the wake word and wake the screen
+  when Adam answers. It connects to your Sepian server for voice and text
+  chat and phone tools such as sending SMS, and includes the HoMo Phone
+  browser and companion apps for Market, Tunes, Vision and Write.
 - **Several ways to use it.** Run it as a desktop app (Tkinter), in a web
-  browser on the same computer or on your LAN, or use the HoMo desktop
-  session: a small Linux desktop with its own window manager, panel and
-  manager app.
+  browser on the same computer or on your LAN, use the HoMo desktop
+  session (a small Linux desktop with its own window manager, panel and
+  manager app), or use HoMo Phone on Android.
 - **Your choice of AI model.** Use local models through Ollama-compatible
   APIs, or hosted models such as OpenRouter, Groq, Google Gemini and
   NVIDIA. Different tasks can use different models.
