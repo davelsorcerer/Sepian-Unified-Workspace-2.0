@@ -1,5 +1,9 @@
 # Sepian Unified Workspace 2.0
 
+<p align="center">
+  <img src="AdamBody/base.png" alt="Adam, the Sepian AI" width="320">
+</p>
+
 `sepianai.py` split into small, concern-based files — same behaviour, no
 7,600-line monolith. Everything here is only what Sepian actually loads.
 
