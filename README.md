@@ -36,7 +36,9 @@ combines:
   home screen and app launcher, the custom lock screen and the live
   wallpaper. The phone can listen for the wake word and wake the screen
   when Adam answers. It connects to your Sepian server for voice and text
-  chat and phone tools such as sending SMS, and includes the HoMo Phone
+  chat and phone tools such as sending SMS. The phone shares its GPS, so
+  Adam can tell you where you are and open turn-by-turn directions with
+  Adam's HoMo Navigation on your phone. HoMo Phone also includes its own
   browser and companion apps for Market, Tunes, Vision and Write. The
   separate Little Tom's Big Tape app measures with the screen, a photo,
   or any object you know the length of.
