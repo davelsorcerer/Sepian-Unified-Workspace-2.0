@@ -42,12 +42,10 @@ Sepian is written in Python and runs on Linux. It is released under the
 MIT License. The rest of this README explains installation, the desktop
 and web interfaces, and how each subsystem works.
 
-## Project layout
+## Layout
 
 `sepianai.py` split into small, concern-based files — same behaviour, no
 7,600-line monolith. Everything here is only what Sepian actually loads.
-
-## Layout
 
 ```
 sepianai.py            entry point: original import block, re-exports of the
