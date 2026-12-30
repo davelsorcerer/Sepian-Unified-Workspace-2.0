@@ -1472,34 +1472,52 @@ def _account_chat(account):
     return web_accounts.chat_key(account.get("key"))
 
 
+def _browser_chat(key):
+    """True for a browser's own connection id, not a saved chat key.
+
+    House chats (h-…) and account chats (u-…) are named by the server,
+    and the default chat is shared with the voice loop; a page may not
+    pick any of those for its own conversation.
+    """
+    text = str(key or "").strip()
+    if not text or text == DEFAULT_CHAT:
+        return False
+    if text.startswith(("h-", "u-")):
+        return False
+    return not web_accounts.is_saved_chat(text)
+
+
 def _connection_chat(request, value=None):
     """The chat a request belongs to.
 
-    A signed-in account uses the saved chat of its house. Every house,
-    including Home, has one shared saved chat; the Home house chat is kept
-    apart from the computer's local chat. An account with no house keeps
-    its own saved chat. The house comes from the account record, never
-    from the request.
+    Every browser gets the id its page made up: one chat per connection,
+    so two tabs or two browsers never share a conversation. This holds
+    for a signed-in account too: the browser keeps its own conversation,
+    and only an id the page cannot use (a saved house/account chat or the
+    default chat) falls back to the account's saved chat.
 
-    Eva2's own connections all share one conversation -- the machine's own,
-    kept in the default chat -- so a second local tab continues the chat
-    instead of splitting it, and the voice loop and console land there too.
-    Any other device gets the id its page made up: one chat per
-    connection. A page that sends no id (an older cached copy, or storage
-    blocked) still gets a chat of its own, keyed to its address, instead of
-    falling into Eva2's conversation.
+    With no page id, a signed-in account uses the saved chat of its house
+    (or its own saved chat). Every house, including Home, has one shared
+    saved chat; the Home house chat is kept apart from the computer's
+    local chat. The house comes from the account record, never from the
+    request. A request from this machine uses the default chat, so the
+    voice loop, the console and older cached pages land there; any other
+    device without an id gets a chat keyed to its address.
     """
 
     account = _account_for(request)
+    text = str(value or "").strip()
+    page_chat = text if _CHAT_ID_RE.match(text) else ""
+    if page_chat and (not account or _browser_chat(page_chat)):
+        return page_chat
     if account:
         key = _account_chat(account)
         if key:
             return key
+    if page_chat:
+        return page_chat
     if _from_this_machine(request):
         return DEFAULT_CHAT
-    text = str(value or "").strip()
-    if _CHAT_ID_RE.match(text):
-        return text
     client = (_forwarded_client(request)
               or str(getattr(request, "remote", "") or "").strip())
     if client:
@@ -5138,6 +5156,37 @@ not open the settings or files pages.</p>
         return web.Response(body=data, content_type=mime or "audio/mpeg",
                             headers={"Cache-Control": "private, max-age=3600"})
 
+    async def api_phone_sms_state(request):
+        """The text the HoMo Phone app should send now (owner site only)."""
+        bad = guard(request)
+        if bad:
+            return bad
+        await asyncio.to_thread(sepian_phone.note_phone_seen)
+        return web.json_response({
+            "ok": True,
+            "sms": await asyncio.to_thread(sepian_phone.pending_phone_text),
+        })
+
+    async def api_phone_sms_ack(request):
+        """The HoMo Phone app reports that it sent (or could not send) a text."""
+        bad = guard(request)
+        if bad:
+            return bad
+        if not same_origin(request):
+            return web.json_response({"ok": False, "error": "bad origin"},
+                                     status=403)
+        try:
+            data = await request.json()
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        rid = str(data.get("id") or "")
+        sent = bool(data.get("ok", True))
+        error = str(data.get("error") or "")[:200]
+        return web.json_response(await asyncio.to_thread(
+            sepian_phone.acknowledge_phone_text, rid, sent, error))
+
     server = web.Application(
         client_max_size=32 * 1024 * 1024,
         middlewares=[account_gate, password_gate, no_cross_site_writes],
@@ -5409,6 +5458,8 @@ not open the settings or files pages.</p>
     server.router.add_post("/api/phone/contacts", api_phone_contacts)
     server.router.add_get("/api/phone/contact.vcf", api_phone_vcf)
     server.router.add_get("/api/phone/recording", api_phone_recording)
+    server.router.add_get("/api/phone/sms", api_phone_sms_state)
+    server.router.add_post("/api/phone/sms/ack", api_phone_sms_ack)
     server.router.add_get("/api/launcher", api_launcher_state)
     server.router.add_post("/api/launcher", api_launcher_set)
     server.router.add_post("/api/location", api_location_set)

@@ -35,11 +35,11 @@
     ".sepian-bar .lb-launch {",
     "  display: inline-flex; align-items: center; gap: 7px;",
     "  padding: 4px 11px 4px 6px; border-radius: 999px;",
-    "  border: 1px solid rgba(255, 49, 92, 0.42);",
-    "  background: linear-gradient(180deg, rgba(255, 49, 92, 0.24), rgba(255, 49, 92, 0.1));",
+    "  border: 1px solid rgba(94, 218, 252, 0.42);",
+    "  background: linear-gradient(180deg, rgba(94, 218, 252, 0.24), rgba(94, 218, 252, 0.1));",
     "  font-weight: 700;",
     "}",
-    ".sepian-bar .lb-launch:hover { background: rgba(255, 49, 92, 0.34); }",
+    ".sepian-bar .lb-launch:hover { background: rgba(94, 218, 252, 0.34); }",
     ".sepian-bar .lb-launch img {",
     "  width: 16px; height: 16px; border-radius: 4px; display: block;",
     "}",
@@ -85,7 +85,7 @@
   bar.setAttribute("aria-label", "Sepian launch bar");
   bar.innerHTML = [
     '<a class="lb-launch" href="/" title="Launch Sepian">',
-    '  <img src="/static/icons/icon-192.png" alt="">',
+    '  <img src="/static/icons/icon-192.png?v=2" alt="">',
     "  <span>Sepian</span>",
     "</a>",
     '<span class="lb-where"></span>',

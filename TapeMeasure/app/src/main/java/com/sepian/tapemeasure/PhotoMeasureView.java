@@ -15,8 +15,9 @@ import android.view.View;
 /**
  * A photo with two measuring lines on it.
  *
- * <p>The first line is the reference: the user taps the two ends of something
- * of known length, such as a bank card. The second line is the object to
+ * <p>The scale comes either from a reference line the user draws on something
+ * of known length (the first line), or from the camera's lens data and the
+ * distance to the object (no reference line). The second line is the object to
  * measure. Both lines are kept in the photo's own pixels, so the numbers stay
  * right whatever size the photo is drawn at.</p>
  */
@@ -52,6 +53,7 @@ public class PhotoMeasureView extends View {
     private boolean hasMeasureB;
     private int mode = MODE_SCALE;
     private double scaleMm;
+    private double mmPerPx;
     private Listener listener;
 
     public PhotoMeasureView(Context context) {
@@ -76,6 +78,7 @@ public class PhotoMeasureView extends View {
         hasMeasureA = false;
         hasMeasureB = false;
         scaleMm = 0.0;
+        mmPerPx = 0.0;
         mode = MODE_SCALE;
         layoutBitmap();
         invalidate();
@@ -110,14 +113,33 @@ public class PhotoMeasureView extends View {
         return Math.max(bitmap.getWidth(), bitmap.getHeight());
     }
 
+    /** The photo's diagonal, in its own pixels: what the lens angle spans. */
+    public double bitmapDiagonalPx() {
+        if (bitmap == null) {
+            return 0.0;
+        }
+        return Math.hypot(bitmap.getWidth(), bitmap.getHeight());
+    }
+
     /** The real length of the reference line, in millimetres. */
     public void setScaleMm(double value) {
         scaleMm = value;
+        double reference = referencePx();
+        mmPerPx = reference > 0.0 ? value / reference : 0.0;
         invalidate();
     }
 
+    /** The scale in millimetres per photo pixel, from the distance to the object. */
+    public void setMmPerPx(double value) {
+        if (value > 0.0) {
+            mmPerPx = value;
+            scaleMm = 0.0;
+            invalidate();
+        }
+    }
+
     public boolean hasScale() {
-        return hasScaleA && hasScaleB && scaleMm > 0.0;
+        return mmPerPx > 0.0;
     }
 
     /** The length of the second line, in millimetres, or 0 before it is drawn. */
@@ -125,13 +147,9 @@ public class PhotoMeasureView extends View {
         if (!hasScale() || !hasMeasureA || !hasMeasureB) {
             return 0.0;
         }
-        double reference = referencePx();
-        if (reference <= 0.0) {
-            return 0.0;
-        }
         double measured = Math.hypot(measureB[0] - measureA[0],
                 measureB[1] - measureA[1]);
-        return measured * scaleMm / reference;
+        return measured * mmPerPx;
     }
 
     private void layoutBitmap() {

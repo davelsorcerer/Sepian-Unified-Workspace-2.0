@@ -1117,6 +1117,11 @@ class Supervisor:
         """
         if not self.enabled:
             return False
+        if self.background_paused:
+            # A render owns the card while generation is active. Reloading the
+            # model now would fight the image pipeline for VRAM, so skip until
+            # "Generation over" clears the pause and warms it again.
+            return False
         if str(self.server_type or "").lower() != "ollama":
             return False
         model = self.model

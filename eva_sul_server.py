@@ -238,7 +238,7 @@ def send_frame(conn, obj):
     conn.sendall(data)
 
 
-def handle_peer(conn, addr, node_name, on_event):
+def handle_peer(conn, addr, node_name, on_event, on_ready=None, on_close=None):
     logger.info(f"peer connected from {addr[0]}")
     buf = b""
     # Identity handshake, so we can attribute what arrives.
@@ -258,6 +258,8 @@ def handle_peer(conn, addr, node_name, on_event):
             return
     else:
         logger.info("peer sent no handshake; treating as anonymous")
+    if on_ready is not None:
+        on_ready(conn)
 
     count = 0
     while True:
@@ -277,6 +279,8 @@ def handle_peer(conn, addr, node_name, on_event):
         except Exception as e:
             logger.error(f"handler error: {e}")
     logger.info(f"peer '{peer}' disconnected after {count} message(s)")
+    if on_close is not None:
+        on_close(conn)
     try:
         conn.close()
     except OSError:
@@ -305,7 +309,13 @@ def main(argv=None):
     p.add_argument("--llm-model",
                    default=os.environ.get("OLLAMA_MODEL", "gpt-oss:120b-cloud"))
     p.add_argument("--llm-timeout", type=int, default=90)
+    p.add_argument("--signal-file",
+                   default=os.environ.get("SEPIAN_PERSON_SIGNAL", ""),
+                   help="person-detector signal file to push to connected "
+                        "peers as person_signal events (default: env "
+                        "SEPIAN_PERSON_SIGNAL; empty = off)")
     args = p.parse_args(argv)
+    signal_file = str(args.signal_file or "").strip()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -365,6 +375,25 @@ def main(argv=None):
         logger.info(f"{edit_id}: {verdict.upper()} — {response[:120]}")
         return verdict, response, edit_id
 
+    _peers = []
+    _peers_lock = threading.Lock()
+    _send_locks = {}
+    stop = threading.Event()
+
+    def _send(conn, obj):
+        """Send one frame under a per-connection lock (safe across threads)."""
+        with _peers_lock:
+            lock = _send_locks.get(conn)
+            if lock is None:
+                lock = threading.Lock()
+                _send_locks[conn] = lock
+        try:
+            with lock:
+                send_frame(conn, obj)
+            return True
+        except OSError:
+            return False
+
     def on_event(frame, origin=None):
         event = frame.get("event_name")
         payload = frame.get("payload") or {}
@@ -383,20 +412,15 @@ def main(argv=None):
             }
             targets = [origin] if origin is not None else list(_peers)
             for conn in targets:
-                try:
-                    send_frame(conn, reply)
-                except OSError as e:
-                    logger.error(f"could not deliver verdict: {e}")
+                if not _send(conn, reply):
+                    logger.error("could not deliver verdict")
             return
 
         if event == "ping":
             for conn in ([origin] if origin else list(_peers)):
-                try:
-                    send_frame(conn, {"sender": args.name,
-                                      "event_name": "pong",
-                                      "payload": {}})
-                except OSError:
-                    pass
+                _send(conn, {"sender": args.name,
+                             "event_name": "pong",
+                             "payload": {}})
             return
 
         # ---- peer relay -------------------------------------------------
@@ -426,16 +450,14 @@ def main(argv=None):
                     return
                 _relay_state["rounds"] += 1
             for conn in ([origin] if origin else list(_peers)):
-                try:
-                    send_frame(conn, {
+                if not _send(conn, {
                         "sender": args.name,
                         "event_name": "peer_share",
                         "payload": {"text": answer,
                                     "for": sender,
                                     "re": utterance[:120]},
-                    })
-                except OSError as e:
-                    logger.error(f"could not deliver share: {e}")
+                }):
+                    logger.error("could not deliver share")
             return
 
         # A share is the peer already having spoken up. Terminal: never
@@ -452,13 +474,8 @@ def main(argv=None):
             reply["echoed_by"] = args.name
             targets = [origin] if origin is not None else list(_peers)
             for conn in targets:
-                try:
-                    send_frame(conn, reply)
-                except OSError:
-                    pass
+                _send(conn, reply)
 
-    _peers = []
-    stop = threading.Event()
     # Relay state. A cooldown plus a round cap stop two nodes from trading
     # the same information back and forth indefinitely. Held in a dict so
     # the nested handlers can mutate it without rebinding a closure
@@ -466,6 +483,53 @@ def main(argv=None):
     # easy to get wrong).
     _relay_lock = threading.Lock()
     _relay_state = {"rounds": 0, "last": 0.0}
+
+    def _read_signal_file():
+        """The local person-detector signal, or None when nobody is seen."""
+        if not signal_file:
+            return None
+        try:
+            with open(signal_file, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError, TypeError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def _signal_frame(data):
+        return {
+            "sender": args.name,
+            "event_name": "person_signal",
+            "payload": {"present": bool(data), "signal": data or {}},
+        }
+
+    def _on_ready(conn):
+        """Track a peer and send it the current presence signal at once."""
+        with _peers_lock:
+            if conn not in _peers:
+                _peers.append(conn)
+        if signal_file:
+            _send(conn, _signal_frame(_read_signal_file()))
+
+    def _on_close(conn):
+        with _peers_lock:
+            if conn in _peers:
+                _peers.remove(conn)
+            _send_locks.pop(conn, None)
+
+    def _watch_signal():
+        """Push the person detector's signal to connected peers on change."""
+        last_raw = ""
+        while not stop.is_set():
+            data = _read_signal_file()
+            raw = json.dumps(data, sort_keys=True) if data else ""
+            if raw != last_raw:
+                last_raw = raw
+                frame = _signal_frame(data)
+                with _peers_lock:
+                    targets = list(_peers)
+                for conn in targets:
+                    _send(conn, frame)
+            time.sleep(0.15)
 
     def shutdown(signum, _frame):
         logger.info("shutting down")
@@ -478,6 +542,11 @@ def main(argv=None):
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
+    if signal_file:
+        threading.Thread(target=_watch_signal, daemon=True,
+                         name="person-signal").start()
+        logger.info(f"pushing person signal from {signal_file}")
+
     while not stop.is_set():
         try:
             srv.settimeout(1.0)
@@ -486,10 +555,11 @@ def main(argv=None):
             continue
         except OSError:
             break
-        _peers.append(conn)
-        threading.Thread(target=handle_peer,
-                         args=(conn, addr, args.name, on_event),
-                         daemon=True).start()
+        threading.Thread(
+            target=handle_peer,
+            args=(conn, addr, args.name, on_event),
+            kwargs={"on_ready": _on_ready, "on_close": _on_close},
+            daemon=True).start()
 
     logger.info("stopped")
     return 0

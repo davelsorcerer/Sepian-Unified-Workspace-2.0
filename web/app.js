@@ -36,7 +36,7 @@ if (PUBLIC_MODE) {
     const frame = $(id);
     if (frame) frame.removeAttribute("src");
   }
-  /* The public page shows the new name at the top in Sepian red. */
+  /* The public page shows the new name at the top in brain blue. */
   document.body.classList.add("public-mode");
   document.title = "HoMo os-Sepian ui";
   const brandTitle = $(".app-header .brand h1");

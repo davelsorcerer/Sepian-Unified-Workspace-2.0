@@ -5,14 +5,14 @@
  * navigation is network-first so an updated UI lands as soon as it is served.
  * The one exception is being offline: then the last good shell is used.
  */
-const CACHE = "sepian-shell-v114";
+const CACHE = "sepian-shell-v116";
 const SHELL = [
   "/",
-  "/static/app.css?v=77",
+  "/static/app.css?v=78",
   "/static/app.js?v=134",
   "/static/house.css?v=19",
   "/static/house.js?v=20",
-  "/static/launchbar.js?v=8",
+  "/static/launchbar.js?v=9",
   "/static/kiosk.css?v=1",
   "/static/kiosk.js?v=1",
   "/static/blink.css?v=2",
@@ -47,8 +47,8 @@ const SHELL = [
   "/static/vendor/xterm/xterm.js",
   "/static/vendor/xterm/addon-fit.js",
   "/static/manifest.webmanifest",
-  "/static/icons/icon-192.png",
-  "/static/icons/icon-512.png",
+  "/static/icons/icon-192.png?v=2",
+  "/static/icons/icon-512.png?v=2",
 ];
 
 self.addEventListener("install", (event) => {

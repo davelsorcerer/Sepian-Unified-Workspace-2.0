@@ -113,8 +113,13 @@ body {
   background: var(--bg-2);
   position: relative;
 }
-.brand h1 { margin: 0; font-size: 1.02rem; letter-spacing: 0.02em; color: #ff315c;
-  text-shadow: 0 0 14px rgba(255, 49, 92, 0.32); }
+/* The small logo sits beside the title, with the subtitle under the title. */
+.brand { display: grid; grid-template-columns: auto 1fr; align-items: center;
+  column-gap: 10px; min-width: 0; }
+.brand-logo { width: 34px; height: 34px; grid-row: 1 / span 2; flex: 0 0 auto;
+  border-radius: 8px; object-fit: contain; }
+.brand h1 { margin: 0; font-size: 1.02rem; letter-spacing: 0.02em; color: #5edafc;
+  text-shadow: 0 0 14px rgba(94, 218, 252, 0.32); }
 /* The name reads big and the "os" and "ui" tags stay small beside it. */
 .brand h1 .brand-main { font-size: 1.5em; }
 .brand h1 .brand-sub { font-size: 0.55em; letter-spacing: 0.06em; }
@@ -383,6 +388,7 @@ a.tb { display: inline-flex; align-items: center; text-decoration: none; }
 @media (max-width: 640px) {
   .app-header { padding: 10px 12px 8px; gap: 6px 12px; }
   .brand h1 { font-size: 0.86rem; }
+  .brand-logo { width: 26px; height: 26px; }
   .subtitle { display: none; }
   .status { font-size: 0.8rem; text-align: right; }
   .toolbar { gap: 6px; }
@@ -1965,11 +1971,12 @@ body.public-mode .app-header {
   gap: 4px 10px;
   padding: 6px 12px;
 }
-body.public-mode .brand { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+body.public-mode .brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+body.public-mode .brand-logo { width: 22px; height: 22px; }
 body.public-mode .brand h1 {
   font-size: clamp(0.72rem, 2.2vw, 0.9rem);
-  color: #ff315c;
-  text-shadow: 0 0 14px rgba(255, 49, 92, 0.4);
+  color: #5edafc;
+  text-shadow: 0 0 14px rgba(94, 218, 252, 0.4);
   white-space: nowrap;
 }
 body.public-mode .brand .subtitle { display: none; }

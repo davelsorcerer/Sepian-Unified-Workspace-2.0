@@ -9,8 +9,10 @@ import json
 import os
 import queue
 import sepian_config
+import tempfile
 import threading
 import time
+import urllib.request
 
 from emotion_classifier import EmotionClassifier
 from emotion_engine import EmotionEngine
@@ -628,6 +630,9 @@ class AppCore:
             return
 
         print(f"[SUL] Received '{event_name}' from {sender}", flush=True)
+        if event_name == "person_signal":
+            self._handle_remote_person_signal(payload, sender)
+            return
         try:
             self.bus.emit(event_name, payload)
         except Exception as e:
@@ -640,6 +645,53 @@ class AppCore:
         relay = getattr(self, "peer_relay", None)
         if relay is not None and relay.handle_peer_packet(message):
             return
+
+    def _handle_remote_person_signal(self, payload, sender="node"):
+        """Apply a peer node's presence signal to the local signal file.
+
+        The ManagerPlugin, Boundary Layer and hand pointer already watch
+        this file, so a person detector on the headless node feeds the
+        same code paths as a local detector. The payload carries its
+        source and receive time; the manager ignores it after 15 s if the
+        SUL link dies while someone is still in view.
+        """
+        if not isinstance(payload, dict):
+            return
+        path = os.environ.get(
+            "SEPIAN_PERSON_SIGNAL",
+            os.path.join(_BASE_DIR, "sepian_person_signal"))
+        signal = payload.get("signal")
+        if payload.get("present") and isinstance(signal, dict):
+            data = dict(signal)
+            data["source_node"] = str(sender or "node")
+            data["received_at"] = time.time()
+            directory = os.path.dirname(path) or "."
+            try:
+                os.makedirs(directory, exist_ok=True)
+                fd, temporary = tempfile.mkstemp(
+                    prefix=".sepian_person_signal.", dir=directory)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                        json.dump(data, fh)
+                    os.replace(temporary, path)
+                finally:
+                    if os.path.exists(temporary):
+                        os.remove(temporary)
+            except OSError as exc:
+                print(f"[SUL] could not write person signal: {exc}",
+                      flush=True)
+            return
+        # Nobody in view: remove only a remote-written signal. A local
+        # detector owns its own file and clears it by itself.
+        try:
+            if not os.path.exists(path):
+                return
+            with open(path, encoding="utf-8") as fh:
+                current = json.load(fh)
+            if isinstance(current, dict) and current.get("source_node"):
+                os.remove(path)
+        except (OSError, ValueError, TypeError):
+            pass
 
     def _handle_remote_event(self, event_name, payload):
         """Wraps a local bus event into a SUL packet for the peer node."""
@@ -892,6 +944,7 @@ class AppCore:
         if was_active:
             print("[GENERATION] over: Supervisor and reminders back on",
                   flush=True)
+            self._rewarm_models_after_generation()
         return was_active
 
     def _generation_over(self) -> dict:
@@ -903,6 +956,114 @@ class AppCore:
             "message": ("Supervisor and reminders back on." if resumed
                         else "Nothing was paused."),
         }
+
+    def _rewarm_models_after_generation(self) -> None:
+        """Put the local models back on the GPU after a render is over.
+
+        The image service evicts every Ollama model (keep_alive 0) before a
+        render, and the Supervisor's keep-warm is paused while generation is
+        active. "Generation over" releases an idle image pipeline first, then
+        warms the Supervisor model and, when it is a different local Ollama
+        model, the main one. The work runs in a background thread so the
+        button answers at once; a hosted (NVIDIA) model has nothing to load.
+        """
+        def run():
+            try:
+                import homo_memory
+                homo_memory.optimize(self, True)
+            except Exception as exc:
+                print(f"[GENERATION] local image model release skipped: {exc}",
+                      flush=True)
+            # The separate image service on the model box holds the card with
+            # its cached pipelines; drop them if it is idle so the Ollama
+            # model has room again. A running job is never disturbed.
+            try:
+                manager = getattr(self, "plugin_manager", None)
+                plugin = (manager.get_plugin("ImageGenerationPlugin")
+                          if manager is not None else None)
+                cfg = ((getattr(plugin, "config", None) or {})
+                       if plugin is not None else {})
+                remote = str(cfg.get("remote_url") or "").strip().rstrip("/")
+                if remote:
+                    post = getattr(plugin, "_remote_post", None)
+                    if callable(post):
+                        reply = post("/memory", {"unload_models": True}, cfg,
+                                     timeout=120)
+                    else:
+                        headers = {"Content-Type": "application/json"}
+                        token_env = str(cfg.get("remote_token_env") or "").strip()
+                        token = os.environ.get(token_env, "") if token_env else ""
+                        if token:
+                            headers["X-Image-Token"] = token
+                        request = urllib.request.Request(
+                            remote + "/memory",
+                            data=json.dumps({"unload_models": True}).encode("utf-8"),
+                            headers=headers)
+                        with urllib.request.urlopen(request, timeout=120) as response:
+                            reply = json.loads(response.read() or b"{}")
+                    print("[GENERATION] image service: "
+                          + str(reply.get("summary") or reply.get("error")
+                                or "memory reply received")[:160],
+                          flush=True)
+            except Exception as exc:
+                print(f"[GENERATION] image service release skipped: {exc}",
+                      flush=True)
+            supervisor = getattr(self, "supervisor", None)
+            warm = (getattr(supervisor, "_warm_model", None)
+                    if supervisor is not None else None)
+            if callable(warm):
+                try:
+                    if warm():
+                        print("[GENERATION] Supervisor model reloaded",
+                              flush=True)
+                except Exception as exc:
+                    print(f"[GENERATION] Supervisor reload failed: {exc}",
+                          flush=True)
+            try:
+                if self._rewarm_main_model(supervisor):
+                    print("[GENERATION] main model reloaded", flush=True)
+            except Exception as exc:
+                print(f"[GENERATION] main model reload failed: {exc}",
+                      flush=True)
+
+        threading.Thread(target=run, name="sepian-generation-rewarm",
+                         daemon=True).start()
+
+    def _rewarm_main_model(self, supervisor=None) -> bool:
+        """Load the main Ollama model back into memory after a render.
+
+        Only local Ollama models are warmed; hosted models have nothing to
+        load. When the Supervisor already loaded the same model from the same
+        host, a second request is not needed.
+        """
+        cfg = self.cfg or {}
+        if str(cfg.get("server_type") or "ollama").strip().lower() != "ollama":
+            return False
+        model = str(cfg.get("model") or "").strip()
+        url = str(cfg.get("server_url") or "").strip().rstrip("/")
+        if not model or not url or ":cloud" in model or "-cloud" in model:
+            return False
+        if supervisor is not None:
+            try:
+                if (str(getattr(supervisor, "model", "") or "") == model
+                        and str(getattr(supervisor, "url", "") or "").rstrip("/") == url):
+                    return False
+            except Exception:
+                pass
+        payload = {
+            "model": model,
+            "prompt": "",
+            "keep_alive": str(cfg.get("keep_alive", "30m")),
+            "options": {"num_predict": 1,
+                        "num_ctx": int(cfg.get("num_ctx", 4096) or 4096)},
+        }
+        request = urllib.request.Request(
+            url + "/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=120) as response:
+            response.read()
+        return True
 
     # ------------------------------------------------------------------
     # Detector menu (Menu -> Detector): pick what happens when the person

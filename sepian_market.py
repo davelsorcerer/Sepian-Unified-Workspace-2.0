@@ -73,8 +73,9 @@ def _own_apps() -> list:
             "id": "com.sepian.tapemeasure",
             "name": "Little Tom's Big Tape",
             "summary": "Turn your phone into a ruler. Measure small things "
-                       "on the screen, or big things from a photo.",
-            "version": "1.0",
+                       "on the screen, or big things from a photo, with or "
+                       "without a bank card.",
+            "version": "1.1",
             "apk": base + "/static/tape-measure.apk",
             "file": WEB_DIR / "tape-measure.apk",
             "icon": "",

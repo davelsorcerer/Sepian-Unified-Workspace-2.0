@@ -124,7 +124,7 @@ check("commands registered",
       pl.get_commands() == ["open_video_contacts", "start_video_call",
                              "end_video_call", "sync_video_contacts",
                              "listen_for_calls", "answer_incoming_call",
-                             "decline_incoming_call"])
+                             "decline_incoming_call", "send_message"])
 check("plugin has set_app binding", callable(getattr(pl, "set_app", None)))
 check("unknown command refused",
       pl.execute("nope", {}).get("ok") is False)
@@ -335,6 +335,90 @@ check("default config exposes auto_answer",
 check("pickup refuses with no page / no ring (unit)",
       "no messenger page open" in vsrc
       and "no incoming call ringing right now" in vsrc)
+
+# ---------------- sending messages ----------------
+from plugins.video_call_plugin import (normalize_thread_url,
+                                       normalize_message_text,
+                                       parse_thread_state, parse_composer_text,
+                                       composer_is_empty)
+
+u, e = normalize_thread_url("https://www.messenger.com/t/12345?ref=x")
+check("thread url canonical",
+      u == "https://www.messenger.com/t/12345/" and e is None, repr((u, e)))
+u, e = normalize_thread_url("https://www.messenger.com/e2ee/t/99/")
+check("e2ee thread url accepted",
+      u == "https://www.messenger.com/e2ee/t/99/" and e is None)
+u, e = normalize_thread_url("/t/7")
+check("relative thread path accepted",
+      u == "https://www.messenger.com/t/7/" and e is None)
+check("non-messenger url refused",
+      normalize_thread_url("https://evil.example/t/1")[0] is None)
+check("non-thread messenger url refused",
+      normalize_thread_url("https://www.messenger.com/")[0] is None)
+check("http thread url refused",
+      normalize_thread_url("http://www.messenger.com/t/1")[0] is None)
+b, e = normalize_message_text("  hello there\r\nsecond  ")
+check("message trimmed with newlines normalised",
+      b == "hello there\nsecond" and e is None, repr((b, e)))
+check("empty message refused", normalize_message_text(" \n ")[0] is None)
+check("too long message refused",
+      normalize_message_text("x" * 5000)[0] is None)
+check("composer empty helper strips zero-width",
+      composer_is_empty(" \u200b\ufeff ") is True
+      and composer_is_empty("hi") is False)
+check("thread state parse",
+      parse_thread_state('{"state":"ready","label":"Message"}')
+      == {"state": "ready", "label": "Message", "title": "", "url": ""})
+check("thread state rejects junk",
+      parse_thread_state("nope") is None
+      and parse_thread_state('{"state":"weird"}') is None)
+check("composer text parse",
+      parse_composer_text('{"state":"ready","text":"hi"}') == "hi"
+      and parse_composer_text('{"state":"missing"}') is None)
+check("send JS looks for the contenteditable/role=textbox composer",
+      "contenteditable" in vcp.THREAD_STATE_JS
+      and 'role="textbox"' in vcp.THREAD_STATE_JS
+      and "password" in vcp.THREAD_STATE_JS)
+check("send button JS matches Send / Enter-to-send labels",
+      "press enter to send" in vcp.SEND_BUTTON_JS.lower())
+_hl = vcp.chrome_argv("https://www.messenger.com/t/1", 0, 0, 10, 10, 9001,
+                      browser="/usr/bin/chrome", profile="/tmp/p",
+                      headless=True)
+check("headless argv opens the URL without an app window",
+      "--headless=new" in _hl and "https://www.messenger.com/t/1" in _hl
+      and "--app=https://www.messenger.com/t/1" not in _hl)
+p_send = VideoCallPlugin()
+r = p_send.execute("send_message", {})
+check("send_message without a recipient refused",
+      r.get("ok") is False and "contact name" in (r.get("error") or ""))
+r = p_send.execute("send_message", {"name": "Alice", "message": "   "})
+check("send_message with empty text refused",
+      r.get("ok") is False and "empty" in (r.get("error") or ""))
+r = p_send.execute("send_message", {"url": "https://evil.example/t/1",
+                                    "message": "hi"})
+check("send_message with a non-messenger url refused", r.get("ok") is False)
+check("send_message reuses the live browser or launches headless",
+      "launch_headless(" in vsrc and "close_browser_proc(" in vsrc
+      and "type_and_send(" in vsrc)
+check("keyboard input uses trusted CDP Input events",
+      "Input.insertText" in vsrc and "Input.dispatchKeyEvent" in vsrc
+      and "Input.dispatchMouseEvent" in vsrc)
+check("send_message succeeds only when the message box empties",
+      "_wait_composer_empty" in vsrc
+      and "the message stayed in the message box" in vsrc)
+check("send_message refuses while a call is active or ringing",
+      "a Messenger call is active" in vsrc
+      and "a Messenger call is ringing" in vsrc)
+check("web view opens Messenger in a normal window when it has no pane",
+      "def _pane_geometry" in vsrc and "return (80, 60, 1100, 820)" in vsrc)
+import prompts as _prompts
+_messenger_block = _prompts.messenger_prompt([VideoCallPlugin()]) or ""
+check("system prompt teaches send_message with its args",
+      "send_message" in _messenger_block and "args.name" not in _messenger_block
+      and '"message"' in _messenger_block)
+check("build_system_prompt includes the Messenger block",
+      "FACEBOOK MESSENGER MESSAGES" in _prompts.build_system_prompt(
+          {}, [VideoCallPlugin()]))
 
 # ---------------- Chrome 154 CDP compatibility ----------------
 check("chrome argv allows any DevTools origin",
@@ -860,6 +944,178 @@ if isinstance(_root_cfg, dict) and isinstance(
           == DEFAULT_CALL_GREETING)
 else:
     print("[SKIP] root plugin_config.json is not present")
+
+# ---------------- incoming Facebook messages ----------------
+from plugins.video_call_plugin import (parse_messages,
+                                       parse_messages_payload)
+
+check("messages JS reads unread chat rows and the open thread",
+      "unread" in vcp.MESSAGES_JS.lower()
+      and '[role="main"]' in vcp.MESSAGES_JS
+      and '[dir=auto]' in vcp.MESSAGES_JS
+      and '[dir="auto"]' in vcp.MESSAGES_JS)
+check("messages JS refuses to read the login page",
+      "ready: false" in vcp.MESSAGES_JS
+      and 'input[type="password"]' in vcp.MESSAGES_JS)
+check("messages JS skips Adam's own side of the thread",
+      "> mid" in vcp.MESSAGES_JS and "own message" in vcp.MESSAGES_JS)
+check("messages JS filters delivery/system noise",
+      "active now" in vcp.MESSAGES_JS
+      and "message sent" in vcp.MESSAGES_JS)
+
+_ready, _msgs = parse_messages_payload(json.dumps({
+    "ready": True,
+    "messages": [
+        {"from": "David Bednarz", "text": "  hi   Adam ",
+         "url": "https://www.messenger.com/e2ee/t/1187500027016105/"},
+        {"from": "David Bednarz", "text": "hi Adam",
+         "url": "https://www.messenger.com/e2ee/t/1187500027016105/"},
+        {"from": "", "text": "skip me"},
+        "not a dict",
+    ],
+}))
+check("message payload parsed, deduped and normalised",
+      _ready is True and len(_msgs) == 1
+      and _msgs[0]["from"] == "David Bednarz"
+      and _msgs[0]["text"] == "hi Adam"
+      and _msgs[0]["url"]
+      == "https://www.messenger.com/e2ee/t/1187500027016105/",
+      repr(_msgs))
+check("message payload key is stable",
+      _msgs and _msgs[0]["key"]
+      == "https://www.messenger.com/e2ee/t/1187500027016105/|David Bednarz|hi Adam")
+check("logged-out page is not ready",
+      parse_messages_payload('{"ready": false, "messages": []}')
+      == (False, []))
+check("junk message payload -> not ready / empty",
+      parse_messages_payload(None) == (False, [])
+      and parse_messages_payload("garbage") == (False, [])
+      and parse_messages("null") == [])
+check("bare list payload still accepted",
+      parse_messages('[{"from":"Bob","text":"yo"}]')
+      == [{"key": "|Bob|yo", "from": "Bob", "text": "yo",
+           "url": ""}])
+check("bad thread url is dropped, message kept",
+      parse_messages('{"ready":true,"messages":[{"from":"Bob",'
+                     '"text":"yo","url":"https://evil.example/t/1"}]}')
+      == [{"key": "|Bob|yo", "from": "Bob", "text": "yo",
+           "url": ""}])
+check("watch_messages is on by default",
+      VideoCallPlugin().get_default_config().get("watch_messages") is True)
+
+
+class _MsgApp:
+    def __init__(self):
+        self._turn_active = False
+        self.messages = []
+        self.shown = []
+        self.began = 0
+        self.queries = 0
+
+    def _after(self, ms, fn, *a):
+        fn(*a)
+
+    def _display(self, *args):
+        self.shown.append(args)
+
+    def _begin_user_turn(self):
+        self.began += 1
+
+    def _query_llm(self):
+        self.queries += 1
+
+
+_mp = VideoCallPlugin()
+_mapp = _MsgApp()
+_mp.set_app(_mapp)
+_real_eval_port = vcp.cdp_eval_port
+try:
+    vcp.cdp_eval_port = lambda port, expr, timeout=6.0: json.dumps(
+        {"ready": True, "messages": [
+            {"from": "David", "text": "old unread",
+             "url": "https://www.messenger.com/e2ee/t/7/"}]})
+    _mp._poll_incoming_messages(1)
+    check("first logged-in scan is a silent baseline",
+          _mp._messages_ready is True and not _mp._pending_messages)
+    _mp._flush_pending_messages()
+    check("baseline messages are never handed to Adam",
+          _mapp.queries == 0 and _mapp.messages == [])
+
+    vcp.cdp_eval_port = lambda port, expr, timeout=6.0: json.dumps(
+        {"ready": True, "messages": [
+            {"from": "David", "text": "old unread",
+             "url": "https://www.messenger.com/e2ee/t/7/"},
+            {"from": "David", "text": "new hello",
+             "url": "https://www.messenger.com/e2ee/t/7/"}]})
+    _mp._poll_incoming_messages(1)
+    check("a new message is queued once", len(_mp._pending_messages) == 1)
+    _mp._poll_incoming_messages(1)
+    check("the same message is not queued twice",
+          len(_mp._pending_messages) == 1)
+
+    _mapp._turn_active = True
+    _mp._flush_pending_messages()
+    check("a running turn defers the incoming message",
+          _mapp.queries == 0 and len(_mp._pending_messages) == 1)
+    _mapp._turn_active = False
+    _mp._flush_pending_messages()
+    check("free turn receives the message as a user turn",
+          _mapp.queries == 1 and len(_mapp.messages) == 1
+          and _mapp.messages[0]["role"] == "user"
+          and "Facebook Messenger message from David"
+          in _mapp.messages[0]["content"]
+          and "new hello" in _mapp.messages[0]["content"]
+          and "send_message" in _mapp.messages[0]["content"])
+    check("sender's name is shown in chat, not as a system note",
+          _mapp.shown and _mapp.shown[0][0] == "David"
+          and _mapp.shown[0][1] == "new hello"
+          and _mapp.shown[0][2] is False and _mapp.shown[0][3] is True,
+          repr(_mapp.shown))
+    _mp._flush_pending_messages()
+    check("queue is empty after dispatch",
+          not _mp._pending_messages and _mapp.queries == 1)
+
+    # The login page must not set the baseline; a message arriving after
+    # login is still announced.
+    _lp = VideoCallPlugin()
+    _lapp = _MsgApp()
+    _lp.set_app(_lapp)
+    vcp.cdp_eval_port = lambda port, expr, timeout=6.0: json.dumps(
+        {"ready": False, "messages": []})
+    _lp._poll_incoming_messages(1)
+    check("logged-out poll leaves the baseline unset",
+          _lp._messages_ready is False)
+    vcp.cdp_eval_port = lambda port, expr, timeout=6.0: json.dumps(
+        {"ready": True, "messages": [
+            {"from": "David", "text": "old unread from before",
+             "url": "https://www.messenger.com/e2ee/t/7/"}]})
+    _lp._poll_incoming_messages(1)
+    _lp._flush_pending_messages()
+    check("first logged-in scan after login is the baseline",
+          _lp._messages_ready is True and _lapp.queries == 0)
+    vcp.cdp_eval_port = lambda port, expr, timeout=6.0: json.dumps(
+        {"ready": True, "messages": [
+            {"from": "David", "text": "old unread from before",
+             "url": "https://www.messenger.com/e2ee/t/7/"},
+            {"from": "David", "text": "first after login",
+             "url": "https://www.messenger.com/e2ee/t/7/"}]})
+    _lp._poll_incoming_messages(1)
+    _lp._flush_pending_messages()
+    check("a new message after login is delivered",
+          _lapp.queries == 1 and "first after login" in
+          _lapp.messages[0]["content"])
+finally:
+    vcp.cdp_eval_port = _real_eval_port
+
+check("watch loop polls messages and flushes them when no call rings",
+      "self._poll_incoming_messages(port)" in vsrc
+      and "self._flush_pending_messages()" in vsrc)
+check("incoming messages are held during a call",
+      "if app is None or self._in_call:" in vsrc)
+_prompt_incoming = _prompts.messenger_prompt([VideoCallPlugin()]) or ""
+check("system prompt teaches incoming Messenger messages",
+      "[Facebook Messenger message from" in _prompt_incoming
+      and "send_message" in _prompt_incoming)
 
 print(f"\nfailures: {len(results)}")
 if results:

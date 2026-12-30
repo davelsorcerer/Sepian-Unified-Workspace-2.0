@@ -8,11 +8,12 @@ import android.util.AttributeSet;
 import android.view.View;
 
 /**
- * A bar exactly one bank card short edge long, 53.98 mm, at the current
- * scale.
+ * A bar exactly the length of the object the user is calibrating against, at
+ * the current scale. A bank card (53.98 mm on its short edge) is the default,
+ * but any object of known length works.
  *
- * <p>The user lays a real card on the glass and moves the slider until the
- * card's short edge covers the bar. When they match, the app knows the true
+ * <p>The user lays the real object on the glass and moves the slider until
+ * the object's edge covers the bar. When they match, the app knows the true
  * number of pixels in a millimetre.</p>
  *
  * <p>The bar stands up the screen, not across it: a phone is wider than
@@ -26,6 +27,7 @@ public class CardOutlineView extends View {
     private final float density;
     private final float scaled;
     private float pxPerMm = 6f;
+    private float knownMm = (float) Units.CARD_SHORT_MM;
 
     public CardOutlineView(Context context) {
         this(context, null);
@@ -49,11 +51,23 @@ public class CardOutlineView extends View {
         return pxPerMm;
     }
 
+    /** The real length of the object the bar stands for, in millimetres. */
+    public void setKnownMm(float value) {
+        if (value > 0.5f && value < 1000f) {
+            knownMm = value;
+            invalidate();
+        }
+    }
+
+    public float getKnownMm() {
+        return knownMm;
+    }
+
     @Override
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
 
-        float bar = (float) (Units.CARD_SHORT_MM * pxPerMm);
+        float bar = knownMm * pxPerMm;
         float cx = getWidth() / 2f;
         float cy = (getHeight() + 20f * density) / 2f;
         float top = cy - bar / 2f;
@@ -64,7 +78,7 @@ public class CardOutlineView extends View {
         text.setTypeface(Typeface.DEFAULT);
         text.setTextSize(13f * scaled);
         text.setColor(0xFFB4B4B8);
-        String hint = "Lay the card\u2019s short edge on the bar, then slide until it fits.";
+        String hint = getContext().getString(R.string.calibrate_hint);
         float hintWidth = text.measureText(hint);
         float hintX = Math.max(8f * density,
                 (getWidth() - hintWidth) / 2f);
@@ -78,7 +92,7 @@ public class CardOutlineView extends View {
         paint.setColor(0xFFFFC400);
         canvas.drawLine(cx, top, cx, bottom, paint);
 
-        // A tick across each end, so the card's edge is easy to line up.
+        // A tick across each end, so the object's edge is easy to line up.
         paint.setStrokeWidth(2f * density);
         canvas.drawLine(cx - 30f * density, top, cx + 30f * density, top, paint);
         canvas.drawLine(cx - 30f * density, bottom, cx + 30f * density, bottom,
@@ -87,7 +101,7 @@ public class CardOutlineView extends View {
         text.setTextSize(13f * scaled);
         text.setColor(0xFFFFC400);
         String label = String.format(java.util.Locale.getDefault(), "%.2f mm",
-                Units.CARD_SHORT_MM);
+                knownMm);
         canvas.drawText(label, cx + 34f * density, cy + 5f * density, text);
     }
 }

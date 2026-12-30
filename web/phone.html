@@ -6,7 +6,7 @@
 <title>Adam's phone line</title>
 <meta name="color-scheme" content="dark light">
 <meta name="theme-color" content="#0d1220">
-<link rel="icon" href="/static/icons/icon-192.png" sizes="192x192">
+<link rel="icon" href="/static/icons/icon-192.png?v=2" sizes="192x192">
 <style>
   :root {
     --bg: #0d1220; --panel: #131a2b; --line: #26314a; --fg: #eef2ff;
@@ -23,7 +23,10 @@
     padding: 18px 20px; border-bottom: 1px solid var(--line);
     background: #0a0f1c; position: sticky; top: 0; z-index: 2;
   }
-  header h1 { font-size: 1.25rem; margin: 0; }
+  header h1 { font-size: 1.25rem; margin: 0; color: #5edafc;
+    text-shadow: 0 0 14px rgba(94, 218, 252, 0.32); }
+  .phone-logo { width: 26px; height: 26px; border-radius: 7px;
+    object-fit: contain; flex: 0 0 auto; }
   header .grow { flex: 1; }
   a { color: var(--accent); }
   .back { text-decoration: none; border: 1px solid var(--line);
@@ -91,6 +94,7 @@
 <body>
 <header>
   <a class="back" href="/">← Sepian</a>
+  <img class="phone-logo" src="/static/icons/icon-192.png?v=2" alt="" aria-hidden="true">
   <h1>Adam's phone line</h1>
   <span class="grow"></span>
   <span id="status" class="chip" role="status" aria-live="polite">Loading…</span>

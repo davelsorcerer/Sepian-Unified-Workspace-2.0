@@ -1,0 +1,24 @@
+[Unit]
+Description=Sepian headless node (SUL peer server and person-signal forwarder)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sepian-node
+Group=sepian-node
+WorkingDirectory=/var/lib/sepian-node
+EnvironmentFile=/etc/sepian-node.conf
+Environment=PYTHONUNBUFFERED=1
+# The SUL server pushes this file to connected peers as person_signal events.
+Environment=SEPIAN_PERSON_SIGNAL=/var/lib/sepian-node/sepian_person_signal
+ExecStart=/usr/bin/python3 /opt/sepian-node/eva_sul_server.py
+Restart=always
+RestartSec=5
+MemoryMax=256M
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

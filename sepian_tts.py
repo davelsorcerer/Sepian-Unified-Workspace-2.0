@@ -367,6 +367,11 @@ class TTSManager:
         # the whole tag and its mood word so TTS never says them aloud.
         clean = re.sub(r"<\s*expression\b[^>]*>.*?(?:<\s*/\s*expression\s*>|$)",
                        "", clean, flags=re.DOTALL | re.IGNORECASE).strip()
+        # Asterisks are never spoken: drop bold/italic marks and role-play
+        # action stars before the text goes to speech.
+        if "*" in clean:
+            clean = re.sub(r"[ \t]{2,}", " ", clean.replace("*", ""))
+            clean = re.sub(r"[ \t]+([,.!?;:])", r"\1", clean).strip()
         if not clean: return
         if part:
             # One fragment of a longer reply: keep the hooks the first

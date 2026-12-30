@@ -32,6 +32,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -83,6 +84,10 @@ MAX_REPLY_CHARS = 600
 FIRST_WAIT_S = 1.2
 NEXT_WAIT_S = 7.0
 WAIT_ROUNDS = 2
+# Texts that go through the HoMo Phone app on the owner's Android phone.
+PHONE_TEXT_WAIT_S = 14.0
+PHONE_SEEN_MAX_AGE_S = 45.0
+PHONE_TEXT_MAX_AGE_S = 120.0
 
 
 def phone_home() -> Path:
@@ -107,6 +112,10 @@ def log_path() -> Path:
 
 def text_log_path() -> Path:
     return phone_home() / "phone_texts.jsonl"
+
+
+def sms_path() -> Path:
+    return phone_home() / "phone_sms.json"
 
 
 def clip_dir() -> Path:
@@ -328,6 +337,128 @@ def _read_json(path: Path, fallback):
     except (OSError, ValueError):
         return fallback
     return data if isinstance(data, (dict, list)) else fallback
+
+
+# ---- texts through the owner's Android phone ------------------------------
+
+_SMS_LOCK = threading.RLock()
+_SMS_WAITERS: dict[str, threading.Event] = {}
+_SMS_RESULTS: dict[str, dict] = {}
+
+
+def _sms_read() -> dict:
+    data = _read_json(sms_path(), {})
+    return data if isinstance(data, dict) else {}
+
+
+def _sms_write(data: dict) -> None:
+    path = sms_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, path)
+
+
+def note_phone_seen() -> None:
+    """The HoMo Phone app asked for work; remember that it is connected."""
+    with _SMS_LOCK:
+        stored = _sms_read()
+        stored["seen"] = round(time.time(), 3)
+        _sms_write(stored)
+
+
+def phone_seen(max_age_s: float = PHONE_SEEN_MAX_AGE_S) -> bool:
+    """True when the HoMo Phone app checked in recently."""
+    with _SMS_LOCK:
+        try:
+            seen = float(_sms_read().get("seen") or 0)
+        except (TypeError, ValueError):
+            seen = 0.0
+    return bool(seen and time.time() - seen <= max_age_s)
+
+
+def pending_phone_text() -> dict | None:
+    """The text the HoMo Phone app should send now, or None."""
+    with _SMS_LOCK:
+        stored = _sms_read()
+        pending = stored.get("pending")
+        if not isinstance(pending, dict) or not pending.get("id"):
+            return None
+        try:
+            age = time.time() - float(pending.get("at"))
+        except (TypeError, ValueError):
+            age = PHONE_TEXT_MAX_AGE_S + 1
+        if age > PHONE_TEXT_MAX_AGE_S:
+            stored["pending"] = None
+            _sms_write(stored)
+            return None
+        return dict(pending)
+
+
+def acknowledge_phone_text(request_id: str, ok: bool = True,
+                           error: str = "") -> dict:
+    """The phone reports that it sent (or could not send) the text."""
+    rid = str(request_id or "").strip()
+    message = str(error or "")[:200]
+    matched = False
+    with _SMS_LOCK:
+        stored = _sms_read()
+        pending = stored.get("pending")
+        matched = (isinstance(pending, dict) and bool(rid)
+                   and pending.get("id") == rid)
+        if matched:
+            stored["pending"] = None
+            stored["last"] = {
+                "id": rid, "ok": bool(ok), "to": pending.get("to"),
+                "body": pending.get("body"), "error": message,
+                "at": round(time.time(), 3),
+            }
+            _sms_write(stored)
+            waiter = _SMS_WAITERS.get(rid)
+            if waiter is not None:
+                _SMS_RESULTS[rid] = {"ok": bool(ok), "error": message}
+                waiter.set()
+    if matched:
+        print("[SMS] phone acked " + rid + " ok=" + str(bool(ok))
+              + ((" error=" + message[:120]) if not ok else ""), flush=True)
+    return {"ok": True}
+
+
+def request_phone_text(to: str, body: str,
+                       timeout: float | None = None) -> dict:
+    """Queue a text for the HoMo Phone app and wait for its answer."""
+    wait_s = PHONE_TEXT_WAIT_S if timeout is None else float(timeout)
+    rid = secrets.token_hex(6)
+    request = {"id": rid, "to": to, "body": body,
+               "at": round(time.time(), 3)}
+    waiter = threading.Event()
+    with _SMS_LOCK:
+        stored = _sms_read()
+        stored["pending"] = request
+        _sms_write(stored)
+        _SMS_WAITERS[rid] = waiter
+    waiter.wait(max(0.05, wait_s))
+    with _SMS_LOCK:
+        _SMS_WAITERS.pop(rid, None)
+        result = _SMS_RESULTS.pop(rid, None)
+        stored = _sms_read()
+        pending = stored.get("pending")
+        if isinstance(pending, dict) and pending.get("id") == rid:
+            stored["pending"] = None
+            _sms_write(stored)
+    if result is None:
+        return {"ok": False,
+                "error": ("the HoMo Phone app did not answer; open HoMo "
+                          "Phone on the phone and try again")}
+    if not result.get("ok"):
+        return {"ok": False,
+                "error": result.get("error")
+                or "the phone could not send the text"}
+    return {"ok": True}
 
 
 # ---- the bridge ------------------------------------------------------------
@@ -1027,10 +1158,18 @@ class PhoneBridge:
             if len(self._text_times) >= self._max_texts_per_hour(cfg):
                 raise RuntimeError("the hourly text message limit is reached")
 
-    def send_text(self, to: str, body: str = "") -> dict:
-        """Send an SMS from Adam's number to someone on the allow-list."""
+    def send_text(self, to: str, body: str = "", via: str = "phone") -> dict:
+        """Send an SMS through the owner's Android phone, or Adam's Twilio line."""
         cfg = load_config()
-        if not configured(cfg):
+        channel = " ".join(str(via or "phone").split()).lower()
+        if channel in ("", "phone", "android", "owner", "mobile"):
+            channel = "phone"
+        elif channel in ("twilio", "line", "number"):
+            channel = "twilio"
+        else:
+            return {"ok": False,
+                    "error": f"unknown text route: {via!r} (use phone or twilio)"}
+        if channel == "twilio" and not configured(cfg):
             return {"ok": False,
                     "error": "the phone line is not set up yet; run sepian_phone_setup.py"}
         try:
@@ -1052,6 +1191,26 @@ class PhoneBridge:
             self._check_text_rate(cfg)
         except RuntimeError as exc:
             return {"ok": False, "error": str(exc)}
+        if channel == "phone":
+            sent = request_phone_text(number, text)
+            if not sent.get("ok"):
+                error = str(sent.get("error") or "the phone could not send the text")
+                self._log({"event": "outbound_text", "sid": "", "via": "phone",
+                           "from": "owner_phone", "to": number,
+                           "name": self.contact_name(number), "status": "failed",
+                           "error": error[:200], "ts": time.time(),
+                           "message": text[:200]}, path=text_log_path())
+                return {"ok": False, "error": error}
+            with self._lock:
+                self._text_times.append(time.time())
+            self._log({"event": "outbound_text", "sid": "", "via": "phone",
+                       "from": "owner_phone", "to": number,
+                       "name": self.contact_name(number), "status": "sent",
+                       "ts": time.time(), "message": text[:200]},
+                      path=text_log_path())
+            return {"ok": True, "sid": "", "to": number, "via": "phone",
+                    "pretty": pretty_number(number), "text": text,
+                    "status": "sent", "number": ""}
         try:
             result = self._twilio("POST", "/Messages.json", {
                 "To": number,
@@ -1063,12 +1222,12 @@ class PhoneBridge:
         with self._lock:
             self._text_times.append(time.time())
         sid = str(result.get("sid") or "")
-        self._log({"event": "outbound_text", "sid": sid,
+        self._log({"event": "outbound_text", "sid": sid, "via": "twilio",
                    "from": str(cfg.get(NUMBER) or ""), "to": number,
                    "name": self.contact_name(number),
                    "status": str(result.get("status") or "queued"),
                    "ts": time.time(), "message": text[:200]}, path=text_log_path())
-        return {"ok": True, "sid": sid, "to": number,
+        return {"ok": True, "sid": sid, "to": number, "via": "twilio",
                 "pretty": pretty_number(number), "text": text,
                 "status": str(result.get("status") or "queued"),
                 "number": str(cfg.get(NUMBER) or "")}

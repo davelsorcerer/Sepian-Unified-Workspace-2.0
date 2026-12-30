@@ -40,6 +40,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.telephony.SmsManager;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -199,11 +200,13 @@ public class MainActivity extends Activity {
     private static final int ADMIN_REQUEST = 2004;
     private static final int WAKE_PERM_REQUEST = 2005;
     private static final int LOCATION_PERM_REQUEST = 2006;
+    private static final int SMS_PERM_REQUEST = 2007;
     private static final int DOCK_ROW_DP = 58;
     private boolean listeningPaused = false;
     private boolean wakePermissionAsked = false;
     private boolean locationPermissionAsked = false;
     private boolean locationUpdatesOn = false;
+    private boolean smsPermissionAsked = false;
     // 1 s while Adam guides, 5 s the rest of the time.
     private long locationIntervalMs = 5000L;
     private volatile Location lastLocation;
@@ -291,6 +294,38 @@ public class MainActivity extends Activity {
             + "}"
             + "function tick(){sendLoc();checkNav();}"
             + "tick();setInterval(tick,3000);"
+            + "}catch(e){}})();";
+
+    // Send a text message through the phone's own SIM. The server queues a
+    // text (Adam's PhonePlugin.text); this poller sends it with Android's
+    // SMS service and reports the result back.
+    private static final String SMS_JS =
+            "(function(){try{"
+            + "if(window.__sepianSmsSync)return;"
+            + "window.__sepianSmsSync=true;"
+            + "var busy=false;"
+            + "function checkSms(){"
+            + "if(busy)return;"
+            + "fetch('/api/phone/sms',{credentials:'same-origin',cache:'no-store'})"
+            + ".then(function(r){return r.ok?r.json():null;})"
+            + ".then(function(d){"
+            + "if(!d||!d.ok||!d.sms)return;"
+            + "var req=d.sms;"
+            + "busy=true;"
+            + "var ok=false,err='';"
+            + "try{"
+            + "if(window.SepianOwner&&SepianOwner.sendSms){"
+            + "var res=JSON.parse(SepianOwner.sendSms(String(req.to||''),String(req.body||''))||'{}');"
+            + "ok=!!res.ok;err=String(res.error||'');"
+            + "}else{err='sms bridge is missing';}"
+            + "}catch(e){ok=false;err=String(e&&e.message||e);}"
+            + "fetch('/api/phone/sms/ack',{method:'POST',"
+            + "headers:{'Content-Type':'application/json'},"
+            + "credentials:'same-origin',body:JSON.stringify({id:req.id,ok:ok,error:err})})"
+            + ".then(function(){busy=false;},function(){busy=false;});"
+            + "}).catch(function(){});"
+            + "}"
+            + "checkSms();setInterval(checkSms,2000);"
             + "}catch(e){}})();";
 
     private final Object configLock = new Object();
@@ -530,6 +565,7 @@ public class MainActivity extends Activity {
                     installHomeBg();
                     armLauncherSync();
                     armNavigationSync();
+                    armSmsSync();
                     armWakeMode();
                 }
                 updateHomeLayers();
@@ -700,6 +736,21 @@ public class MainActivity extends Activity {
                 }
             }
         }, 350L);
+    }
+
+    /** Add the text-message poller to the owner site. */
+    private void armSmsSync() {
+        if (web == null) return;
+        web.postDelayed(new Runnable() {
+            public void run() {
+                if (web == null) return;
+                try {
+                    web.evaluateJavascript(SMS_JS, null);
+                } catch (Exception ignored) {
+                    // The page is gone already.
+                }
+            }
+        }, 375L);
     }
 
     @Override
@@ -1396,10 +1447,17 @@ public class MainActivity extends Activity {
         header.setPadding(dp(18), dp(12), dp(8), dp(6));
         header.setClickable(true);
 
+        ImageView brandLogo = new ImageView(this);
+        brandLogo.setImageResource(R.mipmap.ic_launcher);
+        brandLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(dp(26), dp(26));
+        logoParams.rightMargin = dp(8);
+        header.addView(brandLogo, logoParams);
+
         TextView title = new TextView(this);
         title.setText("HoMo Phone");
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
-        title.setTextColor(pal.accent);
+        title.setTextColor(0xFF5EDAFC);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         header.addView(title);
 
@@ -2256,6 +2314,9 @@ public class MainActivity extends Activity {
             startLocationUpdates();
             return;
         }
+        if (requestCode == SMS_PERM_REQUEST) {
+            return;
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
@@ -2473,7 +2534,7 @@ public class MainActivity extends Activity {
                 + "background:" + hex(pal.bg) + ";color:" + hex(pal.text)
                 + ";font:16px/1.5 system-ui,sans-serif}"
                 + "main{width:min(26rem,88vw);text-align:center}"
-                + "h1{font-size:1.25rem}p{color:" + hex(pal.dim) + "}"
+                + "h1{font-size:1.25rem;color:#5edafc}p{color:" + hex(pal.dim) + "}"
                 + "button{margin-top:1rem;padding:.75rem 1.4rem;font:inherit;"
                 + "font-weight:600;border:0;border-radius:.6rem;background:"
                 + hex(pal.accent) + ";color:" + hex(pal.onAccent) + "}</style></head>"
@@ -2512,6 +2573,23 @@ public class MainActivity extends Activity {
                     LOCATION_PERM_REQUEST);
         } catch (Exception ignored) {
             // The maps app still works; only sharing with Adam is skipped.
+        }
+    }
+
+    private boolean hasSmsPermission() {
+        return checkSelfPermission(Manifest.permission.SEND_SMS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Ask once per app start so Adam can send texts through this phone. */
+    private void askSmsPermission() {
+        try {
+            if (smsPermissionAsked || hasSmsPermission()) return;
+            smsPermissionAsked = true;
+            requestPermissions(new String[]{Manifest.permission.SEND_SMS},
+                    SMS_PERM_REQUEST);
+        } catch (Exception ignored) {
+            // Sending a text stays off; the rest of the launcher works.
         }
     }
 
@@ -2947,6 +3025,48 @@ public class MainActivity extends Activity {
         }
 
         /**
+         * Send a text message from this phone's own number. Returns
+         * {ok} or {ok: false, error}; the page reports it to the server.
+         */
+        @JavascriptInterface
+        public String sendSms(String to, String body) {
+            try {
+                if (!hasSmsPermission()) {
+                    runOnUiThread(new Runnable() {
+                        public void run() {
+                            smsPermissionAsked = false;
+                            askSmsPermission();
+                        }
+                    });
+                    return "{\"ok\":false,\"error\":\"SMS permission is not allowed for HoMo Phone\"}";
+                }
+                String number = to == null ? "" : to.trim();
+                String text = body == null ? "" : body;
+                if (number.isEmpty() || text.isEmpty()) {
+                    return "{\"ok\":false,\"error\":\"a number and a message are needed\"}";
+                }
+                if (number.length() > 40) {
+                    return "{\"ok\":false,\"error\":\"that number is too long\"}";
+                }
+                SmsManager sms = SmsManager.getDefault();
+                if (sms == null) {
+                    return "{\"ok\":false,\"error\":\"this phone has no SMS service\"}";
+                }
+                ArrayList<String> parts = sms.divideMessage(text);
+                if (parts != null && parts.size() > 1) {
+                    sms.sendMultipartTextMessage(number, null, parts, null, null);
+                } else {
+                    sms.sendTextMessage(number, null, text, null, null);
+                }
+                return "{\"ok\":true}";
+            } catch (Exception e) {
+                String msg = String.valueOf(e.getMessage() == null
+                        ? e.toString() : e.getMessage());
+                return "{\"ok\":false,\"error\":" + jsString(msg) + "}";
+            }
+        }
+
+        /**
          * Open turn-by-turn directions in the phone's maps app. Accepts
          * {to, lat, lon, mode}; Google Maps handles the GPS navigation.
          */
@@ -3122,6 +3242,7 @@ public class MainActivity extends Activity {
         updateLockService();
         askLocationPermission();
         startLocationUpdates();
+        askSmsPermission();
         if (wakeModeOn()) {
             LockScreenService.cancelWake(this);
             if (listeningPaused) {

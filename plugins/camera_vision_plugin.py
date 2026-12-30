@@ -60,6 +60,11 @@ DEFAULT_CONFIG = {
     # probe attempt waits at most this many seconds.
     "probe_timeout_s": 3.0,
     "prompt": "Describe what you see in this image in detail. Focus on people, objects, activities, and the general scene.",
+    # Ollama GPU layers for the vision model. 99 puts all layers on the card
+    # (moondream takes 1.2 GB and fits beside the 4B supervisor and Whisper;
+    # Ollama's own automatic choice puts it on the CPU here and it times out).
+    # Set 0 to force CPU.
+    "vision_num_gpu": 99,
 }
 
 
@@ -420,6 +425,17 @@ class CameraVisionPlugin(SepianPlugin if SepianPlugin is not object else object)
         last_error = "the vision model returned an empty description"
 
         for attempt in range(self.VISION_ATTEMPTS):
+            options: Dict[str, Any] = {
+                "temperature": 0.3,
+                "num_predict": 512,
+                "seed": (int(time.time() * 1000) + attempt) % 1000003,
+            }
+            try:
+                num_gpu = int(self.config.get("vision_num_gpu", -1))
+            except (TypeError, ValueError):
+                num_gpu = -1
+            if num_gpu >= 0:
+                options["num_gpu"] = num_gpu
             payload = {
                 "model": model,
                 "messages": [
@@ -430,11 +446,7 @@ class CameraVisionPlugin(SepianPlugin if SepianPlugin is not object else object)
                     }
                 ],
                 "stream": False,
-                "options": {
-                    "temperature": 0.3,
-                    "num_predict": 512,
-                    "seed": (int(time.time() * 1000) + attempt) % 1000003,
-                }
+                "options": options
             }
 
             try:

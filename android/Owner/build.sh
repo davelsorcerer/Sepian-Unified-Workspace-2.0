@@ -38,7 +38,7 @@ mkdir -p "$ROOT/build/classes" "$ROOT/build/dex" "$ROOT/build/gen" "$ROOT/dist"
     --manifest "$ROOT/AndroidManifest.xml" -R "$ROOT/build/resources.zip" \
     -A "$ROOT/assets" --java "$ROOT/build/gen" \
     --auto-add-overlay --min-sdk-version "$MIN_SDK" --target-sdk-version "$TARGET_SDK" \
-    --version-code 27 --version-name 4.12
+    --version-code 29 --version-name 4.14
 
 find "$ROOT/src" -name '*.java' > "$ROOT/build/sources.txt"
 find "$ROOT/build/gen" -name 'R.java' >> "$ROOT/build/sources.txt"

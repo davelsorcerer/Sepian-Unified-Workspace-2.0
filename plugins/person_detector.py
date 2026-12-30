@@ -62,6 +62,14 @@ PREVIEW_FILE = os.environ.get(
 )
 PREVIEW_MIN_INTERVAL = 0.3   # seconds between preview writes
 PREVIEW_WIDTH = 480          # downscaled so the file stays small and quick
+
+# The hand mouse hand-off is for a desktop node with a pointer. A headless
+# node has no hand mouse, so it can set SEPIAN_PERSON_HANDOFF=0 and keep the
+# camera itself instead of handing it over and taking it back forever.
+HANDOFF_ENABLED = (
+    os.environ.get("SEPIAN_PERSON_HANDOFF", "1").strip().lower()
+    not in ("0", "false", "no", "off")
+)
 try:
     FACE_THRESHOLD = float(
         os.environ.get("SEPIAN_FACE_THRESHOLD", DEFAULT_THRESHOLD)
@@ -826,7 +834,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
 
     # A hand session may already be running (started by an earlier detector,
     # or by another Sepian). Wait for it rather than fighting over the camera.
-    waiting_for = hand_session.read_session()
+    waiting_for = hand_session.read_session() if HANDOFF_ENABLED else None
     if waiting_for is not None:
         name = waiting_for.get("name") or "someone"
         print(f"[HANDOFF] a hand session for {name} is running; waiting",
@@ -865,7 +873,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
         while True:
             # A session can open while we are detecting (another instance, or
             # a fresh one): the pointer owns the camera then, so step aside.
-            session = hand_session.read_session()
+            session = hand_session.read_session() if HANDOFF_ENABLED else None
             if session is not None:
                 print("[HANDOFF] hand session opened; releasing the camera",
                       flush=True)
@@ -885,7 +893,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
             faces = _detect_faces(detector, frame)
             display = frame.copy()
             # One hand reading per frame, shared by the signal and the preview.
-            hand = _hand_point(frame)
+            hand = _hand_point(frame) if HANDOFF_ENABLED else None
 
             if len(faces) > 0:
                 pos_run += 1
@@ -909,7 +917,7 @@ def main(face_dir=FACE_DIR, threshold=FACE_THRESHOLD, cam_index=CAM_INDEX):
                 name, confidence = _stable_identity(identity_history)
                 _draw_face(display, largest_face, name, confidence)
 
-                if name and hand_session.read_session() is None:
+                if name and HANDOFF_ENABLED and hand_session.read_session() is None:
                     # A session may have finished while we were looking at
                     # this frame; only start one when there is still nobody
                     # pointing.

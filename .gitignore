@@ -99,3 +99,5 @@ tools/go2rtc-wyze-talkback
 .DS_Store
 *.swp
 *.orig
+
+web/*.apk.idsig

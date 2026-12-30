@@ -3404,13 +3404,17 @@ class WebBridge:
         # explanation from the same turn, on the host or in the browser.
         if getattr(self, "_cartoon_silent", False):
             return
-        # Give the browser the full sentence so it can read it aloud with
-        # its own speech engine when the user asks it to.
+        # The reply belongs to the chat that asked for it. A speak event
+        # carries that chat, so only the browser having this conversation
+        # plays it; other pages stay quiet even when they have sound on.
+        chat = self._target_chat()
+        seconds = 0.0
         if full:
             event = {"type": "speak", "text": full}
             clip = self._web_tts_clip(full)
             if clip:
-                data, mime, _seconds = clip
+                data, mime, clip_seconds = clip
+                seconds = float(clip_seconds or 0.0)
                 key = self._store_tts_clip(data, mime)
                 event["url"] = f"/api/tts?k={key}"
                 event["mime"] = mime
@@ -3419,16 +3423,53 @@ class WebBridge:
                 # its own clock, not the host playback clock which starts
                 # after a second synthesis.
                 try:
-                    track = self.tts.viseme_track(
-                        full, float(_seconds or 0.0))
+                    track = self.tts.viseme_track(full, seconds)
                     if track:
                         event["visemes"] = [[v, int(ms)] for v, ms in track]
                 except Exception as e:
                     print(f"[WEB] web lip track failed: {e}", flush=True)
                 print(f"[WEB] tts clip: {len(data)} bytes as {mime}"
                       f" -> {event['url']}", flush=True)
+            if chat:
+                event["_chat"] = chat
             self.publish(event)
-        super()._speak_reply(full)
+        self._reply_chat = chat
+        self._reply_audio_seconds = seconds
+        try:
+            super()._speak_reply(full)
+        finally:
+            self._reply_chat = None
+            self._reply_audio_seconds = 0.0
+
+    def _speak_host(self, full):
+        """Keep a browser conversation's voice in that browser.
+
+        The page plays the clip from the speak event, so the computer's
+        speakers stay quiet. Room speech (the physical microphone, an
+        unprompted remark with no chat open) still uses the host TTS.
+        """
+        if not getattr(self, "_reply_chat", None):
+            super()._speak_host(full)
+            return
+        self._speech_token = getattr(self, "_speech_token", 0) + 1
+        token = self._speech_token
+        seconds = float(getattr(self, "_reply_audio_seconds", 0.0) or 0.0)
+        delay_ms = (max(350, int((seconds + 0.25) * 1000))
+                    if seconds > 0 else 350)
+
+        def done():
+            # A new reply or an interrupt replaces this timer's job.
+            if getattr(self, "_speech_token", 0) == token:
+                self._on_speech_end()
+
+        try:
+            self.root.after(delay_ms, done)
+        except Exception:
+            pass
+
+    def _interrupt(self):
+        self._speech_token = getattr(self, "_speech_token", 0) + 1
+        super()._interrupt()
 
     def _bind_push_to_talk(self):
         # The browser owns the keyboard now; these are wired in app.js.
@@ -3819,6 +3860,8 @@ class WebBridge:
                 self.tts.stop()
         except Exception:
             pass
+        # A reply's finish timer must not reset the status after this stop.
+        self._speech_token = getattr(self, "_speech_token", 0) + 1
         self._turn_chat = None
         self._turn_user = ""
         self._turn_public = False

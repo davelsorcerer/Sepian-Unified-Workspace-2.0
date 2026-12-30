@@ -1,0 +1,28 @@
+[Unit]
+Description=Sepian person detector (CPU, headless)
+After=sepian-node-sul.service
+Wants=sepian-node-sul.service
+
+[Service]
+Type=simple
+User=sepian-node
+Group=sepian-node
+SupplementaryGroups=video
+WorkingDirectory=/var/lib/sepian-node
+EnvironmentFile=/etc/sepian-node.conf
+Environment=PYTHONUNBUFFERED=1
+Environment=SEPIAN_PERSON_SIGNAL=/var/lib/sepian-node/sepian_person_signal
+Environment=SEPIAN_PREVIEW_FILE=/var/lib/sepian-node/sepian_camera_preview.png
+Environment=SEPIAN_FACE_DIR=/var/lib/sepian-node/face_profiles
+Environment=SEPIAN_HAND_SESSION=/var/lib/sepian-node/sepian_hand_session.json
+Environment=SEPIAN_HAND_MOUSE_PID=/var/lib/sepian-node/logs/hand_mouse.pid
+ExecStart=/usr/bin/python3 /opt/sepian-node/plugins/person_detector.py
+Restart=on-failure
+RestartSec=5
+MemoryMax=1G
+Nice=10
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

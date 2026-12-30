@@ -18,13 +18,16 @@ import android.widget.TextView;
  *
  * <p>The screen is a ruler once the app knows how many pixels make a
  * millimetre. That number comes from the display's own report until the user
- * calibrates it against a bank card, and the calibrated value is kept in the
- * app's preferences.</p>
+ * calibrates it against any object of known length, and the calibrated value
+ * is kept in the app's preferences.</p>
  */
 public class MainActivity extends Activity implements RulerView.Listener {
 
     static final String PREFS = "tape";
     static final String PX_PER_MM = "px_per_mm";
+    static final String KNOWN_MM = "known_mm";
+    static final String REF_MM = "ref_mm";
+    static final String DISTANCE_CM = "distance_cm";
 
     private RulerView ruler;
     private TextView readout;

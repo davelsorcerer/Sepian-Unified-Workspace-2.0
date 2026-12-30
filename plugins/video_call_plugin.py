@@ -28,6 +28,17 @@ Commands (via plugin.execute(command, args)):
     answer_incoming_call -> pick up the currently ringing call (this
                             IS the per-call consent).
     decline_incoming_call-> refuse the currently ringing call.
+    send_message         -> args: name (matched against the contacts file)
+                            or url, message. Sends a Facebook Messenger
+                            message from David's logged-in session: opens
+                            the thread, types the text and presses Enter.
+                            Reuses the open Messenger browser or starts a
+                            short hidden one on the same profile.
+
+Incoming messages: while the watcher runs, new messages sent to Adam on
+Messenger (unread conversations and new bubbles in the open thread) are
+shown in the chat and handed to Adam's conversation so he can answer. The
+first scan is a silent baseline, so old unread chats are not replayed.
 
 Contacts live in ~/sepian_server_mount/video_contacts.json:
     [{"name": "Alice", "url": "https://www.messenger.com/t/<thread>"}]
@@ -41,6 +52,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -48,6 +60,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 try:
     from sepian_plugin import SepianPlugin
@@ -151,11 +164,18 @@ def chrome_bin() -> str:
 
 def chrome_argv(url: str, x: int, y: int, w: int, h: int, port: int,
                 browser: Optional[str] = None,
-                profile: Optional[Path] = None) -> List[str]:
-    """argv for an app-mode Chrome window covering the chat panel."""
-    return [
-        browser or chrome_bin(),
-        f"--app={url}",
+                profile: Optional[Path] = None,
+                headless: bool = False) -> List[str]:
+    """argv for an app-mode Chrome window covering the chat panel.
+
+    With headless=True a short hidden browser is started instead (used
+    for sending a message when no Messenger window is open).
+    """
+    args = [browser or chrome_bin()]
+    if headless:
+        args.append("--headless=new")
+    args.append(url if headless else f"--app={url}")
+    return args + [
         f"--user-data-dir={profile or PROFILE_DIR}",
         f"--window-position={x + DECOR_DX},{y + DECOR_DY}",
         f"--window-size={w},{h}",
@@ -492,7 +512,7 @@ SYNC_JS = """
   const out = {}, score = {};
   const isSurface = (s) =>
       /^(chats|archive|inbox|messenger|marketplace|requests)$/i.test(s)
-      || s.includes('\\u00b7');
+      || s.includes('\u00b7');
   const clean = (s) => (s || '').trim().replace(/\\s+/g, ' ')
       .replace(/^(open )?(chat|conversation) with\\s*/i, '').slice(0, 80);
   for (const a of document.querySelectorAll('a[href]')) {
@@ -610,6 +630,190 @@ INCOMING_JS = """
                         accept: own(accept).slice(0, 40)});
 })()
 """
+
+# Incoming Messenger messages. Best-effort over React soup: two sources.
+#   1) unread rows in the conversation list (aria/status marker + preview);
+#   2) incoming bubbles in the open thread, separated from Adam's own
+#      messages by geometry (the other person is on the left half).
+# Returns {ready: bool, messages: [{from, text, url}]}; ready=false means
+# the page is the login screen, so the caller must not take a baseline.
+MESSAGES_JS = r"""
+(() => {
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const vis = (e) => !!e && ((e.offsetParent !== null) || e.getClientRects().length > 0);
+  const login = !!document.querySelector(
+      'input[type="password"], input[name="pass"], input[name="email"], #email, #pass')
+      || /^\/(login|checkpoint|recover|reg)/.test(location.pathname || '');
+  if (login) return JSON.stringify({ready: false, messages: []});
+  const out = [], seen = new Set();
+  const add = (from, text, url) => {
+    from = clean(from).slice(0, 80);
+    text = clean(text).slice(0, 2000);
+    url = String(url || '').split('?')[0];
+    if (!from || !text) return;
+    if (/^(you|adam|adam legion)$/i.test(from)) return;
+    if (/^(active now|seen|sent|delivered|sending|failed to send|message sent|enter to send)$/i
+        .test(text)) return;
+    const key = url + '|' + from + '|' + text;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({from: from, text: text, url: url});
+  };
+  const isSurface = (s) =>
+      /^(chats|archive|inbox|messenger|marketplace|requests)$/i.test(s)
+      || s.includes('\u00b7');
+  const cleanName = (s) => clean(s)
+      .replace(/^(open )?(chat|conversation) with\s*/i, '').slice(0, 80);
+  const threadLinks = [...document.querySelectorAll('a[href]')].filter((a) => {
+    const h = a.getAttribute('href') || '';
+    return /\/(e2ee\/)?t\/\d+/.test(h)
+        && !/\/(marketplace|requests|archived)\/t\//.test(h) && vis(a);
+  });
+  const ariaOf = (e) => clean(
+      (e.getAttribute('aria-label') || '') + ' '
+      + (e.getAttribute('title') || ''));
+
+  // 1. Unread conversation rows in the chat list.
+  for (const a of threadLinks) {
+    const row = a.closest('[role="listitem"], [role="row"], li') || a;
+    let unread = /unread|new message/i.test(ariaOf(a) + ' ' + ariaOf(row));
+    if (!unread) {
+      for (const n of row.querySelectorAll(
+          '[aria-label], [title], [role="status"]')) {
+        if (/unread|new message/i.test(
+            ariaOf(n) + ' ' + clean(n.textContent))) { unread = true; break; }
+      }
+    }
+    if (!unread) continue;
+    let from = '';
+    for (const el of a.querySelectorAll('[dir=auto]')) {
+      const t = cleanName(el.textContent);
+      if (t && !isSurface(t)) { from = t; break; }
+    }
+    if (!from) {
+      const m = (ariaOf(a) + ' ' + ariaOf(row)).match(
+          /(?:unread(?:\s+message)?\s+from|new message from|message from)\s+([^:,.]{1,80})/i);
+      if (m) from = clean(m[1]);
+    }
+    if (!from) from = cleanName(ariaOf(a));
+    const texts = [...a.querySelectorAll('[dir=auto]')]
+        .map((el) => clean(el.textContent)).filter(Boolean);
+    let text = texts.length > 1 ? texts[texts.length - 1] : '';
+    if (!text) {
+      let body = clean(a.innerText || a.textContent || '');
+      if (from && body.toLowerCase().startsWith(from.toLowerCase()))
+        body = body.slice(from.length);
+      body = body.replace(/\u00b7/g, ' ').replace(
+          /\b(\d+\s*[mhdw]|just now|yesterday|mon|tue|wed|thu|fri|sat|sun|\d{1,2}:\d{2}\s*(?:am|pm)?)\b/gi,
+          ' ');
+      text = clean(body);
+    }
+    const href = a.getAttribute('href') || '';
+    const url = location.origin + href.split('?')[0];
+    if (from && text) add(from, text, url);
+  }
+
+  // 2. Incoming bubbles in the open conversation (left side only).
+  const main = document.querySelector('[role="main"]')
+      || document.querySelector(
+          '[aria-label*="Conversation" i], [aria-label*="Chat" i]');
+  if (main) {
+    const box = main.getBoundingClientRect();
+    const mid = box.left + box.width / 2;
+    const title = clean((document.title || '')
+        .replace(/^\(\d+\)\s*/, '')
+        .replace(/\s*[\u00b7|-]\s*Messenger.*$/i, ''));
+    let from = title && !/^(messenger|chats?)$/i.test(title) ? title : '';
+    if (!from) {
+      const hdr = main.querySelector('h1, h2, [role="heading"]');
+      if (hdr) from = cleanName(hdr.textContent);
+    }
+    let rows = [...main.querySelectorAll(
+        '[role="row"], [role="listitem"], [data-scope="messages_table"] [dir="auto"]')];
+    if (!rows.length) rows = [...main.querySelectorAll('[dir="auto"]')];
+    const seenRows = new Set();
+    for (const e of rows) {
+      if (seenRows.has(e) || !vis(e)) continue;
+      seenRows.add(e);
+      const r = e.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (r.left + r.width / 2 > mid) continue;  // own message (right)
+      if (r.top < box.top + 40) continue;        // header/title, not a bubble
+      let bubbles = [...e.querySelectorAll('[dir="auto"]')];
+      if (!bubbles.length) bubbles = [e];
+      for (const b of bubbles) {
+        if (!vis(b)) continue;
+        const br = b.getBoundingClientRect();
+        if (br.width <= 0 || br.height <= 0) continue;
+        if (br.left + br.width / 2 > mid) continue;
+        if (br.top < box.top + 40) continue;
+        const t = clean(b.innerText || b.textContent || '');
+        if (!t || t.length > 2000) continue;
+        if (/^(seen|sent|delivered|active now|today|yesterday)$/i.test(t))
+          continue;
+        add(from || 'Messenger', t, location.origin + (location.pathname || ''));
+      }
+    }
+  }
+  return JSON.stringify({ready: true, messages: out});
+})()
+"""
+
+
+def parse_messages_payload(raw: Any) -> Tuple[bool, List[Dict[str, str]]]:
+    """CDP value of MESSAGES_JS -> (ready, messages).
+
+    Accepts the object payload and a bare list (older shape/tests). A
+    missing, malformed or logged-out answer yields ready=False or an empty
+    list, never an exception.
+    """
+    if raw is None:
+        return False, []
+    if isinstance(raw, (dict, list)):
+        data = raw
+    else:
+        s = str(raw).strip()
+        if not s or s in ("null", "undefined", "None"):
+            return False, []
+        try:
+            data = json.loads(s)
+        except Exception:
+            return False, []
+    if isinstance(data, list):
+        ready, items = True, data
+    elif isinstance(data, dict):
+        ready = bool(data.get("ready", True))
+        items = data.get("messages") if isinstance(
+            data.get("messages"), list) else []
+    else:
+        return False, []
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        frm = " ".join(str(item.get("from") or "").split())[:80]
+        text = " ".join(str(item.get("text") or "").split())[:2000]
+        if not frm or not text:
+            continue
+        url_raw = str(item.get("url") or "").strip()
+        url = ""
+        if url_raw:
+            canon, err = normalize_thread_url(url_raw)
+            if not err:
+                url = canon or ""
+        key = f"{url}|{frm}|{text}"
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"key": key, "from": frm, "text": text, "url": url})
+    return ready, out
+
+
+def parse_messages(raw: Any) -> List[Dict[str, str]]:
+    """CDP value of MESSAGES_JS -> list of incoming messages."""
+    return parse_messages_payload(raw)[1]
+
 
 # Click the accept / decline control of a ringing call. The accept
 # control has no "answer" wording (icon-only), so it is found the same
@@ -885,6 +1089,418 @@ def format_greeting(template: str, caller: str = "") -> str:
 
 
 # --------------------------------------------------------------------- #
+# Sending Messenger messages (pure helpers + CDP)
+# --------------------------------------------------------------------- #
+
+MAX_MESSAGE_CHARS = 4000
+
+# Messenger's DOM is React soup, so the composer and Send button are found
+# by role/label and position, never by generated class names.
+_COMPOSER_PICK_JS = r"""
+  const vis = (e) => (e.offsetParent !== null) || (e.getClientRects().length > 0);
+  const label = (e) => ((e.getAttribute('aria-label') || e.getAttribute('placeholder')
+      || e.getAttribute('data-placeholder') || '') + '')
+      .replace(/\s+/g, ' ').trim();
+  const pick = () => {
+    const cands = [...document.querySelectorAll(
+        '[contenteditable]:not([contenteditable="false"]), [role="textbox"], textarea')]
+        .filter(vis);
+    let best = null, bestScore = -1;
+    for (const e of cands) {
+      const l = label(e);
+      const role = (e.getAttribute('role') || '').toLowerCase();
+      const ce = (e.getAttribute('contenteditable') || '').toLowerCase();
+      if (!(role === 'textbox' || ce === 'true' || ce === 'plaintext-only'
+            || e.tagName === 'TEXTAREA')) continue;
+      if (/search/i.test(l)) continue;
+      let s = 0;
+      if (/message|write a message|type a message|send a message/i.test(l)) s += 4;
+      if (ce === 'true' || ce === 'plaintext-only' || e.tagName === 'TEXTAREA') s += 1;
+      if (role === 'textbox') s += 1;
+      const r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) s += 1;
+      if (r.top > window.innerHeight * 0.4) s += 1;
+      if (s > bestScore) { best = e; bestScore = s; }
+    }
+    return best;
+  };
+  const isLogin = () => {
+    const pw = !!document.querySelector(
+        'input[type="password"], input[name="pass"], input[name="email"], #email, #pass');
+    const p = (location.pathname || '').toLowerCase();
+    return pw || /^\/(login|checkpoint|recover|reg)/.test(p);
+  };
+"""
+
+THREAD_STATE_JS = "(() => {\n" + _COMPOSER_PICK_JS + r"""
+  const e = pick();
+  if (e) {
+    const r = e.getBoundingClientRect();
+    return JSON.stringify({state: 'ready', label: label(e),
+        x: Math.round(r.left + r.width / 2),
+        y: Math.round(r.top + r.height / 2)});
+  }
+  if (isLogin()) return JSON.stringify({state: 'login'});
+  return JSON.stringify({state: 'loading', title: document.title || '',
+                         url: location.href});
+})()
+"""
+
+FOCUS_COMPOSER_JS = "(() => {\n" + _COMPOSER_PICK_JS + r"""
+  const e = pick();
+  if (!e) return JSON.stringify({state: isLogin() ? 'login' : 'loading'});
+  window.__sepianComposer = e;
+  try { e.focus(); } catch (x) {}
+  try {
+    if (e.tagName === 'TEXTAREA' || e.tagName === 'INPUT') {
+      const n = (e.value || '').length;
+      e.setSelectionRange(n, n);
+    } else {
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  } catch (x) {}
+  return JSON.stringify({state: 'ready', label: label(e)});
+})()
+"""
+
+COMPOSER_TEXT_JS = "(() => {\n" + _COMPOSER_PICK_JS + r"""
+  let e = window.__sepianComposer;
+  if (!e || !e.isConnected) { e = pick(); window.__sepianComposer = e; }
+  if (!e) return JSON.stringify({state: 'missing', text: ''});
+  const text = (e.value !== undefined && e.value !== null) ? e.value
+      : (e.innerText || e.textContent || '');
+  return JSON.stringify({state: 'ready', text: String(text)});
+})()
+"""
+
+SEND_BUTTON_JS = r"""
+(() => {
+  const vis = (e) => (e.offsetParent !== null) || (e.getClientRects().length > 0);
+  const own = (e) => ((e.getAttribute('aria-label') || e.getAttribute('title')
+      || e.textContent || '') + '').replace(/\s+/g, ' ').trim();
+  const want = /^(send|send now|press enter to send)$/i;
+  const skip = /(voice|mic|emoji|attach|photo|sticker|gif|search|edit|delete|remove)/i;
+  for (const e of document.querySelectorAll('button,[role="button"],[aria-label]')) {
+    if (!vis(e)) continue;
+    const t = own(e);
+    if (!t || t.length > 40 || !want.test(t) || skip.test(t)) continue;
+    const r = e.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    return JSON.stringify({x: Math.round(r.left + r.width / 2),
+                           y: Math.round(r.top + r.height / 2), label: t});
+  }
+  return null;
+})()
+"""
+
+
+def normalize_thread_url(url: str) -> Tuple[Optional[str], Optional[str]]:
+    """Return (canonical thread URL, error) for a Messenger conversation."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None, "missing Messenger conversation url"
+    if raw.startswith("/"):
+        raw = "https://www.messenger.com" + raw
+    try:
+        parsed = urlparse(raw)
+    except Exception as e:
+        return None, f"invalid Messenger url: {e}"
+    if parsed.scheme.lower() != "https":
+        return None, "the Messenger url must start with https://"
+    host = (parsed.hostname or "").lower()
+    if host not in ("messenger.com", "www.messenger.com"):
+        return None, "the url is not a messenger.com conversation"
+    path = parsed.path or ""
+    if not re.fullmatch(r"/(?:e2ee/)?t/\d+/?", path):
+        return None, "the url is not a Messenger conversation link"
+    canonical = "https://www.messenger.com" + path
+    if not canonical.endswith("/"):
+        canonical += "/"
+    return canonical, None
+
+
+def normalize_message_text(text: Any) -> Tuple[Optional[str], Optional[str]]:
+    """Return (clean message text, error) for a message to send."""
+    raw = str(text if text is not None else "")
+    if "\x00" in raw:
+        return None, "the message contains a NUL character"
+    body = raw.replace("\r\n", "\n").replace("\r", "\n")
+    body = re.sub(r"[\x01-\x08\x0b\x0c\x0e-\x1f\x7f]", "", body).strip()
+    if not body:
+        return None, "the message is empty"
+    if len(body) > MAX_MESSAGE_CHARS:
+        return None, (f"the message is too long ({len(body)} characters; "
+                      f"the limit is {MAX_MESSAGE_CHARS})")
+    return body, None
+
+
+def parse_thread_state(raw: Any) -> Optional[Dict[str, Any]]:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    state = str(data.get("state") or "")
+    if state not in ("ready", "login", "loading"):
+        return None
+    return {"state": state, "label": str(data.get("label") or ""),
+            "title": str(data.get("title") or ""),
+            "url": str(data.get("url") or "")}
+
+
+def parse_composer_text(raw: Any) -> Optional[str]:
+    if raw is None:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return None
+    if not isinstance(data, dict) or data.get("state") != "ready":
+        return None
+    return str(data.get("text") or "")
+
+
+def composer_is_empty(text: Any) -> bool:
+    cleaned = (str(text or "").replace("\u200b", "")
+               .replace("\ufeff", "").strip())
+    return not cleaned
+
+
+def _insert_js(text: str) -> str:
+    return ("(() => { const e = window.__sepianComposer; if (!e) return false; "
+            "e.focus(); try { return document.execCommand('insertText', false, "
+            + json.dumps(text) + "); } catch (x) { return false; } })()")
+
+
+def _parse_point(raw: Any) -> Optional[Tuple[int, int]]:
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else raw
+    except Exception:
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        return int(data["x"]), int(data["y"])
+    except Exception:
+        return None
+
+
+class _CdpSession:
+    """One DevTools websocket for several commands (typing is many events)."""
+
+    def __init__(self, ws_url: str, timeout: float = 6.0):
+        import websocket
+        self._ws = websocket.create_connection(
+            ws_url, timeout=timeout, suppress_origin=True)
+        self._next_id = 0
+
+    def close(self) -> None:
+        try:
+            self._ws.close()
+        except Exception:
+            pass
+
+    def command(self, method: str,
+                params: Optional[Dict[str, Any]] = None
+                ) -> Optional[Dict[str, Any]]:
+        self._next_id += 1
+        mid = self._next_id
+        try:
+            self._ws.send(json.dumps({"id": mid, "method": method,
+                                      "params": params or {}}))
+            while True:
+                msg = json.loads(self._ws.recv())
+                if msg.get("id") == mid:
+                    if "error" in msg:
+                        return None
+                    return msg.get("result") or {}
+        except Exception:
+            return None
+
+    def evaluate(self, expression: str) -> Any:
+        result = self.command("Runtime.evaluate", {
+            "expression": expression, "returnByValue": True,
+            "awaitPromise": True})
+        if not isinstance(result, dict):
+            return None
+        return (result.get("result") or {}).get("value")
+
+    def insert_text(self, text: str) -> bool:
+        return self.command("Input.insertText", {"text": text}) is not None
+
+    def click(self, x: int, y: int) -> bool:
+        base = {"x": x, "y": y, "button": "left", "clickCount": 1,
+                "buttons": 1}
+        self.command("Input.dispatchMouseEvent",
+                     dict(base, type="mouseMoved", buttons=0))
+        pressed = self.command("Input.dispatchMouseEvent",
+                               dict(base, type="mousePressed"))
+        self.command("Input.dispatchMouseEvent",
+                     {"x": x, "y": y, "button": "left", "clickCount": 1,
+                      "buttons": 0, "type": "mouseReleased"})
+        return pressed is not None
+
+    def press_enter(self, modifiers: int = 0) -> bool:
+        key = {"key": "Enter", "code": "Enter",
+               "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13,
+               "modifiers": modifiers}
+        down = self.command("Input.dispatchKeyEvent",
+                            dict(key, type="keyDown", text="\r",
+                                 unmodifiedText="\r"))
+        self.command("Input.dispatchKeyEvent", dict(key, type="keyUp"))
+        return down is not None
+
+    def type_char(self, ch: str) -> None:
+        self.command("Input.dispatchKeyEvent", {
+            "type": "keyDown", "key": ch, "text": ch,
+            "unmodifiedText": ch})
+        self.command("Input.dispatchKeyEvent", {
+            "type": "keyUp", "key": ch})
+
+
+def _wait_composer_empty(session: _CdpSession, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        text = parse_composer_text(session.evaluate(COMPOSER_TEXT_JS))
+        if text is not None and composer_is_empty(text):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def type_and_send(ws_url: Optional[str], body: str) -> Dict[str, Any]:
+    """Type body into the thread's message box and send it.
+
+    Returns ok=True only after the message box empties, which is how
+    Messenger shows that the message was accepted. Enter is tried first;
+    when Messenger is set to keep Enter as a newline, the Send button is
+    clicked instead.
+    """
+    if not ws_url:
+        return {"ok": False, "error": "no Messenger page open in the browser"}
+    try:
+        session = _CdpSession(ws_url)
+    except Exception as e:
+        return {"ok": False, "error": f"could not connect to the browser: {e}"}
+    try:
+        focus = parse_thread_state(session.evaluate(FOCUS_COMPOSER_JS))
+        if not focus or focus.get("state") != "ready":
+            return {"ok": False, "error": "could not find the Messenger message box"}
+
+        def has_text() -> bool:
+            text = parse_composer_text(session.evaluate(COMPOSER_TEXT_JS))
+            return text is not None and not composer_is_empty(text)
+
+        session.insert_text(body)
+        time.sleep(0.3)
+        typed = has_text()
+        if not typed:
+            # Fallback 1: execCommand fires input/beforeinput for React.
+            session.evaluate(_insert_js(body))
+            time.sleep(0.3)
+            typed = has_text()
+        if not typed:
+            # Fallback 2: real key events, character by character.
+            session.evaluate(FOCUS_COMPOSER_JS)
+            for ch in body:
+                if ch == "\n":
+                    session.press_enter(modifiers=8)  # Shift+Enter
+                else:
+                    session.type_char(ch)
+                time.sleep(0.005)
+            time.sleep(0.3)
+            typed = has_text()
+        if not typed:
+            return {"ok": False,
+                    "error": "could not type the message into the Messenger "
+                             "message box"}
+
+        time.sleep(0.2)
+        session.press_enter()
+        if _wait_composer_empty(session, 4.0):
+            return {"ok": True, "method": "enter"}
+        point = _parse_point(session.evaluate(SEND_BUTTON_JS))
+        if point:
+            session.click(point[0], point[1])
+            if _wait_composer_empty(session, 4.0):
+                return {"ok": True, "method": "button"}
+        return {"ok": False,
+                "error": "the message stayed in the message box, so it was "
+                         "not sent"}
+    finally:
+        session.close()
+
+
+def wait_for_thread(port: Optional[int], timeout: float = 20.0
+                    ) -> Dict[str, Any]:
+    """Poll the Messenger page until its composer appears or login is needed."""
+    last: Dict[str, Any] = {"state": "loading"}
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        data = parse_thread_state(cdp_eval_port(port, THREAD_STATE_JS, 2.5))
+        if data:
+            last = data
+            if data["state"] in ("ready", "login"):
+                return data
+        time.sleep(0.4)
+    return last
+
+
+def launch_headless(url: str, profile: Optional[Path] = None,
+                    timeout: float = 20.0
+                    ) -> Tuple[subprocess.Popen, int]:
+    """Start a short hidden Chrome on the Messenger profile."""
+    port = free_port()
+    argv = chrome_argv(url, 80, 60, 1100, 820, port, profile=profile,
+                       headless=True)
+    proc = subprocess.Popen(argv, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"chrome exited immediately (code {proc.returncode})")
+        if port_alive(port):
+            return proc, port
+        time.sleep(0.3)
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+    raise RuntimeError("chrome did not open DevTools in time")
+
+
+def close_browser_proc(proc: Optional[subprocess.Popen],
+                       port: Optional[int]) -> bool:
+    """Close the short browser used for sending a message."""
+    if port and browser_close(port) and proc is not None:
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            pass
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+    return True
+
+
+# --------------------------------------------------------------------- #
 # Plugin
 # --------------------------------------------------------------------- #
 
@@ -910,26 +1526,34 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
         self._call_watch: Optional[threading.Thread] = None
         self._call_watch_stop = threading.Event()
         self._greet_timer: Optional[threading.Timer] = None
+        # Incoming Messenger messages: seen keys, silent first-scan
+        # baseline, and messages waiting for a free turn.
+        self._seen_messages: set = set()
+        self._messages_ready = False
+        self._pending_messages: List[Dict[str, str]] = []
+        self._message_lock = threading.Lock()
 
     # ---- SepianPlugin surface ------------------------------------------ #
 
     def get_description(self) -> str:
-        return ("Video calls in the chat window: opens Facebook Messenger "
-                "over the full-size chat panel, with a clickable contacts "
-                "list. Watches for and "
-                "can answer incoming calls (auto-answer optional; the "
-                "virtual camera must be running for the caller to see "
-                "Adam).")
+        return ("Facebook Messenger in the chat window: sends messages as "
+                "David to contacts in the logged-in Messenger page, receives "
+                "incoming messages and hands them to Adam, opens "
+                "Messenger over the full-size chat panel with a clickable "
+                "contacts list, watches for and can answer incoming calls "
+                "(auto-answer optional; the virtual camera must be running "
+                "for the caller to see Adam).")
 
     def get_commands(self) -> List[str]:
         return ["open_video_contacts", "start_video_call",
                 "end_video_call", "sync_video_contacts",
                 "listen_for_calls", "answer_incoming_call",
-                "decline_incoming_call"]
+                "decline_incoming_call", "send_message"]
 
     def get_default_config(self) -> Dict[str, Any]:
         return {"browser": "", "auto_answer": False,
-                "greeting": DEFAULT_CALL_GREETING}
+                "greeting": DEFAULT_CALL_GREETING,
+                "watch_messages": True}
 
     def on_config_update(self):
         b = (self.config or {}).get("browser")
@@ -1075,6 +1699,8 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
 
     def execute(self, command: str, args: Dict[str, Any]) -> Dict[str, Any]:
         cmd = (command or "").strip().lower()
+        if cmd in ("send_message", "message", "send_facebook_message"):
+            return self._cmd_send_message(args or {})
         if cmd == "open_video_contacts":
             return self._cmd_open(args or {})
         if cmd == "start_video_call":
@@ -1192,6 +1818,170 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
         return {"ok": True, "added": added, "total": len(contacts),
                 "contacts": [c.get("name") or "" for c in contacts]}
 
+    # ---- sending messages ---------------------------------------------- #
+
+    @staticmethod
+    def _pane_geometry(app) -> Tuple[int, int, int, int]:
+        """Chat panel rect, or a normal window when the view has no pane.
+
+        The web view has no video pane (_video_pane_show returns None), so
+        the browser still opens in a normal window instead of failing.
+        """
+        geo = None
+        try:
+            geo = app._after_result(app._video_pane_show)
+        except Exception:
+            geo = None
+        if geo:
+            return tuple(int(v) for v in geo)
+        try:
+            from Xlib import display as xdisplay
+            d = xdisplay.Display()
+            g = d.screen().root.get_geometry()
+            w, h = int(g.width), int(g.height)
+            if w > 0 and h > 0:
+                bw = min(1100, max(600, int(w * 0.7)))
+                bh = min(820, max(500, int(h * 0.8)))
+                return max(0, (w - bw) // 2), max(0, (h - bh) // 2), bw, bh
+        except Exception:
+            pass
+        return (80, 60, 1100, 820)
+
+    def _messenger_login_error(self) -> Dict[str, Any]:
+        return {
+            "ok": False,
+            "login_required": True,
+            "error": ("Messenger is not signed in in the browser profile. "
+                      "Open the Messenger window (Menu -> Messenger -> "
+                      "Listen for calls) and log in once, then try again."),
+        }
+
+    @staticmethod
+    def _navigate(port: Optional[int], url: str) -> bool:
+        ws = cdp_page_ws(port) if port else None
+        if not ws:
+            return False
+        res = cdp_command(ws, "Page.navigate", {"url": url})
+        return isinstance(res, dict) and not res.get("errorText")
+
+    def _sync_contacts_from_port(self, port: Optional[int]) -> int:
+        """Read the conversation list off the page and save new contacts."""
+        raw = cdp_eval_port(port, SYNC_JS, timeout=8)
+        try:
+            data = json.loads(raw or "{}")
+        except Exception:
+            data = {}
+        if not isinstance(data, dict) or not data:
+            return 0
+        contacts = load_contacts()
+        known = {(c.get("url") or "") for c in contacts}
+        added = 0
+        for nm, u in data.items():
+            u = str(u).strip()
+            if u and u not in known:
+                contacts.append({"name": str(nm).strip(), "url": u})
+                known.add(u)
+                added += 1
+        if added:
+            save_contacts(contacts)
+        return added
+
+    def _cmd_send_message(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Send a Facebook Messenger message from David's signed-in page."""
+        args = args or {}
+        name = str(args.get("name") or args.get("contact")
+                   or args.get("to") or "").strip()
+        url = str(args.get("url") or "").strip()
+        if self._in_call:
+            return {"ok": False,
+                    "error": "a Messenger call is active; cannot send a "
+                             "message now"}
+        contact = None
+        if url:
+            url, error = normalize_thread_url(url)
+            if error:
+                return {"ok": False, "error": error}
+            contact = {"name": name or url, "url": url}
+        elif not name:
+            return {"ok": False,
+                    "error": "send_message needs a contact name (args.name) "
+                             "or a Messenger thread url"}
+        else:
+            contact, _err = find_contact(load_contacts(), name)
+        body, error = normalize_message_text(
+            args.get("message") if args.get("message") is not None
+            else args.get("body") if args.get("body") is not None
+            else args.get("text"))
+        if error:
+            return {"ok": False, "error": error}
+
+        live = self._live_port()
+        proc = None
+        if live is not None:
+            try:
+                if find_ring(live) is not None:
+                    return {"ok": False,
+                            "error": "a Messenger call is ringing; answer "
+                                     "or decline it before sending a message"}
+            except Exception:
+                pass
+            port = live
+            launched = False
+        else:
+            start_url = (contact.get("url") if isinstance(contact, dict)
+                         else None) or "https://www.messenger.com/"
+            try:
+                proc, port = launch_headless(start_url)
+            except Exception as e:
+                return {"ok": False,
+                        "error": f"could not start the Messenger browser: {e}"}
+            launched = True
+
+        try:
+            state = wait_for_thread(port, 2.0 if live else 25.0)
+            if state.get("state") == "login":
+                return self._messenger_login_error()
+            if contact is None:
+                # A new name: load the conversation list and try again.
+                if live or state.get("state") != "ready":
+                    self._navigate(port, "https://www.messenger.com/")
+                    state = wait_for_thread(port, 25.0)
+                    if state.get("state") == "login":
+                        return self._messenger_login_error()
+                self._sync_contacts_from_port(port)
+                contact, err = find_contact(load_contacts(), name)
+                if contact is None:
+                    return {"ok": False,
+                            "error": err or f"no contact matching {name!r}"}
+                self._navigate(port, contact.get("url") or "")
+                state = wait_for_thread(port, 25.0)
+                if state.get("state") == "login":
+                    return self._messenger_login_error()
+            elif live or state.get("state") != "ready":
+                self._navigate(port, contact.get("url") or "")
+                state = wait_for_thread(port, 25.0)
+                if state.get("state") == "login":
+                    return self._messenger_login_error()
+            if state.get("state") != "ready":
+                return {"ok": False,
+                        "error": "could not open the Messenger conversation "
+                                 "(the message box did not appear)"}
+
+            result = type_and_send(cdp_page_ws(port), body)
+            if not result.get("ok"):
+                return result
+            who = (contact.get("name") or name or url or "contact").strip()
+            try:
+                self._notify(f"[messenger] sent a message to {who}.")
+            except Exception:
+                pass
+            return {"ok": True, "sent": True, "contact": who,
+                    "message": body,
+                    "note": f"Sent a Facebook Messenger message to {who}."}
+        finally:
+            if launched and proc is not None:
+                close_browser_proc(proc, port)
+
     # ---- incoming calls ------------------------------------------------ #
 
     def _notify(self, msg: str) -> None:
@@ -1202,6 +1992,98 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
             app._after(0, app._display, "System", msg, True)
         except Exception:
             pass
+
+    # ---- incoming messages --------------------------------------------- #
+
+    def _messages_enabled(self) -> bool:
+        return bool((self.config or {}).get("watch_messages", True))
+
+    def _poll_incoming_messages(self, port: Optional[int]) -> None:
+        """Read incoming Messenger messages off the page and queue new ones.
+
+        The first logged-in scan only takes a baseline: old unread
+        conversations and existing bubbles are remembered silently, so a
+        restart or reload never replays them as if they just arrived.
+        """
+        if not self._messages_enabled():
+            return
+        raw = cdp_eval_port(port, MESSAGES_JS, 2.5)
+        ready, messages = parse_messages_payload(raw)
+        if not ready:
+            return
+        current = {m["key"] for m in messages}
+        if not self._messages_ready:
+            self._messages_ready = True
+            self._seen_messages.update(current)
+            print(f"[video] watch: message baseline set "
+                  f"({len(current)} existing message(s) ignored)", flush=True)
+            return
+        new = [m for m in messages if m["key"] not in self._seen_messages]
+        self._seen_messages.update(current)
+        if len(self._seen_messages) > 1000:
+            self._seen_messages = set(list(self._seen_messages)[-500:])
+        for msg in new:
+            print(f"[video] watch: message from {msg['from']!r}: "
+                  f"{msg['text'][:80]!r}", flush=True)
+            with self._message_lock:
+                self._pending_messages.append(msg)
+
+    def _flush_pending_messages(self) -> None:
+        """Hand queued incoming messages to Adam when a turn is free."""
+        app = self._app
+        if app is None or self._in_call:
+            return
+        if getattr(app, "_turn_active", False):
+            return
+        with self._message_lock:
+            if not self._pending_messages:
+                return
+            msg = self._pending_messages.pop(0)
+        who = msg.get("from") or "someone"
+        text = msg.get("text") or ""
+        url = msg.get("url") or ""
+        # Show the sender's name in the chat panel (not a system note).
+        try:
+            app._after(0, app._display, who, text, False, True)
+        except Exception:
+            pass
+        content = (
+            f"[Facebook Messenger message from {who}"
+            + (f" \u2014 thread {url}" if url else "") + "]\n"
+            + text + "\n"
+            "(A real message arrived in your Facebook Messenger. Decide "
+            "how to answer. To reply on Messenger use VideoCallPlugin "
+            f"send_message with name {who!r} or the thread url"
+            + (f" {url!r}" if url else "")
+            + ", and message. Do not claim a reply was sent unless the "
+            "tool result says ok=true.)"
+        )
+        try:
+            app._begin_user_turn()
+        except Exception:
+            pass
+        # Route the injected turn to the conversation David is looking at
+        # (the web app keeps one message list per chat).
+        claim = getattr(app, "_claim_background_chat", None)
+        if callable(claim):
+            try:
+                claim()
+            except Exception:
+                pass
+        try:
+            app.messages.append({"role": "user", "content": content})
+        except Exception as e:
+            print(f"[video] could not add the message to the "
+                  f"conversation: {e}", flush=True)
+            with self._message_lock:
+                self._pending_messages.insert(0, msg)
+            return
+        print(f"[video] handed a Messenger message from {who} to Adam",
+              flush=True)
+        try:
+            app._query_llm()
+        except Exception as e:
+            print(f"[video] message turn failed: {e}", flush=True)
 
     def _auto_enabled(self) -> bool:
         return bool(self._auto_answer
@@ -1264,10 +2146,7 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
 
         port = self._live_port()
         if port is None:
-            try:
-                geo = app._after_result(app._video_pane_show)
-            except Exception as e:
-                return {"ok": False, "error": f"chat panel geometry failed: {e}"}
+            geo = self._pane_geometry(app)
             if not geo:
                 return {"ok": False, "error": "no video geometry"}
             x, y, w, h = geo
@@ -1374,7 +2253,7 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
         self._last_reopen = now
         app = self._app
         try:
-            geo = app._after_result(app._video_pane_show) if app else None
+            geo = self._pane_geometry(app) if app else None
             if not geo:
                 return
             x, y, w, h = geo
@@ -1398,6 +2277,10 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
                 self._reopen_browser()
                 continue
             try:
+                self._poll_incoming_messages(port)
+            except Exception as e:
+                print(f"[video] message poll failed: {e}", flush=True)
+            try:
                 ring = find_ring(port)  # all pages, messenger first
                 inc = ring[1] if ring else None
                 ws = ring[0] if ring else None
@@ -1405,6 +2288,11 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
                 continue
             if inc is None:
                 ringing = False
+                try:
+                    self._flush_pending_messages()
+                except Exception as e:
+                    print(f"[video] message dispatch failed: {e}",
+                          flush=True)
                 continue
             print(f"[video] watch: ring detected name="
                   f"{inc.get('name')!r} ringing_latch={ringing}",
@@ -1697,10 +2585,7 @@ class VideoCallPlugin(SepianPlugin if SepianPlugin is not object else object):
         name = str(contact.get("name") or "call").strip()
         url = str(contact.get("url") or "https://www.messenger.com/").strip()
 
-        try:
-            geo = app._after_result(app._video_pane_show)
-        except Exception as e:
-            return {"ok": False, "error": f"chat panel geometry failed: {e}"}
+        geo = self._pane_geometry(app)
         if not geo:
             return {"ok": False, "error": "no video geometry"}
         x, y, w, h = geo

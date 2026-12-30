@@ -107,10 +107,15 @@ class PhonePlugin(SepianPlugin):
             if not body:
                 return {"ok": False,
                         "error": "text needs the words to send in args.message"}
-            result = self._phone().send_text(to, body)
+            via = str(args.get("via") or "phone").strip()
+            result = self._phone().send_text(to, body, via)
             if result.get("ok"):
-                result["message"] = (f"Text sent to "
-                                     f"{result.get('pretty') or to}.")
+                who = result.get("pretty") or to
+                if result.get("via") == "phone":
+                    result["message"] = (f"Text sent from David's Android "
+                                         f"phone to {who}.")
+                else:
+                    result["message"] = f"Text sent to {who}."
             return result
         if cmd in ("status", "state"):
             return self._status()

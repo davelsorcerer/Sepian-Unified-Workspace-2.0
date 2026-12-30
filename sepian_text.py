@@ -60,6 +60,23 @@ def _strip_reasoning_wrappers(text):
     return out
 
 
+def strip_asterisks(text):
+    """Remove asterisk characters from reply text.
+
+    Adam's replies are shown as plain text and read aloud. Asterisks in a
+    reply (markdown bold like **this**, italics like *this*, or role-play
+    actions like *smiles*) must never be shown or spoken, so they are
+    dropped and the spaces they leave are tidied.
+    """
+    if not text or "*" not in str(text):
+        return text
+    out = str(text).replace("*", "")
+    out = re.sub(r"[ \t]{2,}", " ", out)
+    out = re.sub(r"[ \t]+([,.!?;:])", r"\1", out)
+    out = re.sub(r"\n{3,}", "\n\n", out)
+    return out.strip()
+
+
 # Internal notes are model output meant for Adam himself, not for the
 # user's ears. They are rendered in the transcript (tagged "internal")
 # but stripped before TTS and before tool-call parsing. An unclosed block

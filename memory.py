@@ -2393,10 +2393,77 @@ def tool_update_personal_thoughts(cfg, thoughts, mode="replace"):
             "chars": sum(len(ln) + 1 for ln in body)}
 
 
+# Near-duplicate guard for Don't Forget entries --------------------------
+_DONT_FORGET_STOPWORDS = frozenset("""
+a an the and or but if then else of to in on at by for with from as is are
+was were be been being it its this that these those he she they them his her
+their our your my me i you we us not no do does did done have has had will
+would can could should may might must about into over after before again all
+any each few more most other some such only own same so than too very just
+also there here what which who whom when where why how
+""".split())
+
+
+def _fact_words(text):
+    """Normalized words of a fact (lowercase, punctuation removed)."""
+    return re.findall(r"[a-z0-9]+",
+                      str(text or "").lower().replace("'", ""))
+
+
+def _fact_content_words(text):
+    """Significant word set of a fact, common stopwords removed."""
+    return {w for w in _fact_words(text) if w not in _DONT_FORGET_STOPWORDS}
+
+
+def _strip_dont_forget_bullet(line):
+    """Remove the bullet marker and optional [YYYY-MM-DD] date."""
+    return re.sub(r"^[-*]\s*(?:\[\d{4}-\d{2}-\d{2}\]\s*)?", "",
+                  str(line or "")).strip()
+
+
+def _find_near_duplicate_fact(body, fact):
+    """Return the existing Don't Forget line that matches `fact`, or None.
+
+    A fact counts as already saved when, ignoring case, punctuation and
+    word order of the markers, it is identical to an existing entry, is
+    contained in one, or both have at least 8 significant words and at
+    least 80% of the smaller word set appears in the other. This blocks
+    a reworded repeat of the same fact while short facts that differ in
+    one word (for example "blue" vs "green") stay distinct.
+    """
+    new_words = _fact_words(fact)
+    new_norm = " ".join(new_words)
+    new_content = _fact_content_words(fact)
+    for line in body or []:
+        if not line.lstrip().startswith(("- ", "* ")):
+            continue
+        old = _strip_dont_forget_bullet(line)
+        if not old:
+            continue
+        old_norm = " ".join(_fact_words(old))
+        if new_norm and (
+            new_norm == old_norm
+            or (len(new_norm) >= 24 and new_norm in old_norm)
+            or (len(old_norm) >= 24 and old_norm in new_norm)
+        ):
+            return line
+        old_content = _fact_content_words(old)
+        if len(new_content) >= 8 and len(old_content) >= 8:
+            shared = len(new_content & old_content)
+            if shared / min(len(new_content), len(old_content)) >= 0.8:
+                return line
+    return None
+
+
 def tool_add_dont_forget(cfg, fact):
     """Append a timestamped bullet to the Don't Forget section. If the
     section exceeds its cap after the append, drop oldest entries
-    (FIFO) until under cap. The section is never deleted."""
+    (FIFO) until under cap. The section is never deleted.
+
+    A fact that is the same as, or nearly the same as, an existing Don't
+    Forget entry is not saved again: the call returns ok=True with
+    duplicate=True and the matching entry, so the model does not retry.
+    """
     if not fact or not fact.strip():
         return {"ok": False, "error": "fact is required"}
     path = resolve_notebook_path(cfg)
@@ -2409,6 +2476,21 @@ def tool_add_dont_forget(cfg, fact):
                                   DONT_FORGET_MAX_CHARS_DEFAULT))
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     name, body = sections[df_idx]
+    existing = _find_near_duplicate_fact(body, fact)
+    if existing is not None:
+        section_chars = sum(len(ln) + 1 for ln in body)
+        entries = sum(1 for ln in body
+                      if ln.lstrip().startswith(("- ", "* ")))
+        return {
+            "ok": True,
+            "duplicate": True,
+            "added": False,
+            "message": ("Not saved again: a nearly identical fact is "
+                        "already in Don't Forget."),
+            "matching_entry": _strip_dont_forget_bullet(existing)[:300],
+            "section_chars": section_chars,
+            "entries": entries,
+        }
     body = body + ["- [" + today + "] " + fact.strip()]
     body = _trim_dont_forget(body, df_cap)
     sections[df_idx] = (name, body)
@@ -2418,7 +2500,8 @@ def tool_add_dont_forget(cfg, fact):
     _atomic_write_text(path, new_text)
     section_chars = sum(len(ln) + 1 for ln in body)
     entries = sum(1 for ln in body if ln.lstrip().startswith(("- ", "* ")))
-    return {"ok": True, "section_chars": section_chars, "entries": entries}
+    return {"ok": True, "duplicate": False, "added": True,
+            "section_chars": section_chars, "entries": entries}
 
 
 # ----------------------------------------------------------------------

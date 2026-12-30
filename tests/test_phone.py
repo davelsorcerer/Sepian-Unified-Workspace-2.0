@@ -254,6 +254,64 @@ check("BEGIN:VCARD" in card and "TEL;TYPE=CELL,VOICE:+15195550123" in card,
       "the Android contact card has the number")
 check(card.endswith("\r\n"), "the contact card ends cleanly")
 
+print("Texts through the Android phone")
+setup_config()
+check(phone.pending_phone_text() is None, "no text is waiting at first")
+check(phone.phone_seen() is False, "the phone is not seen at first")
+answered = []
+
+
+def phone_worker(answer_ok=True, error=""):
+    deadline = time.time() + 2.0
+    while time.time() < deadline:
+        req = phone.pending_phone_text()
+        if req:
+            answered.append(req)
+            phone.acknowledge_phone_text(req["id"], answer_ok, error)
+            return
+        time.sleep(0.01)
+
+
+worker = threading.Thread(target=phone_worker, daemon=True)
+worker.start()
+res = bridge.send_text("+15195550000", "Hello from the phone", "phone")
+worker.join(2)
+check(res.get("ok") is True and res.get("via") == "phone",
+      "a text goes through the phone when it answers", repr(res))
+check(answered and answered[0]["body"] == "Hello from the phone"
+      and answered[0]["to"] == "+15195550000",
+      "the phone gets the number and the message")
+check(phone.pending_phone_text() is None, "a sent text is cleared from the queue")
+
+answered.clear()
+worker = threading.Thread(target=phone_worker, daemon=True,
+                          kwargs={"answer_ok": False,
+                                  "error": "SMS permission is not allowed"})
+worker.start()
+res = bridge.send_text("+15195550000", "No permission", "phone")
+worker.join(2)
+check(res.get("ok") is False and "permission" in res.get("error", ""),
+      "a phone refusal is reported", repr(res))
+
+old_wait = phone.PHONE_TEXT_WAIT_S
+phone.PHONE_TEXT_WAIT_S = 0.1
+res = bridge.send_text("+15195550000", "Nobody answers", "phone")
+phone.PHONE_TEXT_WAIT_S = old_wait
+check(res.get("ok") is False and "did not answer" in res.get("error", ""),
+      "an app that does not answer is reported", repr(res))
+check(phone.pending_phone_text() is None, "a timed-out text is cleared")
+
+res = bridge.send_text("+15195559999", "Hi", "phone")
+check(res.get("ok") is False and "allow-list" in res.get("error", ""),
+      "a number off the allow-list is refused for phone texts, too")
+res = bridge.send_text("+15195550000", "Hi", "carrier pigeon")
+check(res.get("ok") is False and "unknown text route" in res.get("error", ""),
+      "an unknown text route is refused")
+
+phone.note_phone_seen()
+check(phone.phone_seen() is True, "a visit marks the phone as connected")
+setup_config()
+
 print("Model instructions")
 import prompts  # noqa: E402
 

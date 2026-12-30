@@ -26,6 +26,7 @@ from sepian_text import (    InternalStreamSplitter,
     model_accepts_images,
     split_expression_tags,
     split_internal_blocks,
+    strip_asterisks,
 )
 from sepian_turn_session import NO_ORIGIN, begin_turn
 
@@ -2042,7 +2043,8 @@ class AppLLM:
                             # complete (see _speak_reply). Speaking it
                             # sentence by sentence made the answer sound
                             # choppy, so the stream only draws it now.
-                            self._after(0, self._display_chunk, piece)
+                            self._after(0, self._display_chunk,
+                                        strip_asterisks(piece))
 
                 for text_chunk, chunk_type in stream_llm_response(
                     self.server_url, self.model_name, self.server_type,
@@ -2198,6 +2200,9 @@ class AppLLM:
                         flush=True,
                     )
                 clean, calls = parse_tool_calls(public_reply)
+                # Replies are shown and spoken as plain text: no asterisks
+                # for bold, italics, or role-play actions.
+                clean = strip_asterisks(clean)
                 # Detect the marker in the ORIGINAL reply: the parser now
                 # strips every tool tag from `clean`, so checking `clean`
                 # would hide an unparseable call and skip the retry.
@@ -2737,7 +2742,8 @@ class AppLLM:
                     self._drop_supervisor_turn_notes()
                     self._after(0, self._flush_chunks)
                     return
-                self.messages.append({"role": "assistant", "content": full_reply})
+                self.messages.append({"role": "assistant",
+                                      "content": strip_asterisks(full_reply)})
                 if getattr(self, "_supervisor_turn", False):
                     self._supervisor_said(clean)
                     self._supervisor_turn = False

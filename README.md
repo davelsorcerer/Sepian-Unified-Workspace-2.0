@@ -4,11 +4,11 @@
   <img src="AdamBody/base.png" alt="Adam, the Sepian AI" width="320">
 </p>
 
-**Sepian is an open-source AI companion for Linux.** Its name is Adam: an
-animated character that lives on your desktop, talks with you by voice or
-text, remembers your conversations, and helps with your computer and smart
-home. It can run with local models, so your conversations can stay on your
-own machine.
+**Sepian is an open-source AI companion for Linux and Android.** Its name is
+Adam: an animated character that lives on your desktop and your Android
+phone, talks with you by voice or text, remembers your conversations, and
+helps with your computer and smart home. It can run with local models, so
+your conversations can stay on your own machine.
 
 ## What Sepian is
 
@@ -22,11 +22,12 @@ combines:
   conversations by meaning, tracks goals, and runs a background Supervisor
   that can notice things, speak up at the right time, and replay quiet
   moments as private dreams.
-- **Tools with approval.** Plugins let Adam send email and text messages,
-  make phone calls and Facebook Messenger calls or messages, control
-  lights and Home Assistant, check Blink and Wyze cameras, generate and
-  edit images, control the mouse and keyboard, and write and test code.
-  Shell commands and code changes wait for your approval before they run.
+- **Tools with approval.** Plugins let Adam send email and SMS from your
+  Android phone, make phone calls and Facebook Messenger calls, read and
+  send Messenger messages, control lights and Home Assistant, check Blink
+  and Wyze cameras, generate and edit images, control the mouse and
+  keyboard, and write and test code. Shell commands and code changes wait
+  for your approval before they run.
 - **Identity and boundaries.** A Boundary Layer remembers who is speaking
   (by voice, face, or signed-in account), limits what each person can ask,
   and lets Adam refuse requests that cross your limits.
@@ -36,18 +37,22 @@ combines:
   wallpaper. The phone can listen for the wake word and wake the screen
   when Adam answers. It connects to your Sepian server for voice and text
   chat and phone tools such as sending SMS, and includes the HoMo Phone
-  browser and companion apps for Market, Tunes, Vision and Write.
+  browser and companion apps for Market, Tunes, Vision and Write. The
+  separate Little Tom's Big Tape app measures with the screen, a photo,
+  or any object you know the length of.
 - **Several ways to use it.** Run it as a desktop app (Tkinter), in a web
   browser on the same computer or on your LAN, use the HoMo desktop
   session (a small Linux desktop with its own window manager, panel and
   manager app), or use HoMo Phone on Android.
 - **Your choice of AI model.** Use local models through Ollama-compatible
   APIs, or hosted models such as OpenRouter, Groq, Google Gemini and
-  NVIDIA. Different tasks can use different models.
+  NVIDIA. Different tasks can use different models. A second Debian or
+  Ubuntu computer with no GPU can run as a headless CPU node for the
+  person detector and CPU models.
 
-Sepian is written in Python and runs on Linux. It is released under the
-MIT License. The rest of this README explains installation, the desktop
-and web interfaces, and how each subsystem works.
+Sepian is written in Python. It is released under the MIT License. The rest
+of this README explains installation, the desktop and web interfaces, and
+how each subsystem works.
 
 ## Layout
 
@@ -221,16 +226,19 @@ Differences worth knowing:
   the Boundary Layer and the reply pipeline are unchanged. Browsers only
   allow microphone access on a secure context, so use `localhost` or the
   `--tls-cert/--tls-key` https mode for another device.
-- spoken replies still play on the host; the page can additionally read
-  them aloud with the browser's own speech engine (Display → Read replies
-  aloud).
+- a reply to a browser conversation is spoken only in that browser, from
+  the clip the page receives; the computer's speakers stay quiet. Room
+  speech from the machine's own microphone still plays on the host. Each
+  browser tab keeps its own conversation, while the shared daily chat log
+  stays one file for all of them.
 - the browser owns the mouse and keyboard, so push-to-talk is
   `Ctrl+Shift+Space` in the page (hold to talk, release to send) and
   `Esc` interrupts.
 - reply audio is the host's own offline TTS (espeak-ng), served to the page
   as a one-shot `/api/tts?k=…` clip, so the voice comes out of the device
   holding the page rather than the computer's speakers. *Play replies aloud
-  on this device* in the sidebar turns it off.
+  on this device* in the sidebar turns it off; the clip is sent only to the
+  chat that asked, so other open browsers do not play it.
 - **Fullscreen** fills the screen with the head and keeps *Talk*, *Computer
   mic*, *Stop* and *Exit fullscreen* in a strip along the bottom, so the
   talking controls are reachable without the rest of the page. Press it again
@@ -1028,14 +1036,21 @@ talk back through the same loop.
 
 **Text messages.** Adam can send an SMS with the `PhonePlugin.text` tool
 ("text David that the news is on"), as `{"to": "+15195551234",
-"message": "..."}`. It uses the same Twilio number, the same allow-list
-and a cap of 20 texts an hour (`SEPIAN_PHONE_MAX_TEXTS_PER_HOUR`). Texts
-cost about $0.01 each. A number bought for voice can also send SMS; if
-Twilio reports that the number cannot, buy a number with SMS support.
-US numbers that text US phones need Twilio's A2P 10DLC registration
-(first message error 30034) — a Canadian number does not. Sent texts are
-logged in `~/sepian_server_mount/phone_texts.jsonl`. Inbound replies are
-not handled yet.
+"message": "..."}`. By default the text goes through the HoMo Phone app
+(android/Owner 4.14 or newer) on the owner's Android phone, from the
+phone's own number: the app polls `/api/phone/sms` every two seconds,
+sends the message with Android's SMS service (`SEND_SMS` permission) and
+reports the result to `/api/phone/sms/ack`. The app must be open and
+allowed to send SMS. Pass `"via": "twilio"` to use Adam's own Twilio
+line instead. Both routes use the same allow-list (the owner and the
+saved contacts on `/phone`) and a cap of 20 texts an hour
+(`SEPIAN_PHONE_MAX_TEXTS_PER_HOUR`). Twilio texts cost about $0.01 each;
+a number bought for voice can also send SMS, and US numbers that text US
+phones need Twilio's A2P 10DLC registration (first message error 30034).
+Sent texts are logged in `~/sepian_server_mount/phone_texts.jsonl` with
+`"via": "phone"` or `"via": "twilio"`. Inbound replies are not handled
+yet, and a text that the phone reports as sent is not proof that anyone
+read it.
 
 Call metadata, voicemail ids and each call's last utterance are appended
 to `~/sepian_server_mount/phone_calls.jsonl` (mode 0600) and announced in
@@ -1136,8 +1151,34 @@ Four real bugs fixed on the way here:
   animated Adam rather than a frozen one. `xvfb` is the one new
   dependency (`sudo apt-get install -y xvfb`).
 
+**Sending messages.** Adam can send a Facebook Messenger message from his own
+Facebook account with `VideoCallPlugin.send_message` (`name` from
+`video_contacts.json`, and `message`). It uses the same logged-in browser
+profile: it reuses an open Messenger window or starts a short hidden Chrome
+on the same profile, opens the conversation, types the text and presses
+Enter (or clicks Send when Enter is set to make a new line). It reports
+success only after the message box clears. If the profile is signed out the
+tool says so — open Messenger (Menu → Messenger → Listen for calls) and log
+in once. Adam can only message people in his conversation list; to message
+someone new, add them as Adam's friend on Facebook first, then run Sync
+contacts from Messenger.
+
+**Incoming messages.** While the Messenger watcher runs, new messages sent
+to Adam's Facebook account are read from the page: unread rows in the
+conversation list and new bubbles in the open conversation (the other
+person's bubbles sit on the left; Adam's own on the right). Each new
+message appears in the chat under the sender's name and is handed to
+Adam's conversation as a real incoming turn, so he can read it, tell
+David, and reply with `send_message` (using the sender's name or the
+thread URL). The first logged-in scan is a silent baseline, so old unread
+chats already on the page are not replayed. The watcher needs the profile
+signed in: while it shows the login page, `ready` is false and nothing is
+read. Turn reading off with `watch_messages: false` in the
+`VideoCallPlugin` config.
+
 **The login is a one-time thing per profile.** The Chrome profile
-(`~/sepian_server_mount/video_profile`) holds a real Facebook session —
+(`~/sepian_server_mount/video_profile`) holds Adam's own Facebook session
+(his own account, not yours) —
 `c_user` + `xs` survive restarts, so Adam stays logged in across reboots.
 If the session ever expires the browser falls back to the "Log in"
 landing page, nothing can ring, and the watcher just sits idle: open the
@@ -1278,6 +1319,21 @@ Environment="OLLAMA_KEEP_ALIVE=24h"
 EOF
 sudo systemctl daemon-reload && sudo systemctl restart ollama
 ```
+
+### Headless CPU node
+
+`tools/headless_node/` builds a self-contained setup for a second Debian or
+Ubuntu computer with no usable GPU (for example 8 GB RAM, wired to the same
+switch). It runs the SUL peer server, the CPU-only person detector, and CPU
+Ollama models (`nomic-embed-text`, `qwen3:4b-instruct`, `moondream:latest`).
+It can also join Wi-Fi without a screen via `sepian-node-wifi`. The person
+detector's presence signal is pushed to Adam over SUL as `person_signal`
+events; Adam writes it to its usual `sepian_person_signal` file, so the
+ManagerPlugin, gaze tracking and Boundary Layer use the far camera the same
+way as a local one. After installing on the node, run
+`python3 tools/headless_node/point_adam.py --node-url http://sepian-node.local:11434 --sul-host sepian-node.local --restart`
+on Adam to move the Ollama work there and point the SUL link at the node.
+See `tools/headless_node/README.md` for the installer and USB layout.
 
 ## License
 

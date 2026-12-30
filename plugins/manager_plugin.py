@@ -649,8 +649,8 @@ class ManagerPlugin:
                 # cascade or the camera can't be opened, and nothing else
                 # notices (this is also what reaps the zombie child).
                 self._maybe_restart_detector()
-                # Check person detector signal
-                exists = os.path.exists(self._signal_file)
+                # Check person detector signal (local or pushed by a peer)
+                exists = self._signal_alive()
 
                 # Only log on transitions (no per-tick spam)
                 if exists != last_exists:
@@ -811,6 +811,31 @@ class ManagerPlugin:
             return payload if isinstance(payload, dict) else {}
         except (OSError, ValueError, TypeError):
             return {}
+
+    def _signal_alive(self):
+        """True when the signal file exists and a peer's copy is fresh.
+
+        A local detector rewrites its file many times a second. A signal
+        forwarded over SUL carries ``source_node`` and ``received_at``;
+        if the link dies while someone is still in view, that copy goes
+        stale and is removed instead of leaving a ghost person forever.
+        """
+        if not os.path.exists(self._signal_file):
+            return False
+        payload = self._read_signal()
+        if not isinstance(payload, dict) or not payload.get("source_node"):
+            return True
+        try:
+            age = time.time() - float(payload.get("received_at") or 0.0)
+        except (TypeError, ValueError):
+            age = 999.0
+        if age > 15.0:
+            try:
+                os.remove(self._signal_file)
+            except OSError:
+                pass
+            return False
+        return True
 
     @staticmethod
     def _signal_name(payload):

@@ -48,8 +48,8 @@ echo "== resources"
     --java "$OUT/gen" \
     --min-sdk-version 21 \
     --target-sdk-version 35 \
-    --version-code 1 \
-    --version-name 1.0
+    --version-code 2 \
+    --version-name 1.1
 
 echo "== java"
 find app/src/main/java "$OUT/gen" -name '*.java' > "$OUT/sources.txt"

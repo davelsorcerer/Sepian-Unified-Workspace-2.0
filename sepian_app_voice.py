@@ -489,6 +489,10 @@ class AppVoice:
             time.sleep(0.05)
         except Exception as e:
             print(f"[DEBUG] Error setting TTS text: {e}", flush=True)
+        self._speak_host(full)
+
+    def _speak_host(self, full):
+        """Say the reply through the computer's own speakers."""
         self.tts.speak(full, on_end=lambda: self._after(0, self._on_speech_end))
 
     # ---- end of the reply stream ---------------------------------------
