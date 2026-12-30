@@ -4,6 +4,46 @@
   <img src="AdamBody/base.png" alt="Adam, the Sepian AI" width="320">
 </p>
 
+**Sepian is an open-source AI companion for Linux.** Its name is Adam: an
+animated character that lives on your desktop, talks with you by voice or
+text, remembers your conversations, and helps with your computer and smart
+home. It can run with local models, so your conversations can stay on your
+own machine.
+
+## What Sepian is
+
+Sepian is a personal assistant and companion, not just a chat window. It
+combines:
+
+- **A face and a voice.** Adam has an animated portrait face with moods,
+  gaze and lip-sync. You can talk to him hands-free with a wake word, use
+  push-to-talk, or type in the chat.
+- **Memory and personality.** He keeps a notebook, searches past
+  conversations by meaning, tracks goals, and runs a background Supervisor
+  that can notice things, speak up at the right time, and replay quiet
+  moments as private dreams.
+- **Tools with approval.** Plugins let Adam send email and text messages,
+  make phone calls and Facebook Messenger calls or messages, control
+  lights and Home Assistant, check Blink and Wyze cameras, generate and
+  edit images, control the mouse and keyboard, and write and test code.
+  Shell commands and code changes wait for your approval before they run.
+- **Identity and boundaries.** A Boundary Layer remembers who is speaking
+  (by voice, face, or signed-in account), limits what each person can ask,
+  and lets Adam refuse requests that cross your limits.
+- **Several ways to use it.** Run it as a desktop app (Tkinter), in a web
+  browser on the same computer or on your LAN, or use the HoMo desktop
+  session: a small Linux desktop with its own window manager, panel and
+  manager app.
+- **Your choice of AI model.** Use local models through Ollama-compatible
+  APIs, or hosted models such as OpenRouter, Groq, Google Gemini and
+  NVIDIA. Different tasks can use different models.
+
+Sepian is written in Python and runs on Linux. It is released under the
+MIT License. The rest of this README explains installation, the desktop
+and web interfaces, and how each subsystem works.
+
+## Project layout
+
 `sepianai.py` split into small, concern-based files — same behaviour, no
 7,600-line monolith. Everything here is only what Sepian actually loads.
 
